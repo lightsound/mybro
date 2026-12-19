@@ -603,8 +603,9 @@ pub fn stage_crx_package(
     let temp = root.join("staging").join(ext_package::temporary_name());
     let outcome =
         crate::crx::extract_verified_crx(&bytes, &temp).and_then(|(verified, extraction)| {
-            let disclosures = ext_package::normalize_chrome_manifest(&temp)?;
+            let mut disclosures = ext_package::normalize_chrome_manifest(&temp)?;
             let mut policy = ext_package::validate_tree_chrome(&temp)?;
+            disclosures.extend(crate::ext_prepare::prepare_chrome_tree(&temp)?);
             policy.disclosures = disclosures;
             ext_package::seal_and_place(&temp, &staged)?;
             Ok((verified, extraction, policy))

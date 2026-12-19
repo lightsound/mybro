@@ -362,6 +362,33 @@ define_class!(
         ) -> Option<Retained<MyBroExtensionWindow>> {
             self.ivars().window.load()
         }
+
+        #[unsafe(method(webExtensionController:connectUsingMessagePort:forExtensionContext:completionHandler:))]
+        fn connect_using_message_port(
+            &self,
+            _controller: &AnyObject,
+            port: &AnyObject,
+            context: &AnyObject,
+            completion: &block2::Block<dyn Fn(*mut AnyObject)>,
+        ) {
+            super::native_channel::connect_port(port, context);
+            // The documented contract requires exactly one completion call;
+            // a nil error accepts the connection (the refusal shape for
+            // other hosts is the disconnected port, not a connect error).
+            completion.call((std::ptr::null_mut(),));
+        }
+
+        #[unsafe(method(webExtensionController:sendMessage:toApplicationWithIdentifier:forExtensionContext:replyHandler:))]
+        fn send_message_to_application(
+            &self,
+            _controller: &AnyObject,
+            _message: &AnyObject,
+            application_identifier: &AnyObject,
+            _context: &AnyObject,
+            reply: &block2::Block<dyn Fn(*mut AnyObject, *mut AnyObject)>,
+        ) {
+            super::native_channel::send_one_shot(application_identifier, reply);
+        }
     }
 );
 

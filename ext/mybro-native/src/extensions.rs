@@ -31,6 +31,7 @@ mod inspection_parse;
 mod install;
 mod load_pipeline;
 mod mutation_denial;
+mod native_channel;
 mod objc_collections;
 mod pending_load;
 mod random_uuid;

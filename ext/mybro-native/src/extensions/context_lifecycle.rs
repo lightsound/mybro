@@ -59,6 +59,15 @@ pub(super) fn prepare_and_load_context(
         }
     }
 
+    // The magic channel's internal grant. WebKit exposes connectNative only
+    // to contexts holding nativeMessaging, and the shim's transport is that
+    // one port; every use stays browser-mediated because mybro answers the
+    // reserved host itself and refuses the rest (see native_channel.rs).
+    // Scoped-route contexts keep the exact consent shape and never receive it.
+    if record.route == "chrome" {
+        context.set_permission_status(GRANTED_EXPLICITLY, &NSString::from_str("nativeMessaging"));
+    }
+
     let requested_patterns = extension_object.all_requested_match_patterns();
     if let Some(requested_patterns) = requested_patterns {
         for pattern in set_objects(&requested_patterns) {

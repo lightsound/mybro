@@ -15,6 +15,7 @@
 //! This module is used only by the Chrome-compat install route. The scoped
 //! user-selected-package path keeps refusing CRX input entirely.
 
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 
@@ -260,7 +261,10 @@ fn hex(bytes: &[u8]) -> String {
 /// Chrome-compat caps, excluding `*.map` sourcemaps (reported, never
 /// written; the publisher-signed hash in `VerifiedCrx` still binds them).
 /// The tree is sealed and moved into place exactly as `ext_package::unpack`
-/// does for the scoped route.
+/// does for the scoped route. Test-only convenience: production staging
+/// normalizes and prepares between extraction and sealing, so it uses
+/// `extract_verified_crx` directly.
+#[cfg(test)]
 pub fn unpack_crx(bytes: &[u8], dest: &Path) -> Result<(VerifiedCrx, Extraction)> {
     let parent = dest.parent().ok_or("no parent directory")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
