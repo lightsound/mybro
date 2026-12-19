@@ -20,6 +20,38 @@ use super::{
 };
 use crate::extensions;
 
+/// Copies the vended extension configuration's preferences object when the
+/// runtime supports it. WKWebViewConfiguration copies can share one
+/// preferences object with every sibling copy (measured by Lilo), so writes
+/// the component pipeline applies later — element fullscreen, the automatic
+/// window.open posture, per-page javaScriptEnabled — would otherwise reach
+/// the extension's popup and every other page of it. WKPreferences copying
+/// is not documented API; the guard keeps the hosting correct-but-shared on
+/// a WebKit that drops it, which degrades isolation rather than safety.
+fn copy_preferences_for_extension_page(config: &AnyObject) {
+    // SAFETY: `config` is a live WKWebViewConfiguration copy vended by the
+    // context. `preferences` and `setPreferences:` are documented properties;
+    // `copy` is NSCopying-shaped and guarded by respondsToSelector before use.
+    unsafe {
+        let preferences: Option<Retained<AnyObject>> = msg_send![config, preferences];
+        let Some(preferences) = preferences else {
+            return;
+        };
+        let copy_sel = objc2::sel!(copy);
+        let responds: bool = msg_send![&*preferences, respondsToSelector: copy_sel];
+        if !responds {
+            log::warn!(
+                "mybro/webview: extension configuration preferences are not copyable; per-component writes will be shared"
+            );
+            return;
+        }
+        let copied: Option<Retained<AnyObject>> = msg_send![&*preferences, copy];
+        if let Some(copied) = copied {
+            let _: () = msg_send![config, setPreferences: &*copied];
+        }
+    }
+}
+
 /// Makes the configuration and web view of one component; `None` when a
 /// WebKit class or object is missing. A prewarmed spare is reused when one is
 /// available: user scripts and the script-message handler are per-component
@@ -30,14 +62,37 @@ pub(super) fn make_web(
     handler: &MyBroWebHandler,
     observer: &MyBroWebObserver,
     incognito: bool,
+    initial_src: Option<&str>,
 ) -> Option<(Retained<WKWebViewConfiguration>, Retained<AnyObject>)> {
     // SAFETY: WebKit's documented API, sent dynamically after WebKit is loaded.
     unsafe {
         (|| {
+            // An extension page can only commit in a webview created from the
+            // context's own configuration (WebKit cancels the navigation
+            // otherwise — the documented hosting contract). Selection must
+            // happen here because the configuration is immutable afterwards;
+            // incognito never qualifies because extension contexts have no
+            // private-data access. The copy WebKit vends is this component's
+            // own, but its preferences object can be shared across copies, so
+            // per-component writes below need a copied preferences object —
+            // the same contamination Lilo measured and copies away.
+            crate::extensions::trace(&format!(
+                "make_web initial_src={} incognito={incognito}",
+                initial_src.unwrap_or("<none>")
+            ));
+            let extension_config = if incognito {
+                None
+            } else {
+                initial_src.and_then(extensions::page_configuration_for_url)
+            };
+            crate::extensions::trace(&format!(
+                "make_web extension_config={}",
+                extension_config.is_some()
+            ));
             // The process-wide spare is tied to the default persistent data
             // store. Incognito components fail closed into a fresh configuration
             // instead of reusing it; the data store is fixed at WKWebView creation.
-            let spare = if incognito {
+            let spare = if incognito || extension_config.is_some() {
                 None
             } else {
                 prewarm::take_spare()
@@ -46,6 +101,23 @@ pub(super) fn make_web(
             let prewarm_adopted = spare.is_some();
             let (config, web) = if let Some(spare) = spare {
                 spare
+            } else if let Some(extension_config) = extension_config {
+                copy_preferences_for_extension_page(&extension_config);
+                let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView")?, alloc];
+                let web: Retained<AnyObject> = msg_send![
+                    alloc,
+                    initWithFrame: NSRect::ZERO,
+                    configuration: &*extension_config
+                ];
+                // SAFETY for the unchecked cast: the object is contractually a
+                // WKWebViewConfiguration — webViewConfiguration is documented
+                // to vend exactly that — so the downcast cannot fail in a
+                // correct WebKit, and the typed half answers the same
+                // documented messages the creation pipeline reads back.
+                // (Not a nested unsafe block: the enclosing unsafe covers it.)
+                let typed: Retained<WKWebViewConfiguration> =
+                    Retained::cast_unchecked(extension_config);
+                (typed, web)
             } else {
                 let config = WKWebViewConfiguration::new_configuration()?;
                 prewarm::share_process_pool(&config);

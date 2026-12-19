@@ -18,8 +18,12 @@ impl WebState {
             self.initialization_failed("WebKit could not be loaded");
             return;
         }
-        let Some((config, web)) = make_web(&self.handler, &self.observer, self.props.incognito)
-        else {
+        let Some((config, web)) = make_web(
+            &self.handler,
+            &self.observer,
+            self.props.incognito,
+            self.props.src.as_deref(),
+        ) else {
             self.initialization_failed("WKWebView could not be created");
             return;
         };

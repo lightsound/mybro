@@ -61,6 +61,7 @@ use fixture::start_fixture_load;
 use inspect::{discard_inspection_impl, inspect_crx_impl, inspect_impl};
 use install::install_impl;
 use load_pipeline::{parse_and_load, start_pending_load};
+pub(crate) use native_channel::trace;
 use runtime_bootstrap::ensure_runtime;
 use services::{list_records, lock_services, services_result, services_result_mut, set_load_error};
 use set_enabled::set_enabled_impl;
@@ -399,6 +400,46 @@ fn status_json() -> String {
             "probeBeacons": probe_beacon_lines(),
         })
         .to_string()
+    })
+}
+
+/// A fresh webview configuration for hosting an extension page of a loaded
+/// extension, when `url` names one. `WKWebExtensionContext.webViewConfiguration`
+/// returns a new copy per call carrying the enforcement state WebKit checks
+/// (`_requiredWebExtensionBaseURL`, the CSP mode, the strong controller
+/// binding of the Tab purpose), so the copy is the component's own to
+/// configure further — no per-component addition reaches the popup or other
+/// pages of the extension. Documented contract (WKWebExtensionContext.h):
+/// navigations to the extension's base URL cancel in any webview not created
+/// with this configuration, so creation-time selection is the only correct
+/// hosting shape; it returns nil until the context is loaded.
+pub(crate) fn page_configuration_for_url(
+    url: &str,
+) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use objc2::msg_send;
+    objc2::MainThreadMarker::new()?;
+    let scheme_end = url.find("://")?;
+    let scheme = &url[..scheme_end];
+    if scheme != "chrome-extension" && scheme != "webkit-extension" {
+        return None;
+    }
+    let rest = &url[scheme_end + 3..];
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = rest[..host_end].to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    EXTENSION_RUNTIME.with(|slot| {
+        let borrowed = slot.borrow();
+        let runtime = borrowed.as_ref()?;
+        let loaded = runtime.loaded.get(&host)?;
+        let context: &objc2::runtime::AnyObject = loaded.context.as_ref();
+        // SAFETY: `context` is a live loaded WKWebExtensionContext and
+        // webViewConfiguration is its documented Tab-purpose configuration
+        // factory, returning a fresh copy the caller owns.
+        let configuration: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> =
+            unsafe { msg_send![context, webViewConfiguration] };
+        configuration
     })
 }
 

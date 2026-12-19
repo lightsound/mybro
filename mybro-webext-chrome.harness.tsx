@@ -6,6 +6,7 @@
 import { mount, signal, View } from "nsh";
 import { Window } from "nsh/desktop";
 import * as MyBroNative from "mybro-native";
+import { MyBroWebView } from "./src/panels/mybro-webview";
 import { ViewportPanel } from "./src/panels/viewport";
 import {
   installPackageFromPathFlow,
@@ -83,6 +84,11 @@ const TAB_ID = "chrome-probe-tab";
 const status = signal("CHROMEWEBEXT booting");
 const details = signal("");
 const webviewsVisible = signal(false);
+// Set once the install completes: the extension page webview mounts only
+// then, because creation-time configuration selection requires the page URL
+// to be the component's upfront src — a load command after creation would
+// land in a webview built with the wrong configuration.
+const extensionPageUrl = signal<string | null>(null);
 
 function channelCalls(native: NativeStatus, kindFragment: string): ChannelLogEntry[] {
   return (native.channelLog || []).filter(
@@ -263,18 +269,18 @@ function contentFactsOf(beacon: Record<string, unknown> | undefined): Record<str
   return (beacon.facts || {}) as Record<string, unknown>;
 }
 
-// Phase 4: the extension page. Advisory only: hosting the page needs the
-// per-context webViewConfiguration swap (documented WebKit contract), which
-// is M4 scope — the measurement is recorded, never asserted here.
+// Phase 4: the extension page in a browser tab. The hosting contract is
+// creation-time: WebKit cancels extension-URL navigations in any webview not
+// built from the context's own configuration, and the configuration is
+// immutable afterwards — so the measurement mounts a fresh webview whose
+// upfront src is the page URL and asserts the echo chain end to end.
 async function measureExtensionPage(evidence: Record<string, unknown>, record: ExtensionRecordLike) {
-  status.set("CHROMEWEBEXT navigating-extension-page");
-  const web = webRefs.get(TAB_ID);
-  assert(web, "the probe tab webview is missing");
-  web.load({ src: `chrome-extension://${record.id}/probe-page.html` });
+  status.set("CHROMEWEBEXT mounting-extension-page");
+  extensionPageUrl.set(`chrome-extension://${record.id}/probe-page.html`);
   await pollNativeStatus<NativeStatus>(
     "the extension-page echo chain",
     (native) => channelCalls(native, "page-roundtrip").length > 0,
-    8_000,
+    15_000,
     200,
   ).catch((error) => {
     evidence.pageEchoError = errorMessage(error);
@@ -282,26 +288,7 @@ async function measureExtensionPage(evidence: Record<string, unknown>, record: E
   });
   const pageNative = await readNativeStatus<NativeStatus>();
   evidence.pageFacts = factsOf(channelCalls(pageNative, "page-facts")[0] || {});
-  try {
-    evidence.pageInside = await web.evaluate(
-      `JSON.stringify({
-        href: location.href,
-        title: document.title,
-        readyState: document.readyState,
-        shim: !!globalThis.__mybroShimCore,
-        shimEntry: globalThis.__mybroShimCore ? {
-          worker: !!globalThis.__mybroShimCore.workerEntry,
-          page: !!globalThis.__mybroShimCore.pageEntry,
-          content: !!globalThis.__mybroShimCore.contentEntry,
-        } : null,
-        connectNative: typeof chrome !== "undefined" && chrome.runtime ? typeof chrome.runtime.connectNative : "no-runtime",
-        ua: navigator.userAgent,
-      })`,
-      { timeout: 4000 },
-    );
-  } catch (error) {
-    evidence.pageInsideError = String(error);
-  }
+  evidence.pageRoundtrip = firstCallParams(pageNative, "page-roundtrip");
 }
 
 // Phase 5: the action popup. WebKit builds the popup webview internally
@@ -443,6 +430,26 @@ function contentProblems(facts: Record<string, unknown>): string[] {
   return problems;
 }
 
+function pageProblems(evidence: Record<string, unknown>): string[] {
+  const facts = (evidence.pageFacts || {}) as Record<string, unknown>;
+  if (Object.keys(facts).length === 0) {
+    return [`tab-hosted extension page never reported: ${JSON.stringify(evidence.pageEchoError || "no facts")}`];
+  }
+  const problems: string[] = [];
+  assertContextFacts(facts, "page", problems);
+  const entry = (facts.shimEntry || {}) as Record<string, unknown>;
+  if (entry.page !== true) {
+    problems.push(`page shim entry is not the page entry: ${JSON.stringify(entry)}`);
+  }
+  const roundtrip = evidence.pageRoundtrip as Record<string, unknown> | null;
+  if (!roundtrip) {
+    problems.push("page roundtrip reply missing");
+  } else if (roundtrip.echoReturned !== true) {
+    problems.push(`page roundtrip echo never returned to JS: ${JSON.stringify(roundtrip)}`);
+  }
+  return problems;
+}
+
 function collectProblems(evidence: Record<string, unknown>): string[] {
   const workerFacts = (evidence.workerFacts || {}) as Record<string, unknown>;
   const problems: string[] = [];
@@ -451,6 +458,7 @@ function collectProblems(evidence: Record<string, unknown>): string[] {
   return problems
     .concat(roundtripProblems(roundtrip))
     .concat(contentProblems((evidence.contentFacts || {}) as Record<string, unknown>))
+    .concat(pageProblems(evidence))
     .concat(popupProblems(evidence));
 }
 
@@ -514,6 +522,13 @@ function Harness() {
       <View style={{ flex: 1 }}>
         <ViewportPanel tabId={TAB_ID} window={harnessWindow} />
       </View>
+      <If when={extensionPageUrl() !== null}>
+        {/* the upfront src is the measurement: creation-time configuration
+            selection only applies when the URL is present at mount */}
+        <View style={{ height: 120 }}>
+          <MyBroWebView src={extensionPageUrl() || "about:blank"} />
+        </View>
+      </If>
     </HarnessShell>
   );
 }
