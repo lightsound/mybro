@@ -1,0 +1,319 @@
+{
+ "evidence_meta": {
+  "url": "http://127.0.0.1:18081/probe",
+  "readyState": "complete",
+  "done": "timeout"
+ },
+ "native": {
+  "phase": "loaded",
+  "permissions": [
+   "alarms",
+   "activeTab",
+   "webNavigation",
+   "storage",
+   "clipboardWrite",
+   "contextMenus",
+   "tabs",
+   "scripting",
+   "unlimitedStorage",
+   "webRequest",
+   "notifications"
+  ],
+  "matchPatterns": [
+   "http://127.0.0.1/*"
+  ],
+  "injectedContentForLoopback": true,
+  "contextErrors": [],
+  "unsupportedAPIs": [
+   "browser.action",
+   "browser.commands"
+  ]
+ },
+ "measurements": {
+  "probeContent": {
+   "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+   "vendor": "Apple Computer, Inc.",
+   "userAgentData": null,
+   "symbolDispose": "undefined",
+   "symbolAsyncDispose": "undefined",
+   "hasBrowser": true,
+   "hasChrome": true,
+   "namespaces": {
+    "runtime": "object",
+    "storage": "object",
+    "i18n": "object",
+    "extension": "object",
+    "tabs": "undefined",
+    "scripting": "undefined",
+    "permissions": "undefined",
+    "dom": "object",
+    "notifications": "undefined",
+    "idle": "undefined",
+    "offscreen": "undefined",
+    "webNavigation": "undefined",
+    "alarms": "undefined"
+   },
+   "chromeNamespaces": {
+    "runtime": "object",
+    "storage": "object",
+    "i18n": "object",
+    "extension": "object",
+    "tabs": "undefined",
+    "scripting": "undefined",
+    "permissions": "undefined",
+    "dom": "object",
+    "app": "undefined",
+    "csi": "undefined",
+    "loadTimes": "undefined"
+   },
+   "runtimeMembers": {
+    "id": "string",
+    "getURL": "function",
+    "sendMessage": "function",
+    "connect": "function",
+    "onMessage": "object",
+    "getContexts": "undefined",
+    "getFrameId": "function",
+    "getDocumentId": "function",
+    "getManifest": "function",
+    "lastError": "undefined"
+   },
+   "isSecureContext": true,
+   "evalResult": "executed:2"
+  },
+  "probeUrls": {
+   "pageUrl": "webkit-extension://b81d9f22-f1b8-4cc6-9c79-a1ae9f3b2410/probe-page.html",
+   "scriptUrl": "webkit-extension://b81d9f22-f1b8-4cc6-9c79-a1ae9f3b2410/probe-script.js"
+  },
+  "probeScriptRan": "yes",
+  "probeScriptSrc": "webkit-masked-url://hidden/",
+  "probeWorker": {
+   "facts": {
+    "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    "appVersion": "5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    "platform": "MacIntel",
+    "userAgentData": null,
+    "symbolDispose": "undefined",
+    "symbolAsyncDispose": "undefined",
+    "hasBrowser": true,
+    "hasChrome": true,
+    "browserEqChrome": true,
+    "browserRuntimeEqChromeRuntime": true,
+    "globalScope": {
+     "importScripts": "function",
+     "window": "undefined",
+     "self": "object",
+     "document": "undefined",
+     "WorkerGlobalScope": "function",
+     "ServiceWorkerGlobalScope": "function",
+     "indexedDB": "object",
+     "caches": "object",
+     "WebSocket": "function",
+     "fetch": "function",
+     "XMLHttpRequest": "undefined",
+     "SharedArrayBuffer": "undefined",
+     "localStorage": "undefined",
+     "requestIdleCallback": "undefined",
+     "showPicker": "no-HTMLInputElement"
+    },
+    "cryptoSubtle": "object",
+    "isSecureContext": true,
+    "browserNamespaces": {
+     "alarms": "object",
+     "action": "undefined",
+     "browserAction": "undefined",
+     "commands": "undefined",
+     "contextMenus": "object",
+     "cookies": "undefined",
+     "dom": "object",
+     "extension": "object",
+     "i18n": "object",
+     "idle": "undefined",
+     "management": "undefined",
+     "notifications": "undefined",
+     "offscreen": "undefined",
+     "permissions": "object",
+     "privacy": "undefined",
+     "runtime": "object",
+     "scripting": "object",
+     "sidePanel": "undefined",
+     "storage": "object",
+     "tabs": "object",
+     "webNavigation": "object",
+     "webRequest": "object",
+     "windows": "object"
+    },
+    "chromeNamespaces": {
+     "alarms": "object",
+     "action": "undefined",
+     "browserAction": "undefined",
+     "commands": "undefined",
+     "contextMenus": "object",
+     "cookies": "undefined",
+     "dom": "object",
+     "extension": "object",
+     "i18n": "object",
+     "idle": "undefined",
+     "management": "undefined",
+     "notifications": "undefined",
+     "offscreen": "undefined",
+     "permissions": "object",
+     "privacy": "undefined",
+     "runtime": "object",
+     "scripting": "object",
+     "sidePanel": "undefined",
+     "storage": "object",
+     "tabs": "object",
+     "webNavigation": "object",
+     "webRequest": "object",
+     "windows": "object"
+    },
+    "runtimeMembers": {
+     "connectNative": "undefined",
+     "sendNativeMessage": "undefined",
+     "getContexts": "undefined",
+     "reload": "function",
+     "getPlatformInfo": "function",
+     "openOptionsPage": "function",
+     "getFrameId": "function",
+     "getDocumentId": "function",
+     "getURL": "function",
+     "getManifest": "function",
+     "sendMessage": "function",
+     "connect": "function",
+     "onMessage": "object",
+     "onConnect": "object",
+     "onInstalled": "object",
+     "onStartup": "object",
+     "setUninstallURL": "function",
+     "id": "string"
+    },
+    "chromeRuntimeMembers": {
+     "connectNative": "undefined",
+     "sendNativeMessage": "undefined",
+     "getContexts": "undefined",
+     "reload": "function",
+     "getPlatformInfo": "function",
+     "openOptionsPage": "function",
+     "getFrameId": "function",
+     "getDocumentId": "function",
+     "getURL": "function",
+     "getManifest": "function",
+     "sendMessage": "function",
+     "connect": "function",
+     "onMessage": "object",
+     "onConnect": "object",
+     "onInstalled": "object",
+     "onStartup": "object",
+     "setUninstallURL": "function",
+     "id": "string"
+    },
+    "storageAreas": {
+     "local": "object",
+     "session": "object",
+     "sync": "object",
+     "managed": "undefined"
+    },
+    "storageAreaLocalMembers": {
+     "get": "function",
+     "set": "function",
+     "remove": "function",
+     "clear": "function",
+     "getBytesInUse": "function",
+     "onChanged": "object"
+    },
+    "storageOnChanged": "object",
+    "storageSetAccessLevel": "undefined",
+    "evalResult": {
+     "outcome": "threw",
+     "error": "Refused to evaluate a string as JavaScript because 'unsafe-eval' or 'trusted-types-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self' 'wasm-unsafe-eval'\".\n"
+    },
+    "newFunctionResult": {
+     "outcome": "threw",
+     "error": "Refused to evaluate a string as JavaScript because 'unsafe-eval' or 'trusted-types-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self' 'wasm-unsafe-eval'\".\n"
+    },
+    "locationHref": "webkit-extension://b81d9f22-f1b8-4cc6-9c79-a1ae9f3b2410/probe-worker.js",
+    "locationOrigin": "webkit-extension://b81d9f22-f1b8-4cc6-9c79-a1ae9f3b2410",
+    "runtimeId": "B81D9F22-F1B8-4CC6-9C79-A1AE9F3B2410",
+    "manifestName": "MyBro WebKit Capability Probe",
+    "manifestPermissionsCount": 16,
+    "manifestHasOptional": true
+   },
+   "async": {
+    "wasm": {
+     "ok": true,
+     "sum": 7
+    },
+    "getContexts": {
+     "outcome": "absent"
+    },
+    "platformInfo": {
+     "outcome": "resolved",
+     "info": {
+      "os": "mac",
+      "arch": "arm"
+     }
+    },
+    "dynamicImport": {
+     "outcome": "threw",
+     "error": "Dynamic-import is not available in Worklets or ServiceWorkers"
+    },
+    "wasmStreaming": {
+     "ok": true
+    },
+    "permissions": {
+     "outcome": "present",
+     "members": {
+      "getAll": "function",
+      "contains": "function",
+      "request": "function",
+      "remove": "function",
+      "onAdded": "object",
+      "onRemoved": "object"
+     },
+     "getAll": {
+      "permissions": [
+       "contextMenus",
+       "tabs",
+       "alarms",
+       "clipboardWrite",
+       "storage",
+       "unlimitedStorage",
+       "activeTab",
+       "webNavigation",
+       "webRequest",
+       "scripting",
+       "notifications"
+      ],
+      "origins": [
+       "http://127.0.0.1/*"
+      ]
+     },
+     "containsNativeMessaging": false
+    }
+   },
+   "senderUrl": "http://127.0.0.1:18081/probe",
+   "senderTabUrl": "http://127.0.0.1:18081/probe"
+  },
+  "probeScript": {
+   "outcome": "executed",
+   "elapsedMs": 102,
+   "currentScriptSrc": "webkit-masked-url://hidden/"
+  },
+  "probeIframeAttrs": {
+   "srcAttr": "webkit-masked-url://hidden/",
+   "srcProp": "webkit-masked-url://hidden/",
+   "contentWindowType": "object"
+  },
+  "probeScriptAttrs": {
+   "srcAttr": "webkit-masked-url://hidden/",
+   "srcProp": "webkit-masked-url://hidden/"
+  },
+  "probeIframe": {
+   "outcome": "timeout-no-message"
+  },
+  "probeWs": {
+   "outcome": "no-answer-timeout"
+  }
+ }
+}

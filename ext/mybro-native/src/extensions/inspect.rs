@@ -60,3 +60,38 @@ pub(super) fn inspect_impl(path: String) -> Result<InspectedExtension, String> {
 pub(super) fn discard_inspection_impl(token: String) -> Result<(), String> {
     services_result_mut(|services| services.store.discard_inspection(&token))
 }
+
+/// Validates, signature-verifies and privately stages a `.crx` package for
+/// the Chrome-compat route. Same shape as inspect_impl: WebKit's canonical
+/// parse still runs on the normalized tree, and nothing is installed.
+pub(super) fn inspect_crx_impl(path: String) -> Result<InspectedExtension, String> {
+    let source = PathBuf::from(path);
+    let token = random_uuid()?;
+    let root = services_result(|services| services.root.clone())?;
+    let (mut inspection, _) = extension_store::stage_crx_package(&root, &source, &token)?;
+    let parsed = match parse_extension_for_inspection(&inspection.staged_dir) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            crate::ext_package::remove_tree(&inspection.staged_dir).ok();
+            return Err(format!(
+                "WebKit could not parse the extension package: {error}"
+            ));
+        }
+    };
+    // Chrome-compat consent binds OUR classification, not WebKit's lossy
+    // permission parse: WebKit silently drops permissions it does not know
+    // (measured 2026-12-19), so the display names/versions come from WebKit
+    // but the permission sets stay the validator's.
+    inspection.metadata.name = parsed
+        .display_name
+        .unwrap_or_else(|| inspection.metadata.name.clone());
+    inspection.metadata.version = parsed
+        .display_version
+        .unwrap_or_else(|| inspection.metadata.version.clone());
+    let metadata = inspection.metadata.clone();
+    services_result_mut(|services| {
+        services.store.insert_inspection(inspection);
+        Ok(())
+    })?;
+    Ok(metadata)
+}

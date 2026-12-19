@@ -64,17 +64,29 @@ export function unsupportedFeaturesCopy(features: string[]): string {
 // The v1 API allowlist's honest copy. Unknown entries are impossible here —
 // native validation rejects them before consent — but the fallback stays
 // honest rather than silent.
+const API_PERMISSION_COPY: Record<string, string> = {
+  storage: "Store data in the browser",
+  tabs: "See your open tabs and their addresses",
+  alarms: "Run scheduled tasks while the browser is open",
+  activeTab: "See the tab you are using when you invoke it",
+  clipboardRead: "Read what you copied to the clipboard",
+  clipboardWrite: "Copy things to your clipboard",
+  contextMenus: "Add items to the right-click menu",
+  idle: "Tell when you have stopped using the computer",
+  offscreen: "Run hidden browser pages in the background",
+  scripting: "Run its own scripts inside web pages",
+  sidePanel: "Show content in a browser side panel",
+  unlimitedStorage: "Store data in the browser without a size limit",
+  webNavigation: "Watch how pages and frames load as you browse",
+  webRequest: "Observe the network requests pages make",
+  webRequestAuthProvider: "Answer websites that ask for HTTP login credentials",
+  notifications: "Show system notifications",
+  nativeMessaging: "Exchange messages with a companion app on this computer",
+  privacy: "Read and change browser privacy settings",
+};
+
 export function apiPermissionCopy(permission: string): string {
-  switch (permission) {
-    case "storage":
-      return "Store data in the browser";
-    case "tabs":
-      return "See your open tabs and their addresses";
-    case "alarms":
-      return "Run scheduled tasks while the browser is open";
-    default:
-      return "Use the “" + cleanDisplayText(permission, 40) + "” extension API";
-  }
+  return API_PERMISSION_COPY[permission] ?? "Use the “" + cleanDisplayText(permission, 40) + "” extension API";
 }
 
 function patternHost(pattern: string): string | null {
@@ -131,6 +143,13 @@ export interface ConsentPlan {
   unsupportedFeatures: string[];
   fileCount: number;
   byteSize: number;
+  chrome?: {
+    chromeId: string;
+    zipSha256: string;
+    disclosures: string[];
+    exclusions: { path: string; bytes: number }[];
+    warSummary: string[];
+  };
 }
 
 export function consentPlanFromInspection(kind: "install" | "update", inspected: InspectedExtension, previousVersion?: string): ConsentPlan {
@@ -148,7 +167,45 @@ export function consentPlanFromInspection(kind: "install" | "update", inspected:
     unsupportedFeatures: [...inspected.unsupportedFeatures],
     fileCount: inspected.fileCount,
     byteSize: inspected.byteSize,
+    chrome: inspected.chrome
+      ? {
+          chromeId: inspected.chrome.chromeId,
+          zipSha256: inspected.chrome.zipSha256,
+          disclosures: [...inspected.chrome.disclosures],
+          exclusions: inspected.chrome.exclusions.map((entry) => ({ ...entry })),
+          warSummary: [...inspected.chrome.warSummary],
+        }
+      : undefined,
   };
+}
+
+function optionalRequestCopy(plan: ConsentPlan): string[] {
+  const lines: string[] = [];
+  if (plan.optionalPermissions.length === 0 && plan.optionalHostPatterns.length === 0) return lines;
+  lines.push("");
+  lines.push(
+    plan.chrome
+      ? "Also requested as optional — MyBro asks you again if the extension wants one of these:"
+      : "Also requested, never granted in this version of MyBro:",
+  );
+  for (const permission of plan.optionalPermissions) lines.push("• " + apiPermissionCopy(permission) + " (optional)");
+  if (plan.optionalHostPatterns.length > 0) lines.push("• " + hostAccessCopy(plan.optionalHostPatterns) + " (optional)");
+  return lines;
+}
+
+function chromePackageCopy(chrome: NonNullable<ConsentPlan["chrome"]>): string[] {
+  const lines: string[] = [];
+  lines.push("");
+  lines.push("Verified Chrome Web Store package, extension id " + chrome.chromeId + ":");
+  for (const disclosure of chrome.disclosures) lines.push("• " + cleanDisplayText(disclosure, 200));
+  if (chrome.exclusions.length > 0) {
+    const megaBytes = (chrome.exclusions.reduce((sum, entry) => sum + entry.bytes, 0) / 1e6).toFixed(1);
+    lines.push("• " + chrome.exclusions.length + " developer sourcemap files (" + megaBytes + " MB) are left out after inspection; they are never run");
+  }
+  for (const summary of chrome.warSummary) {
+    lines.push("• Exposes extension files to websites: " + cleanDisplayText(summary, 300));
+  }
+  return lines;
 }
 
 // The exact plain-text consent copy, one sentence per line, browser-owned.
@@ -164,11 +221,9 @@ export function consentCopy(plan: ConsentPlan): { title: string; description: st
   lines.push("It can:");
   for (const permission of plan.requiredPermissions) lines.push("• " + apiPermissionCopy(permission));
   lines.push("• " + hostAccessCopy(plan.requiredHostPatterns));
-  if (plan.optionalPermissions.length > 0 || plan.optionalHostPatterns.length > 0) {
-    lines.push("");
-    lines.push("Also requested, never granted in this version of MyBro:");
-    for (const permission of plan.optionalPermissions) lines.push("• " + apiPermissionCopy(permission) + " (optional)");
-    if (plan.optionalHostPatterns.length > 0) lines.push("• " + hostAccessCopy(plan.optionalHostPatterns) + " (optional)");
+  lines.push(...optionalRequestCopy(plan));
+  if (plan.chrome) {
+    lines.push(...chromePackageCopy(plan.chrome));
   }
   if (plan.unsupportedFeatures.length > 0) {
     lines.push("");
@@ -305,9 +360,19 @@ async function consentedInstall(kind: "install" | "update", inspected: Inspected
 // same token. The real harness drives this directly because the native open
 // panel cannot be automated cross-process; every step after the user's
 // path choice is the production path either way.
+// One inspection for both package kinds: a `.crx` file takes the
+// Chrome-compat route (signature verification → extraction → normalization →
+// validation), anything else the scoped route.
+async function inspectAnyPackage(path: string): Promise<InspectedExtension> {
+  if (path.toLowerCase().endsWith(".crx")) {
+    return Extensions.inspectCrx(path);
+  }
+  return Extensions.inspect(path);
+}
+
 export function installPackageFromPathFlow(path: string): Promise<void> {
   return serialized(async () => {
-    const inspected = await Extensions.inspect(path);
+    const inspected = await inspectAnyPackage(path);
     await consentedInstall("install", inspected);
   });
 }
@@ -326,7 +391,7 @@ export function installExtensionFlow(): Promise<void> {
   return serialized(async () => {
     const path = await Extensions.pickPackage();
     if (!path) return;
-    const inspected = await Extensions.inspect(path);
+    const inspected = await inspectAnyPackage(path);
     await consentedInstall("install", inspected);
   });
 }

@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "MyBro WebKit Capability Probe",
+  "version": "1.0",
+  "description": "measures WKWebExtension behavior for the chrome-compat spike; not a product extension",
+  "permissions": [
+    "activeTab",
+    "alarms",
+    "clipboardRead",
+    "clipboardWrite",
+    "contextMenus",
+    "idle",
+    "offscreen",
+    "scripting",
+    "sidePanel",
+    "storage",
+    "tabs",
+    "unlimitedStorage",
+    "webNavigation",
+    "webRequest",
+    "webRequestAuthProvider",
+    "notifications"
+  ],
+  "optional_permissions": ["nativeMessaging", "privacy"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "probe-worker.js" },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*"],
+      "js": ["probe-content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["probe-page.html", "probe-page.js", "probe-script.js"],
+      "matches": ["http://127.0.0.1/*"]
+    }
+  ]
+}

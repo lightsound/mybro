@@ -45,6 +45,21 @@ pub(super) fn install_impl(token: String) -> Result<Vec<ExtensionRecord>, String
         updated_at: now,
         tree_hash: inspection.metadata.tree_hash.clone(),
         load_error: None,
+        route: if inspection.metadata.chrome.is_some() {
+            "chrome".to_owned()
+        } else {
+            "scoped".to_owned()
+        },
+        chrome_id: inspection
+            .metadata
+            .chrome
+            .as_ref()
+            .map(|chrome| chrome.chrome_id.clone()),
+        zip_sha256: inspection
+            .metadata
+            .chrome
+            .as_ref()
+            .map(|chrome| chrome.zip_sha256.clone()),
     };
     if let Err(error) = parse_and_load(record.clone(), package_dir.clone()) {
         remove_package_install_quietly(&package_dir);

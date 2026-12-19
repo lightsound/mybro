@@ -21,11 +21,40 @@ use crate::ext_package::{self, ManifestPolicy};
 
 pub const STORE_FORMAT_VERSION: u32 = 1;
 
+/// One file excluded from the installed tree after inspection, disclosed in
+/// consent: the publisher-signed hash binds the original bytes, this list is
+/// exactly the delta.
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct ExcludedFile {
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// Chrome-compat-only inspection facts. Presence of this field IS the route
+/// marker: scoped inspections never carry it.
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct ChromeInspection {
+    /// CRX-verified Chrome extension id, 32 letters a-p.
+    pub chrome_id: String,
+    /// SHA-256 hex of the publisher-signed zip payload consent binds.
+    pub zip_sha256: String,
+    /// Sourcemap files excluded after inspection.
+    pub exclusions: Vec<ExcludedFile>,
+    /// Normalization disclosures (file-scheme strips, <all_urls> rewrites,
+    /// update endpoint removal).
+    pub disclosures: Vec<String>,
+    /// Human-readable web-accessible-resource exposure summary lines.
+    pub war_summary: Vec<String>,
+}
+
 /// A validated private staging copy. Its token is the consent binding: the
 /// later install consumes this copy and never silently re-reads the user's
 /// original path.
 #[derive(Clone, Debug, PartialEq, JsObject)]
 pub struct InspectedExtension {
+    /// Chrome-compat route facts; absent on the scoped route.
+    #[prop(skip_none)]
+    pub chrome: Option<ChromeInspection>,
     /// Random single-use inspection token.
     pub token: String,
     /// `"folder"` or `"zip"`.
@@ -100,6 +129,23 @@ pub struct ExtensionRecord {
     #[serde(skip)]
     #[prop(skip_none)]
     pub load_error: Option<String>,
+    /// Install route: `"scoped"` (user-selected folder/zip, v1 policy) or
+    /// `"chrome"` (verified CRX, Chrome-compat policy). Records written
+    /// before this field existed are scoped.
+    #[serde(default = "default_route")]
+    pub route: String,
+    /// CRX-verified Chrome extension id, chrome route only.
+    #[serde(default)]
+    #[prop(skip_none)]
+    pub chrome_id: Option<String>,
+    /// SHA-256 of the publisher-signed zip payload, chrome route only.
+    #[serde(default)]
+    #[prop(skip_none)]
+    pub zip_sha256: Option<String>,
+}
+
+fn default_route() -> String {
+    "scoped".to_owned()
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -517,6 +563,111 @@ pub fn stage_package(
             file_count: policy.file_count,
             byte_size: policy.byte_size,
             tree_hash,
+            chrome: None,
+        },
+        staged_dir: staged,
+    };
+    Ok((inspection, policy))
+}
+
+/// Stages a verified CRX package for the Chrome-compat route: verifies the
+/// publisher signature, extracts with sourcemap exclusion, normalizes the
+/// manifest (disclosed), validates with the chrome-compat policy, and binds
+/// consent to the publisher-signed zip hash as well as the staged tree hash.
+pub fn stage_crx_package(
+    root: &Path,
+    source: &Path,
+    token: &str,
+) -> Result<(Inspection, ext_package::ChromeManifestPolicy), String> {
+    if !valid_token(token) {
+        return Err("internal error: invalid inspection token".to_owned());
+    }
+    if source.as_os_str().is_empty() || !source.is_absolute() {
+        return Err("choose an extension package by its absolute path".to_owned());
+    }
+    let metadata = fs::symlink_metadata(source)
+        .map_err(|_| "the selected extension package does not exist".to_owned())?;
+    if !metadata.is_file() {
+        return Err("choose a .crx extension package file".to_owned());
+    }
+    if metadata.len() > crate::crx::MAX_CRX_BYTES {
+        return Err("the CRX package is larger than 256 MB".to_owned());
+    }
+    let bytes = fs::read(source).map_err(|e| e.to_string())?;
+
+    let staged = root.join("staging").join(token);
+    if staged.exists() {
+        return Err("internal error: inspection token collision".to_owned());
+    }
+    fs::create_dir_all(root.join("staging")).map_err(|e| e.to_string())?;
+    let temp = root.join("staging").join(ext_package::temporary_name());
+    let outcome =
+        crate::crx::extract_verified_crx(&bytes, &temp).and_then(|(verified, extraction)| {
+            let disclosures = ext_package::normalize_chrome_manifest(&temp)?;
+            let mut policy = ext_package::validate_tree_chrome(&temp)?;
+            policy.disclosures = disclosures;
+            ext_package::seal_and_place(&temp, &staged)?;
+            Ok((verified, extraction, policy))
+        });
+    let (verified, extraction, policy) = match outcome {
+        Ok(done) => done,
+        Err(error) => {
+            ext_package::remove_tree(&temp).ok();
+            ext_package::remove_tree(&staged).ok();
+            return Err(error);
+        }
+    };
+    let tree_hash = ext_package::tree_sha256(&staged).map_err(|e| e.to_string())?;
+    let mut disclosures = policy.disclosures.clone();
+    disclosures.push(format!(
+        "verified publisher signature: {}-bit RSA key, {} proof(s), extension id {}",
+        verified.key_bits, verified.rsa_proofs, verified.extension_id
+    ));
+    let war_summary = policy
+        .war_entries
+        .iter()
+        .map(|entry| {
+            format!(
+                "{} exposed to {}",
+                entry.resources.join(", "),
+                if entry.matches.is_empty() {
+                    "all websites".to_owned()
+                } else {
+                    entry.matches.join(", ")
+                }
+            )
+        })
+        .collect();
+    let inspection = Inspection {
+        metadata: InspectedExtension {
+            token: token.to_owned(),
+            source_kind: "crx".to_owned(),
+            source_path: source.to_string_lossy().into_owned(),
+            name: policy.base.name.clone(),
+            version: policy.base.version.clone(),
+            required_permissions: policy.base.required_permissions.clone(),
+            required_host_patterns: policy.base.required_host_patterns.clone(),
+            optional_permissions: policy.base.optional_permissions.clone(),
+            optional_host_patterns: policy.base.optional_host_patterns.clone(),
+            warnings: policy.base.warnings.clone(),
+            unsupported_features: policy.base.unsupported_features.clone(),
+            file_count: policy.base.file_count,
+            byte_size: policy.base.byte_size,
+            tree_hash,
+            chrome: Some(ChromeInspection {
+                chrome_id: verified.extension_id.clone(),
+                zip_sha256: verified.zip_sha256.clone(),
+                exclusions: extraction
+                    .excluded
+                    .iter()
+                    .map(|(path, bytes)| ExcludedFile {
+                        path: path.clone(),
+                        bytes: *bytes,
+                    })
+                    .collect(),
+                disclosures,
+                war_summary,
+            }),
         },
         staged_dir: staged,
     };
@@ -582,6 +733,9 @@ mod tests {
             updated_at: 10,
             tree_hash: "hash".to_owned(),
             load_error: None,
+            route: "scoped".to_owned(),
+            chrome_id: None,
+            zip_sha256: None,
         }
     }
 
@@ -776,5 +930,41 @@ mod tests {
         assert!(store.slot_path(id, 2).exists());
         assert!(!store.package_root("orphan").exists());
         assert!(!store_root.join("staging/leftover").exists());
+    }
+    /// End-to-end staging of the real Bitwarden CRX through the chrome-compat
+    /// route (env-gated spike artifact).
+    #[test]
+    fn stages_real_bitwarden_crx_when_present() {
+        let Ok(path) = std::env::var("MYBRO_SPIKE_BITWARDEN_CRX") else {
+            return;
+        };
+        let store_root = tempfile::tempdir().unwrap();
+        let (inspection, policy) = stage_crx_package(
+            store_root.path(),
+            Path::new(&path),
+            "01234567-89ab-cdef-0123-456789abcdef",
+        )
+        .unwrap();
+        let chrome = inspection.metadata.chrome.clone().unwrap();
+        eprintln!(
+            "real-stage: name={} version={} id={} disclosures={:?} war={:?} exclusions={} required={} hosts={:?}",
+            inspection.metadata.name,
+            inspection.metadata.version,
+            chrome.chrome_id,
+            chrome.disclosures,
+            chrome.war_summary,
+            chrome.exclusions.len(),
+            inspection.metadata.required_permissions.len(),
+            inspection.metadata.required_host_patterns,
+        );
+        assert_eq!(chrome.chrome_id, "nngceckbapebfimnlniiiahkandclblb");
+        assert_eq!(chrome.exclusions.len(), 14);
+        assert!(
+            chrome
+                .disclosures
+                .iter()
+                .any(|d| d.contains("verified publisher signature"))
+        );
+        assert_eq!(policy.popup_page.as_deref(), Some("popup/index.html"));
     }
 }

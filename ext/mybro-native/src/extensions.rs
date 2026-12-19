@@ -56,7 +56,7 @@ pub(crate) use controller_configuration::{
 };
 use diagnostics::{store_diagnostics, tab_diagnostics};
 use fixture::start_fixture_load;
-use inspect::{discard_inspection_impl, inspect_impl};
+use inspect::{discard_inspection_impl, inspect_crx_impl, inspect_impl};
 use install::install_impl;
 use load_pipeline::{parse_and_load, start_pending_load};
 use runtime_bootstrap::ensure_runtime;
@@ -401,6 +401,14 @@ impl Extensions {
     /// metadata any consent UI may show. Nothing is installed or loaded here.
     pub async fn inspect(path: String) -> Result<InspectedExtension, String> {
         blocking(move || inspect_impl(path))
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()))
+    }
+
+    /// Validates, signature-verifies and privately stages a chosen `.crx`
+    /// package for the Chrome-compat route. Nothing is installed or loaded.
+    pub async fn inspect_crx(path: String) -> Result<InspectedExtension, String> {
+        blocking(move || inspect_crx_impl(path))
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
     }

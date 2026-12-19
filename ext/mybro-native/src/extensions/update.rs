@@ -42,6 +42,23 @@ pub(super) fn update_impl(id: String, token: String) -> Result<Vec<ExtensionReco
         updated_at: now,
         tree_hash: inspection.metadata.tree_hash.clone(),
         load_error: None,
+        route: if inspection.metadata.chrome.is_some() {
+            "chrome".to_owned()
+        } else {
+            old_record.route.clone()
+        },
+        chrome_id: inspection
+            .metadata
+            .chrome
+            .as_ref()
+            .map(|chrome| chrome.chrome_id.clone())
+            .or_else(|| old_record.chrome_id.clone()),
+        zip_sha256: inspection
+            .metadata
+            .chrome
+            .as_ref()
+            .map(|chrome| chrome.zip_sha256.clone())
+            .or_else(|| old_record.zip_sha256.clone()),
     };
 
     let cleanup_failed_update = || {

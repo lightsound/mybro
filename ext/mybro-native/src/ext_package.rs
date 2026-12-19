@@ -125,7 +125,7 @@ const S_IFMT: u32 = 0o170_000;
 const S_IFREG: u32 = 0o100_000;
 const S_IFDIR: u32 = 0o040_000;
 
-fn temporary_name() -> String {
+pub(crate) fn temporary_name() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -153,23 +153,28 @@ pub fn unpack(bytes: &[u8], dest: &Path) -> Result<()> {
     let parent = dest.parent().ok_or("no parent directory")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let temp = parent.join(temporary_name());
-    let unpacked = extract(bytes, &temp).and_then(|()| check_manifest(&temp));
-    // macOS refuses to rename a directory without write permission, so the
-    // top is sealed only after the atomic move into place.
-    let done = unpacked.and_then(|()| {
-        seal(&temp)
-            .and_then(|()| set_mode(&temp, 0o700))
-            .map_err(|e| e.to_string())?;
-        fs::rename(&temp, dest).map_err(|e| e.to_string())?;
-        set_mode(dest, 0o555).map_err(|e| {
-            remove_tree(dest).ok();
-            e.to_string()
-        })
-    });
+    let done = extract(bytes, &temp)
+        .and_then(|()| check_manifest(&temp))
+        .and_then(|()| seal_and_place(&temp, dest));
     if done.is_err() {
         remove_tree(&temp).ok();
     }
     done
+}
+
+/// Seals an extracted tree read-only and moves it into place. macOS refuses
+/// to rename a directory without write permission, so the top is unsealed
+/// for the rename and sealed again at the destination. On failure the temp
+/// tree is the caller's to remove.
+pub(crate) fn seal_and_place(temp: &Path, dest: &Path) -> Result<()> {
+    seal(temp)
+        .and_then(|()| set_mode(temp, 0o700))
+        .map_err(|e| e.to_string())?;
+    fs::rename(temp, dest).map_err(|e| e.to_string())?;
+    set_mode(dest, 0o555).map_err(|e| {
+        remove_tree(dest).ok();
+        e.to_string()
+    })
 }
 
 /// Options to read a file without following a link in the last part of its
@@ -283,7 +288,31 @@ pub fn zip_folder(root: &Path) -> Result<Vec<u8>> {
     Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
 }
 
+/// What one archive extraction wrote and what it deliberately left out. The
+/// exclusion list only ever carries entries the caller asked to skip by name;
+/// on the Chrome-compat route these are sourcemaps disclosed in consent while
+/// the publisher-signed hash binds the original bytes.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Extraction {
+    pub written_files: u64,
+    pub written_bytes: u64,
+    pub excluded: Vec<(String, u64)>,
+}
+
 fn extract(zip_bytes: &[u8], temp: &Path) -> Result<()> {
+    extract_with(zip_bytes, temp, MAX_WRITTEN, false).map(|_| ())
+}
+
+/// Shared hardened zip extraction. `max_written` caps the bytes written to
+/// disk; when `exclude_sourcemaps` is set, entries whose name ends in `.map`
+/// are not written at all and are reported instead — the decision is made on
+/// the UTF-8 entry name before any decompression happens for that entry.
+pub(crate) fn extract_with(
+    zip_bytes: &[u8],
+    temp: &Path,
+    max_written: u64,
+    exclude_sourcemaps: bool,
+) -> Result<Extraction> {
     let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
         .map_err(|_| "not a valid zip archive".to_owned())?;
     if archive.len() > MAX_ENTRIES {
@@ -295,6 +324,7 @@ fn extract(zip_bytes: &[u8], temp: &Path) -> Result<()> {
     fs::create_dir(temp).map_err(|e| e.to_string())?;
     let mut seen = HashSet::new();
     let mut written = 0u64;
+    let mut report = Extraction::default();
     for i in 0..archive.len() {
         let entry = archive
             .by_index_raw(i)
@@ -331,6 +361,10 @@ fn extract(zip_bytes: &[u8], temp: &Path) -> Result<()> {
         let mut entry = archive
             .by_index(i)
             .map_err(|_| "not a valid zip archive".to_owned())?;
+        if exclude_sourcemaps && name.ends_with(".map") {
+            report.excluded.push((name, entry.size()));
+            continue;
+        }
         if let Some(dir) = target.parent() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
@@ -342,19 +376,24 @@ fn extract(zip_bytes: &[u8], temp: &Path) -> Result<()> {
             .create_new(true)
             .open(&target)
             .map_err(|e| e.to_string())?;
-        let room = MAX_WRITTEN - written;
+        let room = max_written - written;
         let copied = std::io::copy(&mut (&mut entry).take(room + 1), &mut file)
             .map_err(|_| "the archive is damaged".to_owned())?;
         if copied > room {
-            return refuse("the archive unpacks to more than 64 MB");
+            return refuse(format!(
+                "the archive unpacks to more than {} MB",
+                max_written >> 20
+            ));
         }
         written += copied;
+        report.written_files += 1;
         file.flush().map_err(|e| e.to_string())?;
     }
-    Ok(())
+    report.written_bytes = written;
+    Ok(report)
 }
 
-fn check_manifest(dir: &Path) -> Result<()> {
+pub(crate) fn check_manifest(dir: &Path) -> Result<()> {
     let path = dir.join("manifest.json");
     let meta = fs::symlink_metadata(&path)
         .map_err(|_| "no manifest.json at the top of the archive".to_owned())?;
@@ -365,7 +404,7 @@ fn check_manifest(dir: &Path) -> Result<()> {
 }
 
 /// Files `0444`, directories `0555`, children before their parent.
-fn seal(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn seal(dir: &Path) -> std::io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if fs::symlink_metadata(&path)?.is_dir() {
@@ -629,6 +668,448 @@ fn preferred_background_environment(value: &serde_json::Value) -> Option<&str> {
         .iter()
         .filter_map(|environment| environment.as_str())
         .find(|environment| matches!(*environment, "document" | "service_worker"))
+}
+
+/// One parsed `web_accessible_resources` entry, kept for consent disclosure
+/// and for the browser-owned resource policy that decides which web origins
+/// may reach which extension resources.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WarEntry {
+    pub resources: Vec<String>,
+    pub matches: Vec<String>,
+    pub use_dynamic_url: bool,
+}
+
+/// The chrome-compat policy decision of an already unpacked tree: the same
+/// facts as the scoped policy plus everything consent must disclose and the
+/// runtime must enforce for a Chrome MV3 extension.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChromeManifestPolicy {
+    pub base: ManifestPolicy,
+    /// Human-readable normalization facts ("removed file-scheme content
+    /// access", ...) — disclosed in consent, never silent.
+    pub disclosures: Vec<String>,
+    pub war_entries: Vec<WarEntry>,
+    pub sandbox_pages: Vec<String>,
+    pub extension_pages_csp: Option<String>,
+    pub sandbox_csp: Option<String>,
+    pub popup_page: Option<String>,
+}
+
+fn string_or_array(value: Option<&serde_json::Value>) -> Vec<&str> {
+    match value {
+        Some(serde_json::Value::String(one)) => vec![one.as_str()],
+        Some(serde_json::Value::Array(items)) => items.iter().filter_map(|i| i.as_str()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Rewrites a freshly extracted chrome-compat manifest in place, before
+/// hashing and validation. Every change is returned as a disclosure string;
+/// nothing is silent. The publisher-signed zip hash recorded at verification
+/// time is what consent binds, so these normalizations are exactly the
+/// deltas between what the publisher signed and what runs.
+///
+/// The rewrites, in order:
+/// - `file:` match patterns are removed everywhere (content scripts, host
+///   permissions, permissions, web-accessible-resource matches): WebKit's
+///   `<all_urls>` and file-scheme injection are out of bounds entirely.
+/// - `<all_urls>` is rewritten to `http://*/*` + `https://*/*` because in
+///   this WebKit it matches file: URLs (measured) while in Chrome it carries
+///   file only behind a user toggle mybro does not have.
+/// - content-script `world: "MAIN"` downgrades to the isolated default:
+///   main-world injection is a standing non-goal on every route.
+/// - `update_url` is removed: extension update semantics are browser-owned
+///   and not yet implemented; silently carrying a store update endpoint is
+///   worse than honestly dropping it.
+pub fn normalize_chrome_manifest(root: &Path) -> Result<Vec<String>> {
+    let path = root.join("manifest.json");
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| "manifest.json is not valid JSON".to_owned())?;
+    let Some(object) = manifest.as_object_mut() else {
+        return refuse("manifest.json must contain a JSON object");
+    };
+    let mut disclosures = Vec::new();
+
+    fn rewrite_patterns(values: &mut Vec<String>, disclosures: &mut Vec<String>, where_: &str) {
+        let mut out = Vec::new();
+        let mut dropped_file = false;
+        let mut split_all = false;
+        for value in values.drain(..) {
+            if file_scheme(&value) {
+                dropped_file = true;
+                continue;
+            }
+            if value == "<all_urls>" {
+                split_all = true;
+                for expanded in ["http://*/*", "https://*/*"] {
+                    if !out.iter().any(|v: &String| v == expanded) {
+                        out.push(expanded.to_owned());
+                    }
+                }
+                continue;
+            }
+            if !out.contains(&value) {
+                out.push(value);
+            }
+        }
+        if dropped_file {
+            disclosures.push(format!("removed file-scheme access in {where_}"));
+        }
+        if split_all {
+            disclosures.push(format!(
+                "rewrote <all_urls> as http/https host access in {where_}"
+            ));
+        }
+        *values = out;
+    }
+
+    for key in [
+        "permissions",
+        "optional_permissions",
+        "host_permissions",
+        "optional_host_permissions",
+    ] {
+        let Some(value) = object.get_mut(key) else {
+            continue;
+        };
+        let Some(items) = value.as_array_mut() else {
+            continue;
+        };
+        let mut patterns: Vec<String> = items
+            .iter()
+            .filter_map(|i| i.as_str().map(str::to_owned))
+            .collect();
+        let mut inner = Vec::new();
+        rewrite_patterns(&mut patterns, &mut inner, key);
+        if !inner.is_empty() {
+            *items = patterns
+                .into_iter()
+                .map(serde_json::Value::String)
+                .collect();
+            disclosures.extend(inner);
+        }
+    }
+
+    if let Some(serde_json::Value::Array(scripts)) = object.get_mut("content_scripts") {
+        let before = scripts.len();
+        let mut main_world = 0usize;
+        scripts.retain_mut(|script| {
+            let Some(script) = script.as_object_mut() else {
+                return true;
+            };
+            if script
+                .get("world")
+                .and_then(|world| world.as_str())
+                .is_some_and(|world| world.eq_ignore_ascii_case("main"))
+            {
+                script.remove("world");
+                main_world += 1;
+            }
+            let mut keep = true;
+            if let Some(serde_json::Value::Array(items)) = script.get_mut("matches") {
+                let mut patterns: Vec<String> = items
+                    .iter()
+                    .filter_map(|i| i.as_str().map(str::to_owned))
+                    .collect();
+                let mut inner = Vec::new();
+                rewrite_patterns(&mut patterns, &mut inner, "content scripts");
+                if !inner.is_empty() {
+                    *items = patterns
+                        .iter()
+                        .cloned()
+                        .map(serde_json::Value::String)
+                        .collect();
+                    disclosures.extend(inner);
+                }
+                if patterns.is_empty() {
+                    keep = false;
+                }
+            }
+            keep
+        });
+        if main_world > 0 {
+            disclosures.push(format!(
+                "downgraded {main_world} content script(s) from the page's main world to the isolated world"
+            ));
+        }
+        let dropped = before - scripts.len();
+        if dropped > 0 {
+            disclosures.push(format!(
+                "dropped {dropped} content script(s) left without any usable match pattern"
+            ));
+        }
+    }
+
+    if let Some(serde_json::Value::Array(entries)) = object.get_mut("web_accessible_resources") {
+        for entry in entries.iter_mut() {
+            let Some(entry) = entry.as_object_mut() else {
+                continue;
+            };
+            if let Some(serde_json::Value::Array(items)) = entry.get_mut("matches") {
+                let mut patterns: Vec<String> = items
+                    .iter()
+                    .filter_map(|i| i.as_str().map(str::to_owned))
+                    .collect();
+                let mut inner = Vec::new();
+                rewrite_patterns(&mut patterns, &mut inner, "web-accessible resources");
+                if !inner.is_empty() {
+                    *items = patterns
+                        .into_iter()
+                        .map(serde_json::Value::String)
+                        .collect();
+                    disclosures.extend(inner);
+                }
+            }
+        }
+    }
+
+    if object.remove("update_url").is_some() {
+        disclosures.push(
+            "removed the store update endpoint; extension updates are browser-owned".to_owned(),
+        );
+    }
+
+    if !disclosures.is_empty() {
+        let rewritten = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+        fs::write(&path, rewritten).map_err(|e| e.to_string())?;
+    }
+    disclosures.sort();
+    disclosures.dedup();
+    Ok(disclosures)
+}
+
+fn validate_war(
+    root: &Path,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Vec<WarEntry>> {
+    let Some(value) = object.get("web_accessible_resources") else {
+        return Ok(Vec::new());
+    };
+    let Some(entries) = value.as_array() else {
+        return refuse("manifest.json field \"web_accessible_resources\" must be an array");
+    };
+    if entries.len() > 20 {
+        return refuse("web_accessible_resources declares too many entries");
+    }
+    let mut out = Vec::new();
+    let mut resource_count = 0usize;
+    for entry in entries {
+        let Some(entry) = entry.as_object() else {
+            return refuse("web_accessible_resources entries must be objects");
+        };
+        let mut resources = Vec::new();
+        for raw in string_or_array(entry.get("resources")) {
+            if raw.len() > 512 {
+                return refuse("a web-accessible resource path is unreasonably long");
+            }
+            // Globs are allowed only as a single trailing `*` or `/*`; the
+            // non-glob prefix must still be a safe resource path.
+            let literal = raw.strip_suffix('*').unwrap_or(raw);
+            resource_path(literal.trim_end_matches('/'))?;
+            if !raw.contains('*') {
+                require_file(root, raw)?;
+            }
+            resources.push(raw.to_owned());
+            resource_count += 1;
+            if resource_count > 200 {
+                return refuse("web_accessible_resources declares too many resources");
+            }
+        }
+        if resources.is_empty() {
+            return refuse("a web_accessible_resources entry declares no resources");
+        }
+        let matches: Vec<String> = string_or_array(entry.get("matches"))
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        out.push(WarEntry {
+            resources,
+            matches,
+            use_dynamic_url: entry
+                .get("use_dynamic_url")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        });
+    }
+    Ok(out)
+}
+
+/// Validates the manifest of a chrome-compat tree after normalization.
+/// Unlike the scoped route there is no permission allowlist: the consent
+/// screen discloses the full requested set and the browser-owned grant layer
+/// decides what is enforceable. What remains fail-closed here is structural:
+/// externally_connectable (a messaging surface mybro does not implement),
+/// document-form backgrounds, missing referenced files, malformed entries.
+pub fn validate_tree_chrome(root: &Path) -> Result<ChromeManifestPolicy> {
+    let manifest_path = root.join("manifest.json");
+    let meta = fs::symlink_metadata(&manifest_path)
+        .map_err(|_| "manifest.json is missing or too large".to_owned())?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST {
+        return refuse("manifest.json is missing or too large");
+    }
+    let bytes = fs::read(&manifest_path).map_err(|e| e.to_string())?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| "manifest.json is not valid JSON".to_owned())?;
+    let object = manifest
+        .as_object()
+        .ok_or_else(|| "manifest.json must contain a JSON object".to_owned())?;
+    match object.get("manifest_version").and_then(|v| v.as_u64()) {
+        Some(3) => {}
+        Some(2) => {
+            return refuse("Manifest V2 extensions are not supported; use a Manifest V3 package");
+        }
+        _ => return refuse("manifest.json states no supported manifest_version"),
+    }
+    let name = object
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|name| valid_name(name))
+        .ok_or_else(|| "manifest.json has a missing or invalid extension name".to_owned())?
+        .to_owned();
+    let version = object
+        .get("version")
+        .and_then(|v| v.as_str())
+        .filter(|version| valid_version(version))
+        .ok_or_else(|| "manifest.json has a missing or invalid extension version".to_owned())?
+        .to_owned();
+
+    if object.contains_key("externally_connectable") {
+        return refuse("externally_connectable is not supported");
+    }
+
+    let mut required_apis = BTreeSet::new();
+    let mut optional_apis = BTreeSet::new();
+    let mut required_hosts = BTreeSet::new();
+    let mut optional_hosts = BTreeSet::new();
+    // The chrome route classifies without an allowlist: anything hostlike is
+    // a host pattern, everything else an API permission, all disclosed.
+    fn classify_lenient(
+        values: &[String],
+        required: bool,
+        apis: &mut BTreeSet<String>,
+        hosts: &mut BTreeSet<String>,
+    ) {
+        for value in values {
+            if hostish(value) {
+                hosts.insert(value.clone());
+            } else {
+                apis.insert(value.clone());
+            }
+        }
+        let _ = required;
+    }
+    classify_lenient(
+        &string_array(&manifest, "permissions")?,
+        true,
+        &mut required_apis,
+        &mut required_hosts,
+    );
+    classify_lenient(
+        &string_array(&manifest, "optional_permissions")?,
+        false,
+        &mut optional_apis,
+        &mut optional_hosts,
+    );
+    classify_lenient(
+        &string_array(&manifest, "host_permissions")?,
+        true,
+        &mut required_apis,
+        &mut required_hosts,
+    );
+    classify_lenient(
+        &string_array(&manifest, "optional_host_permissions")?,
+        false,
+        &mut optional_apis,
+        &mut optional_hosts,
+    );
+    let content_matches = validate_content_scripts(root, &manifest)?;
+    required_hosts.extend(content_matches);
+
+    if let Some(background) = object
+        .get("background")
+        .and_then(|background| background.as_object())
+    {
+        let document_form = background.contains_key("page")
+            || background.contains_key("scripts")
+            || background
+                .get("preferred_environment")
+                .and_then(preferred_background_environment)
+                == Some("document");
+        if document_form {
+            return refuse(
+                "document-form backgrounds are not supported; use background.service_worker",
+            );
+        }
+        if let Some(service_worker) = background.get("service_worker") {
+            let Some(service_worker) = service_worker.as_str() else {
+                return refuse("manifest.json background.service_worker must be a string");
+            };
+            require_file(root, service_worker)?;
+        }
+    }
+
+    let war_entries = validate_war(root, object)?;
+
+    let mut sandbox_pages = Vec::new();
+    if let Some(sandbox) = object.get("sandbox").and_then(|v| v.as_object()) {
+        for page in string_or_array(sandbox.get("pages")) {
+            require_file(root, page)?;
+            sandbox_pages.push(page.to_owned());
+        }
+    }
+
+    let csp = object
+        .get("content_security_policy")
+        .and_then(|v| v.as_object());
+    let extension_pages_csp = csp
+        .and_then(|csp| csp.get("extension_pages"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    let sandbox_csp = csp
+        .and_then(|csp| csp.get("sandbox"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+
+    let popup_page = object
+        .get("action")
+        .and_then(|action| action.as_object())
+        .and_then(|action| action.get("default_popup"))
+        .and_then(|popup| popup.as_str())
+        .map(str::to_owned);
+    if let Some(popup) = &popup_page {
+        require_file(root, popup)?;
+    }
+
+    let mut file_count = 0u64;
+    let mut byte_size = 0u64;
+    for rel in tree_paths(root).map_err(|e| e.to_string())? {
+        let meta = fs::symlink_metadata(root.join(&rel)).map_err(|e| e.to_string())?;
+        file_count += 1;
+        byte_size += meta.len();
+    }
+
+    Ok(ChromeManifestPolicy {
+        base: ManifestPolicy {
+            name,
+            version,
+            required_permissions: required_apis.into_iter().collect(),
+            optional_permissions: optional_apis.into_iter().collect(),
+            required_host_patterns: required_hosts.into_iter().collect(),
+            optional_host_patterns: optional_hosts.into_iter().collect(),
+            warnings: Vec::new(),
+            unsupported_features: Vec::new(),
+            file_count,
+            byte_size,
+        },
+        disclosures: Vec::new(),
+        war_entries,
+        sandbox_pages,
+        extension_pages_csp,
+        sandbox_csp,
+        popup_page,
+    })
 }
 
 /// Validates the manifest and v1 feature policy of an already unpacked tree,
@@ -1695,5 +2176,199 @@ mod tests {
             tree_sha256(a.path()).unwrap(),
             tree_sha256(b.path()).unwrap()
         );
+    }
+    fn chrome_tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, content) in files {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        dir
+    }
+
+    const CHROME_MANIFEST: &str = r#"{
+        "manifest_version": 3,
+        "name": "Bitwarden-like",
+        "version": "2026.11.2",
+        "permissions": ["activeTab","alarms","clipboardRead","clipboardWrite","contextMenus","idle","offscreen","scripting","sidePanel","storage","tabs","unlimitedStorage","webNavigation","webRequest","webRequestAuthProvider","notifications"],
+        "optional_permissions": ["nativeMessaging","privacy"],
+        "host_permissions": ["https://*/*","http://*/*"],
+        "background": {"service_worker": "background.js"},
+        "content_scripts": [
+            {"matches": ["*://*/*","file:///*"], "js": ["content/a.js"], "run_at": "document_start"}
+        ],
+        "web_accessible_resources": [
+            {"resources": ["overlay/menu.html","popup/fonts/*"], "matches": ["<all_urls>"], "use_dynamic_url": true}
+        ],
+        "sandbox": {"pages": ["overlay/menu.html"]},
+        "content_security_policy": {"extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'", "sandbox": "sandbox allow-scripts; script-src 'self'"},
+        "action": {"default_popup": "popup/index.html"},
+        "update_url": "https://clients2.google.com/service/update2/crx"
+    }"#;
+
+    fn chrome_files() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("manifest.json", CHROME_MANIFEST),
+            ("background.js", ""),
+            ("content/a.js", ""),
+            ("overlay/menu.html", ""),
+            ("popup/index.html", ""),
+        ]
+    }
+
+    #[test]
+    fn chrome_normalization_strips_file_scheme_all_urls_and_update_url() {
+        let dir = chrome_tree(&chrome_files());
+        let disclosures = normalize_chrome_manifest(dir.path()).unwrap();
+        assert!(disclosures.iter().any(|d| d.contains("file-scheme")));
+        assert!(disclosures.iter().any(|d| d.contains("<all_urls>")));
+        assert!(disclosures.iter().any(|d| d.contains("update endpoint")));
+        let rewritten: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path().join("manifest.json")).unwrap()).unwrap();
+        let cs = &rewritten["content_scripts"][0]["matches"];
+        assert_eq!(cs.as_array().unwrap().len(), 1);
+        assert_eq!(cs[0].as_str().unwrap(), "*://*/*");
+        assert!(rewritten.get("update_url").is_none());
+        let war_matches = rewritten["web_accessible_resources"][0]["matches"]
+            .as_array()
+            .unwrap();
+        let rendered: Vec<&str> = war_matches.iter().filter_map(|m| m.as_str()).collect();
+        assert!(rendered.contains(&"http://*/*"));
+        assert!(rendered.contains(&"https://*/*"));
+        assert!(!rendered.contains(&"<all_urls>"));
+    }
+
+    #[test]
+    fn chrome_validation_accepts_bitwarden_shape_and_parses_war_sandbox_csp() {
+        let dir = chrome_tree(&chrome_files());
+        normalize_chrome_manifest(dir.path()).unwrap();
+        let policy = validate_tree_chrome(dir.path()).unwrap();
+        assert_eq!(policy.base.required_permissions.len(), 16);
+        assert!(
+            !policy
+                .base
+                .required_permissions
+                .contains(&"nativeMessaging".to_owned())
+        );
+        assert!(
+            policy
+                .base
+                .optional_permissions
+                .contains(&"nativeMessaging".to_owned())
+        );
+        assert!(
+            policy
+                .base
+                .required_host_patterns
+                .contains(&"https://*/*".to_owned())
+        );
+        assert_eq!(policy.war_entries.len(), 1);
+        assert_eq!(
+            policy.war_entries[0].resources,
+            vec!["overlay/menu.html", "popup/fonts/*"]
+        );
+        assert!(policy.war_entries[0].use_dynamic_url);
+        assert_eq!(policy.sandbox_pages, vec!["overlay/menu.html"]);
+        assert!(
+            policy
+                .extension_pages_csp
+                .unwrap()
+                .contains("wasm-unsafe-eval")
+        );
+        assert_eq!(policy.popup_page.as_deref(), Some("popup/index.html"));
+    }
+
+    #[test]
+    fn chrome_validation_still_refuses_externally_connectable() {
+        let dir = chrome_tree(&chrome_files());
+        let manifest: serde_json::Value = serde_json::from_str(CHROME_MANIFEST).unwrap();
+        let mut object = manifest.as_object().unwrap().clone();
+        object.insert(
+            "externally_connectable".into(),
+            serde_json::json!({"matches": []}),
+        );
+        fs::write(
+            dir.path().join("manifest.json"),
+            serde_json::to_string(&serde_json::Value::Object(object)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            validate_tree_chrome(dir.path()).unwrap_err(),
+            "externally_connectable is not supported"
+        );
+    }
+
+    #[test]
+    fn chrome_normalization_drops_content_script_left_without_matches() {
+        let dir = chrome_tree(&[
+            (
+                "manifest.json",
+                r#"{"manifest_version":3,"name":"x","version":"1","content_scripts":[{"matches":["file:///*"],"js":["a.js"]}]}"#,
+            ),
+            ("a.js", ""),
+        ]);
+        let disclosures = normalize_chrome_manifest(dir.path()).unwrap();
+        assert!(
+            disclosures
+                .iter()
+                .any(|d| d.contains("dropped 1 content script"))
+        );
+        let rewritten: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path().join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(rewritten["content_scripts"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn chrome_normalization_downgrades_main_world() {
+        let dir = chrome_tree(&[
+            (
+                "manifest.json",
+                r#"{"manifest_version":3,"name":"x","version":"1","content_scripts":[{"matches":["*://*/*"],"js":["a.js"],"world":"MAIN"}]}"#,
+            ),
+            ("a.js", ""),
+        ]);
+        let disclosures = normalize_chrome_manifest(dir.path()).unwrap();
+        assert!(disclosures.iter().any(|d| d.contains("isolated world")));
+        let rewritten: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path().join("manifest.json")).unwrap()).unwrap();
+        assert!(rewritten["content_scripts"][0].get("world").is_none());
+    }
+
+    /// End-to-end chrome-compat validation of the real extracted Bitwarden
+    /// tree (spike artifact, env-gated, never committed).
+    #[test]
+    fn chrome_real_bitwarden_tree_validates_when_present() {
+        let Ok(path) = std::env::var("MYBRO_SPIKE_BITWARDEN_TREE") else {
+            return;
+        };
+        let source = std::path::PathBuf::from(path);
+        // work on a copy: normalization rewrites the manifest in place
+        let copy = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        walk(&source, &source, &mut paths).unwrap();
+        for rel in paths {
+            let target = copy.path().join(&rel);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(source.join(&rel), target).unwrap();
+        }
+        let disclosures = normalize_chrome_manifest(copy.path()).unwrap();
+        eprintln!("real-normalize disclosures: {disclosures:?}");
+        let policy = validate_tree_chrome(copy.path()).unwrap();
+        eprintln!(
+            "real-validate: required={} optional={} hosts={:?} war={} sandbox={:?} popup={:?} files={} mb={:.1}",
+            policy.base.required_permissions.len(),
+            policy.base.optional_permissions.len(),
+            policy.base.required_host_patterns,
+            policy.war_entries.len(),
+            policy.sandbox_pages,
+            policy.popup_page,
+            policy.base.file_count,
+            policy.base.byte_size as f64 / 1e6,
+        );
+        assert_eq!(policy.base.required_permissions.len(), 16);
+        assert_eq!(policy.popup_page.as_deref(), Some("popup/index.html"));
+        assert_eq!(policy.sandbox_pages.len(), 2);
+        assert_eq!(policy.war_entries.len(), 1);
     }
 }

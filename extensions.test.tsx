@@ -135,6 +135,10 @@ function makeRecord(inspected: InspectedExtension, id: string, slot: number, ena
     updatedAt: installedAt,
     treeHash: inspected.treeHash + ":" + slot,
     loadError: null,
+    // mirrors install.rs: the inspection's chrome marker IS the route
+    route: inspected.chrome ? "chrome" : "scoped",
+    chromeId: inspected.chrome?.chromeId ?? null,
+    zipSha256: inspected.chrome?.zipSha256 ?? null,
   };
 }
 

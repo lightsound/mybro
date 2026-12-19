@@ -5,6 +5,8 @@
 use nsh_core::prelude::*;
 
 #[cfg(target_os = "macos")]
+mod crx;
+#[cfg(target_os = "macos")]
 mod ext_package;
 #[cfg(target_os = "macos")]
 mod extension_store;
