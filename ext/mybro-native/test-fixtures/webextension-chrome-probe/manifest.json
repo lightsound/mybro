@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "MyBro Chrome-Route Shim Probe",
+  "version": "1.0",
+  "description": "measures the mybro shim injection and magic channel for the chrome-compat spike; not a product extension",
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "probe-sw.js" },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*"],
+      "js": ["probe-cs.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

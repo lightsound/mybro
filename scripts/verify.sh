@@ -26,7 +26,8 @@ commands:
   real-webview        real macOS webview/TLS/vault/content-blocking harness
   real-multiwindow    real macOS multi-window/popup harness
   real-webextension   real macOS WKWebExtension two-process harness
-  real-preflight      all three real macOS harnesses serially, fail-fast
+  real-webext-chrome  real macOS chrome-route shim/magic-channel harness
+  real-preflight      all four real macOS harnesses serially, fail-fast
 
 artifacts are written to .nsh/verification (override with MYBRO_VERIFY_ARTIFACTS)
 EOF
@@ -62,7 +63,7 @@ run_step() {
 
 guard() {
   run_step static-guardrails python3 scripts/check-static-guardrails.py
-  run_step shell-syntax sh -c 'for file in scripts/real-harness-lock.sh scripts/test-real-harness-lock.sh scripts/verify.sh mybro-webview.tls-test.sh mybro-multiwindow-real.test.sh mybro-webextension.test.sh; do sh -n "$file"; done'
+  run_step shell-syntax sh -c 'for file in scripts/real-harness-lock.sh scripts/test-real-harness-lock.sh scripts/verify.sh mybro-webview.tls-test.sh mybro-multiwindow-real.test.sh mybro-webextension.test.sh mybro-webext-chrome.test.sh; do sh -n "$file"; done'
   run_step harness-lock sh scripts/test-real-harness-lock.sh
 }
 
@@ -192,6 +193,7 @@ real_preflight() {
   run_step real-webview ./mybro-webview.tls-test.sh
   run_step real-multiwindow ./mybro-multiwindow-real.test.sh
   run_step real-webextension ./mybro-webextension.test.sh
+  run_step real-webext-chrome ./mybro-webext-chrome.test.sh
 }
 
 command=${1:-}
@@ -212,6 +214,7 @@ case "$command" in
   real-webview) run_step real-webview ./mybro-webview.tls-test.sh ;;
   real-multiwindow) run_step real-multiwindow ./mybro-multiwindow-real.test.sh ;;
   real-webextension) run_step real-webextension ./mybro-webextension.test.sh ;;
+  real-webext-chrome) run_step real-webext-chrome ./mybro-webext-chrome.test.sh ;;
   real-preflight) real_preflight ;;
   -h|--help|help) usage ;;
   *)

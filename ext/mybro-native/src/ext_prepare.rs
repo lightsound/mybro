@@ -141,9 +141,9 @@ fn prepare_background(
         "mybro_original_service_worker".to_owned(),
         serde_json::Value::String(worker_path),
     );
-    Ok(Some(format!(
-        "injected the compatibility shim into the background service worker"
-    )))
+    Ok(Some(
+        "injected the compatibility shim into the background service worker".to_owned(),
+    ))
 }
 
 fn prepare_content_scripts(scripts: &mut [serde_json::Value]) -> Result<bool> {
@@ -219,7 +219,7 @@ fn shim_tags_for(depth: usize) -> String {
 
 fn rewrite_html_pages(root: &Path) -> Result<usize> {
     let mut pages = Vec::new();
-    collect_html(root, root, &mut pages)?;
+    collect_html(root, &mut pages)?;
     let mut rewritten = 0usize;
     for page in pages {
         let bytes = fs::read(&page).map_err(|e| e.to_string())?;
@@ -255,7 +255,7 @@ fn rewrite_html_pages(root: &Path) -> Result<usize> {
     Ok(rewritten)
 }
 
-fn collect_html(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+fn collect_html(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
@@ -264,7 +264,7 @@ fn collect_html(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
             continue;
         }
         if metadata.is_dir() {
-            collect_html(root, &path, out)?;
+            collect_html(&path, out)?;
         } else if path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -296,10 +296,10 @@ pub fn prepare_chrome_tree(root: &Path) -> Result<Vec<String>> {
         "injected the mybro compatibility shim into extension pages and content scripts".to_owned(),
     ];
 
-    if let Some(serde_json::Value::Object(background)) = object.get_mut("background") {
-        if let Some(disclosure) = prepare_background(root, background)? {
-            disclosures.push(disclosure);
-        }
+    if let Some(serde_json::Value::Object(background)) = object.get_mut("background")
+        && let Some(disclosure) = prepare_background(root, background)?
+    {
+        disclosures.push(disclosure);
     }
     if let Some(serde_json::Value::Array(scripts)) = object.get_mut("content_scripts") {
         prepare_content_scripts(scripts)?;

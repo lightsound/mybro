@@ -111,6 +111,7 @@ pub(super) struct MyBroWebIvars {
     /// One-shot credit for a file: load explicitly commanded by browser
     /// chrome. Page-initiated file: navigations never get this credit.
     shell_file_load: RefCell<Option<String>>,
+    shell_extension_load: RefCell<Option<String>>,
     /// Canonical file: keys browser chrome has opened in this component. They
     /// are the only files a later Back/Forward or Reload navigation type may
     /// revisit; page links do not widen the set.
@@ -279,13 +280,37 @@ define_class!(
             if main_frame && !shell_file {
                 self.clear_shell_file_load();
             }
+            // Same one-shot discipline as the file credit: any non-matching
+            // main-frame action retires a pending extension credit, so a
+            // superseded or cancelled chrome load cannot be replayed by page
+            // content navigating to that exact URL later.
+            let shell_extension_credit = main_frame
+                && scheme == "webkit-extension"
+                && self.consume_shell_extension_load(&url);
+            if main_frame && !shell_extension_credit {
+                *self.ivars().shell_extension_load.borrow_mut() = None;
+            }
             if main_frame && blocks_top_level_scheme(&scheme, &url) {
                 log::warn!("mybro/webview blocked top-level {scheme} navigation");
                 decide.call((0isize,));
                 return;
             }
+            // The extension scheme is not an external scheme at all: WebKit
+            // serves it inside this process, so it can never reach an OS
+            // handler. Browser-chrome loads carry the one-shot credit; any
+            // other initiation shape stays cancelled rather than funneled to
+            // a user prompt, because a confirmation that lands the user on an
+            // extension page is a phishing surface, not a choice.
+            let shell_extension = shell_extension_credit;
+            if scheme == "webkit-extension" && !shell_extension {
+                if main_frame {
+                    log::warn!("mybro/webview cancelled page-initiated extension navigation");
+                }
+                decide.call((0isize,));
+                return;
+            }
             if !scheme.is_empty()
-                && !matches!(scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file")
+                && !matches!(scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file" | "webkit-extension")
             {
                 // WKNavigationTypeLinkActivated = 0 is only a noise filter,
                 // not a trust boundary: WebKit reports a script-synthesized
@@ -753,6 +778,7 @@ impl MyBroWebHandler {
             vault: Vault::new(cx.clone()),
             web: RefCell::new(None),
             shell_file_load: RefCell::new(None),
+            shell_extension_load: RefCell::new(None),
             opened_file_loads: RefCell::new(HashSet::new()),
             window_creations: Rc::new(RefCell::new(VecDeque::new())),
             prewarm_adopted: Cell::new(false),
@@ -866,6 +892,24 @@ impl MyBroWebHandler {
         if let Some(key) = file_credit_key(url) {
             *self.ivars().shell_file_load.borrow_mut() = Some(key);
         }
+        if url.starts_with("webkit-extension://") {
+            *self.ivars().shell_extension_load.borrow_mut() = Some(url.to_owned());
+        }
+    }
+
+    /// The extension-page counterpart of the file credit: browser chrome
+    /// (the popup host, an options or welcome tab, harnesses) navigates
+    /// webviews to extension pages, and WebKit reports those loads with the
+    /// same navigationType a page's own `location.href` assignment carries.
+    /// The one-shot exact-URL credit is what tells the two apart: a web page
+    /// cannot spend it because spending requires the browser chrome to have
+    /// just initiated that exact load. Page-initiated extension navigations
+    /// stay cancelled — Chrome blocks top-level chrome-extension navigation
+    /// from web pages as well, and extension pages that legitimately embed
+    /// or reach each other are revisited with the WAR policy work (V3).
+    fn consume_shell_extension_load(&self, url: &str) -> bool {
+        let expected = self.ivars().shell_extension_load.borrow_mut().take();
+        expected.as_deref() == Some(url)
     }
 
     fn consume_shell_file_load(&self, url: &str) -> bool {
@@ -915,6 +959,14 @@ impl MyBroWebHandler {
         }
         let message = error.localizedDescription();
         let url = error_failing_url(error).unwrap_or_else(|| web_url(web));
+        // Extension-page load failures are otherwise invisible: unlike web
+        // pages they have no error surface the user can act on, and the
+        // spike harness reads this log line as evidence.
+        if url.starts_with("webkit-extension://") {
+            log::warn!(
+                "mybro/webview extension page failed to load: {domain} {code} {message} ({url})"
+            );
+        }
         self.ivars().cx.emit(
             "error",
             json!({

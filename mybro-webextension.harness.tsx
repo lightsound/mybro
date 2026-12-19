@@ -34,6 +34,17 @@ import {
 } from "./src/extensions";
 import { webRefs } from "./src/webrefs";
 import { ensureMainBrowserWindow } from "./src/windows";
+import {
+  assert,
+  captureNativeDebug,
+  errorMessage,
+  HarnessShell,
+  oneLine,
+  pollNativeStatus,
+  readNativeStatus as readNativeStatusUntyped,
+  seedHarnessWindow,
+  sleep,
+} from "./harness-kit";
 
 type ExtensionRecordLike = {
   id: string;
@@ -250,70 +261,8 @@ const nativeErrors: string[] = [];
 // WEBEXT ERROR output instead of dying with only the first failed comparison.
 const mutationEvidenceForReport: Record<string, unknown> = {};
 
-function makeEntity(spec: HarnessTabSpec): TabEntity {
-  return {
-    id: spec.id,
-    url: "",
-    title: "",
-    kind: "normal",
-    spaceId: "s1",
-    sleeping: false,
-    scrollY: 0,
-    lastActiveAt: spec.order,
-    order: spec.order,
-    favicon: "",
-  };
-}
-
-function seedHarnessTabModel() {
-  const main = ensureMainBrowserWindow();
-  tabs.set(Object.fromEntries(TAB_SPECS.map((spec) => [spec.id, makeEntity(spec)])));
-  spaces.set([{ id: "s1", name: "Main", icon: "🏠" }]);
-  main.activeSpaceId.set("s1");
-  main.layout.set({
-    center: {
-      type: "split",
-      id: 1,
-      axis: "horizontal",
-      children: [
-        {
-          type: "tabs",
-          id: 2,
-          panels: TAB_SPECS.map((spec) => panelKey(spec.id)),
-          activeIndex: 0,
-        },
-      ],
-      sizes: [null],
-    },
-    left: { layout: null, size: 0, open: false },
-    right: { layout: null, size: 0, open: false },
-    bottom: { layout: null, size: 0, open: false },
-  } as any);
-  main.focusedGroupId.set(2);
-  // Seed MRU through the production verb rather than by writing private model
-  // state: when the active tab later closes, the store's honest fallback is A.
-  activateTab(TAB_A, "main");
-}
-
-seedHarnessTabModel();
-const harnessWindow = ensureMainBrowserWindow();
+const harnessWindow = seedHarnessWindow(TAB_SPECS.map((spec) => spec.id));
 setTimeout(() => webviewsVisible.set(true), 250);
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
-function assert(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(message);
-}
 
 function probeScript(): string {
   return `(() => ({
@@ -368,8 +317,7 @@ async function evaluateUntil(
 }
 
 async function readNativeStatus(): Promise<NativeStatus> {
-  if (!Extensions) throw new Error("fixture diagnostics module is not registered");
-  return JSON.parse(await Extensions.testStatus()) as NativeStatus;
+  return readNativeStatusUntyped<NativeStatus>();
 }
 
 async function waitForNativeState(
@@ -377,18 +325,7 @@ async function waitForNativeState(
   predicate: (status: NativeStatus) => boolean,
   timeoutMs = 8_000,
 ): Promise<NativeStatus> {
-  const deadline = Date.now() + timeoutMs;
-  let last: NativeStatus = {};
-  while (Date.now() < deadline) {
-    try {
-      last = await readNativeStatus();
-      if (predicate(last)) return last;
-    } catch (error) {
-      last = { phase: "status-error", detail: errorMessage(error) };
-    }
-    await sleep(100);
-  }
-  throw new Error(`timed out waiting for ${label}: ${JSON.stringify(last)}`);
+  return pollNativeStatus<NativeStatus>(label, predicate, timeoutMs);
 }
 
 async function waitForFixtureLoaded(): Promise<NativeStatus> {
@@ -1783,12 +1720,7 @@ async function run() {
     status.set("WEBEXT PASS");
   } catch (error) {
     const message = oneLine(errorMessage(error));
-    let nativeDebug: NativeStatus | { error: string } = {};
-    try {
-      nativeDebug = await readNativeStatus();
-    } catch (nativeError) {
-      nativeDebug = { error: errorMessage(nativeError) };
-    }
+    const nativeDebug = await captureNativeDebug<NativeStatus>();
     status.set(`WEBEXT FAIL ${message}`);
     details.set(`WEBEXT ERROR ${JSON.stringify({
       message,
@@ -1802,13 +1734,12 @@ async function run() {
 
 function Harness() {
   return (
-    <View style={{ flex: 1, backgroundColor: "#ffffff" }}>
-      <View style={{ height: 48, padding: 4 }}>
-        <Text testID="status">{status()}</Text>
-        <Text testID="restart-sentinel">{sentinelLine()}</Text>
-        <Text testID="details" style={{ fontSize: 9 }}>{details()}</Text>
-      </View>
-      <If when={webviewsVisible()}>
+    <HarnessShell
+      status={status}
+      details={details}
+      visible={webviewsVisible}
+      headerExtra={<Text testID="restart-sentinel">{sentinelLine()}</Text>}
+    >
         <View style={{ flex: 1, flexDirection: "row" }}>
           <Each
             of={TAB_SPECS.filter((spec) => !!tabs()[spec.id])}
@@ -1832,8 +1763,7 @@ function Harness() {
             onError={(event) => nativeErrors.push(`incognito:${event.message}`)}
           />
         </View>
-      </If>
-    </View>
+    </HarnessShell>
   );
 }
 

@@ -308,6 +308,31 @@ pub(crate) fn initialize_from_environment() {
     }
 }
 
+/// The chrome-probe beacon log as raw lines, fixture mode only: the harness
+/// cannot read /tmp through the capability-granted fs, and the test runner's
+/// network layer refuses unregistered fetches, so the loopback evidence
+/// crosses through native status exactly like the channel log does.
+fn probe_beacon_lines() -> serde_json::Value {
+    if !test_fixture_configured() {
+        return serde_json::Value::Null;
+    }
+    let Ok(path) = std::env::var("MYBRO_CHROME_PROBE_BEACON_LOG") else {
+        return serde_json::Value::Null;
+    };
+    if path.trim().is_empty() {
+        return serde_json::Value::Null;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return serde_json::Value::Null;
+    };
+    serde_json::Value::Array(
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::Value::String(line.to_owned()))
+            .collect(),
+    )
+}
+
 fn status_json() -> String {
     let available = web_extension_available();
     EXTENSION_RUNTIME.with(|slot| {
@@ -319,9 +344,13 @@ fn status_json() -> String {
                 "controllerDelegateProtocolPresent": AnyProtocol::get(c"WKWebExtensionControllerDelegate").is_some(),
                 "restartPhase": fixture_env_value(RESTART_PHASE_ENV),
                 "restartExpectedSentinel": fixture_env_value(RESTART_SENTINEL_ENV),
+                "chromeProbeCrx": fixture_env_value("MYBRO_CHROME_PROBE_CRX"),
+                "chromeProbeBeaconLog": fixture_env_value("MYBRO_CHROME_PROBE_BEACON_LOG"),
                 "unsupportedAPIs": unsupported_apis_for_context(),
                 "unsupportedAPIsOverride": unsupported_apis_override_configured(),
                 "store": store_diagnostics(),
+                "channelLog": native_channel::channel_log_json(),
+            "probeBeacons": probe_beacon_lines(),
             })
             .to_string();
         };
@@ -340,6 +369,8 @@ fn status_json() -> String {
             "controllerAgeSeconds": runtime.created.elapsed().as_secs_f64(),
             "restartPhase": fixture_env_value(RESTART_PHASE_ENV),
             "restartExpectedSentinel": fixture_env_value(RESTART_SENTINEL_ENV),
+            "chromeProbeCrx": fixture_env_value("MYBRO_CHROME_PROBE_CRX"),
+            "chromeProbeBeaconLog": fixture_env_value("MYBRO_CHROME_PROBE_BEACON_LOG"),
             "unsupportedAPIs": unsupported_apis_for_context(),
             "unsupportedAPIsOverride": unsupported_apis_override_configured(),
             "contextLoaded": runtime.fixture.context.is_some(),
@@ -363,6 +394,8 @@ fn status_json() -> String {
             "loadedIds": runtime.loaded.keys().collect::<Vec<_>>(),
             "pendingIds": runtime.pending.keys().collect::<Vec<_>>(),
             "store": store_diagnostics(),
+            "channelLog": native_channel::channel_log_json(),
+            "probeBeacons": probe_beacon_lines(),
         })
         .to_string()
     })

@@ -371,11 +371,14 @@ define_class!(
             context: &AnyObject,
             completion: &block2::Block<dyn Fn(*mut AnyObject)>,
         ) {
+            super::native_channel::trace("delegate connectUsingMessagePort entered");
             super::native_channel::connect_port(port, context);
+            super::native_channel::trace("delegate connect_port returned, calling completion");
             // The documented contract requires exactly one completion call;
             // a nil error accepts the connection (the refusal shape for
             // other hosts is the disconnected port, not a connect error).
             completion.call((std::ptr::null_mut(),));
+            super::native_channel::trace("delegate completion returned");
         }
 
         #[unsafe(method(webExtensionController:sendMessage:toApplicationWithIdentifier:forExtensionContext:replyHandler:))]
@@ -387,6 +390,7 @@ define_class!(
             _context: &AnyObject,
             reply: &block2::Block<dyn Fn(*mut AnyObject, *mut AnyObject)>,
         ) {
+            super::native_channel::trace("delegate sendMessage one-shot entered");
             super::native_channel::send_one_shot(application_identifier, reply);
         }
     }
@@ -593,5 +597,27 @@ impl WKWebExtensionContextAdapterExt for WKWebExtensionContext {
         // `didChangeTabProperties:forTab:` is the documented lifecycle
         // method.
         let _: () = unsafe { msg_send![self, didChangeTabProperties: properties, forTab: tab] };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2::sel;
+
+    #[test]
+    fn controller_delegate_exposes_the_native_messaging_selectors() {
+        use objc2::ClassType;
+        let class = MyBroExtensionControllerDelegate::class();
+        for selector in [
+            sel!(webExtensionController:connectUsingMessagePort:forExtensionContext:completionHandler:),
+            sel!(webExtensionController:sendMessage:toApplicationWithIdentifier:forExtensionContext:replyHandler:),
+        ] {
+            // SAFETY: instancesRespondToSelector: is a documented NSObject
+            // class method; the class object outlives the test.
+            let responds: objc2::runtime::Bool =
+                unsafe { msg_send![class, instancesRespondToSelector: selector] };
+            assert!(responds.as_bool(), "missing selector {selector:?}");
+        }
     }
 }

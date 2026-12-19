@@ -130,6 +130,66 @@ pub fn extension_id_of_key(public_key: &[u8]) -> String {
 
 const SIGNED_MESSAGE_PREFIX: &[u8] = b"CRX3 SignedData\x00";
 
+fn emit_varint(mut v: u64, out: &mut Vec<u8>) {
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn emit_field(number: u64, value: &[u8], out: &mut Vec<u8>) {
+    emit_varint(number << 3 | 2, out);
+    emit_varint(value.len() as u64, out);
+    out.extend(value);
+}
+
+/// Packs zip bytes into a CRX3 file signed with `private_key`, reversing
+/// the exact wire format `verify` parses. Harness tooling: the chrome-route
+/// evidence harness installs probe packages through the production
+/// verification path, which requires real signatures. The publisher key is
+/// generated per probe package and thrown away; nothing about this makes
+/// verification weaker, it only produces files the verifier accepts.
+pub fn pack_crx(zip: &[u8], private_key: &rsa::RsaPrivateKey) -> Vec<u8> {
+    use rsa::pkcs8::EncodePublicKey;
+    let public_der = private_key
+        .to_public_key()
+        .to_public_key_der()
+        .expect("rsa public key der encoding is infallible")
+        .as_bytes()
+        .to_vec();
+    let id_bytes: Vec<u8> = Sha256::digest(&public_der)[..16].to_vec();
+    let mut signed_data = Vec::new();
+    emit_field(1, &id_bytes, &mut signed_data);
+
+    let mut signed = Sha256::new();
+    signed.update(SIGNED_MESSAGE_PREFIX);
+    signed.update((signed_data.len() as u32).to_le_bytes());
+    signed.update(&signed_data);
+    signed.update(zip);
+    let signature = private_key
+        .sign(Pkcs1v15Sign::new::<Sha256>(), &signed.finalize())
+        .expect("rsa signing with a valid key is infallible");
+
+    let mut proof = Vec::new();
+    emit_field(1, &public_der, &mut proof);
+    emit_field(2, &signature, &mut proof);
+    let mut header = Vec::new();
+    emit_field(2, &proof, &mut header);
+    emit_field(10000, &signed_data, &mut header);
+
+    let mut out = b"Cr24".to_vec();
+    out.extend(3u32.to_le_bytes());
+    out.extend((header.len() as u32).to_le_bytes());
+    out.extend(header);
+    out.extend(zip);
+    out
+}
+
 /// Parses and verifies a CRX3 file. Refuses anything malformed, anything
 /// without a signed-data claim, and any package whose RSA proofs all fail
 /// either signature verification or the id binding. ECDSA proofs are
@@ -386,6 +446,25 @@ mod tests {
         "manifest.json",
         br#"{"manifest_version":3,"name":"x","version":"1"}"#,
     );
+
+    #[test]
+    fn pack_crx_roundtrips_through_verify() {
+        let keyring = generate();
+        let zip = zip_bytes(&[MANIFEST]);
+        let bytes = pack_crx(&zip, &keyring.private);
+        let verified = verify(&bytes).unwrap();
+        assert_eq!(
+            verified.extension_id,
+            extension_id_of_key(&keyring.public_der)
+        );
+        let expected_zip = Sha256::digest(&zip);
+        assert_eq!(verified.zip_sha256, hex(&expected_zip));
+        assert_eq!(&bytes[verified.zip_offset..], zip.as_slice());
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
 
     #[test]
     fn verifies_a_wellformed_crx3_and_recovers_the_chrome_id() {

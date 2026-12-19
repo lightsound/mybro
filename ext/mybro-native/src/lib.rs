@@ -13,6 +13,13 @@ mod ext_prepare;
 mod extension_store;
 #[cfg(target_os = "macos")]
 mod extensions;
+
+/// Harness tooling re-exports: the chrome-route evidence harness packs probe
+/// fixtures into real signed CRX3 files (examples/crx-pack.rs).
+#[cfg(target_os = "macos")]
+pub use crx::pack_crx;
+#[cfg(target_os = "macos")]
+pub use ext_package::zip_folder as zip_folder_for_harness;
 #[cfg(target_os = "macos")]
 mod thumbnails;
 #[cfg(target_os = "macos")]

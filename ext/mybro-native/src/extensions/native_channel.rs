@@ -16,6 +16,32 @@ use objc2_foundation::{NSData, NSError, NSJSONSerialization, NSString};
 
 const CHANNEL_HOST: &str = "app.mybro.channel";
 
+/// Spike diagnostics: a file trace independent of the thread-local channel
+/// log, so it stays visible no matter which thread a reader lands on. Like
+/// the log it exists only in fixture mode: the channel carries extension
+/// data that must never be observable in production.
+pub(crate) fn trace(event: &str) {
+    if !super::test_fixture_configured() {
+        return;
+    }
+    use std::io::Write;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or_default();
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/mybro-channel-trace.log")
+    {
+        let _ = writeln!(
+            file,
+            "{stamp:.3} [{:?}] {event}",
+            std::thread::current().id()
+        );
+    }
+}
+
 struct ChannelState {
     port: Retained<AnyObject>,
     extension_id: String,
@@ -25,6 +51,27 @@ struct ChannelState {
 
 thread_local! {
     static CHANNELS: RefCell<HashMap<usize, ChannelState>> = RefCell::new(HashMap::new());
+    static CHANNEL_LOG: RefCell<Vec<serde_json::Value>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The harness-visible channel log is measurement infrastructure and exists
+/// only in fixture mode: in production the channel carries extension data
+/// that must never be observable, so nothing is recorded at all.
+fn log_channel(entry: serde_json::Value) {
+    if !super::test_fixture_configured() {
+        return;
+    }
+    CHANNEL_LOG.with(|slot| {
+        let mut log = slot.borrow_mut();
+        if log.len() >= 100 {
+            log.remove(0);
+        }
+        log.push(entry);
+    });
+}
+
+pub(super) fn channel_log_json() -> serde_json::Value {
+    CHANNEL_LOG.with(|slot| serde_json::Value::Array(slot.borrow().clone()))
 }
 
 fn json_to_objc(value: &serde_json::Value) -> Option<Retained<AnyObject>> {
@@ -90,9 +137,11 @@ fn send_on_port(
     // SAFETY: `port` is a live WKWebExtensionMessagePort and `object` a
     // JSON-serializable object graph, per the documented sendMessage
     // contract. A null completion handler is documented as acceptable.
+    trace("send_on_port: sending reply");
     unsafe {
         let _: () = msg_send![port, sendMessage: &*object, completionHandler: std::ptr::null::<AnyObject>()];
     }
+    trace("send_on_port: sendMessage returned");
 }
 
 fn dispatch_message(key: usize, message: &serde_json::Value) {
@@ -101,16 +150,29 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
     };
     // The handshake carries no id: it names the context's role and tag.
     if object.get("id").is_none() {
+        if !(object.get("role").is_some() && object.get("tag").is_some()) {
+            log_channel(serde_json::json!({
+                "kind": "unrecognized",
+                "keys": object.keys().collect::<Vec<_>>(),
+            }));
+        }
         if let (Some(role), Some(tag)) = (
             object.get("role").and_then(|v| v.as_str()),
             object.get("tag").and_then(|v| v.as_f64()),
         ) {
-            CHANNELS.with(|slot| {
-                if let Some(state) = slot.borrow_mut().get_mut(&key) {
+            let extension_id = CHANNELS.with(|slot| {
+                let mut borrowed = slot.borrow_mut();
+                if let Some(state) = borrowed.get_mut(&key) {
                     state.role = Some(role.to_owned());
                     state.tag = Some(tag);
                 }
+                borrowed.get(&key).map(|state| state.extension_id.clone())
             });
+            log_channel(serde_json::json!({
+                "kind": "handshake",
+                "extensionId": extension_id,
+                "role": role,
+            }));
         }
         return;
     }
@@ -126,6 +188,20 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
         .get("params")
         .cloned()
         .unwrap_or(serde_json::Value::Null);
+
+    let params_text = serde_json::to_string(&params).unwrap_or_default();
+    let extension_id = CHANNELS.with(|slot| {
+        slot.borrow()
+            .get(&key)
+            .map(|state| state.extension_id.clone())
+    });
+    log_channel(serde_json::json!({
+        "kind": "call",
+        "extensionId": extension_id,
+        "namespace": namespace,
+        "method": method,
+        "params": if params_text.len() > 8192 { format!("{}…", &params_text[..8192]) } else { params_text },
+    }));
 
     let (result, error) = CHANNELS.with(|slot| {
         let borrowed = slot.borrow();
@@ -180,7 +256,12 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
 }
 
 fn handle_port_message(key: usize, message: *mut AnyObject) {
+    trace(&format!(
+        "handle_port_message key={key} null={}",
+        message.is_null()
+    ));
     let Some(json) = objc_to_json(message) else {
+        trace("handle_port_message: json conversion failed");
         return;
     };
     dispatch_message(key, &json);
@@ -188,7 +269,13 @@ fn handle_port_message(key: usize, message: *mut AnyObject) {
 
 fn detach_channel(key: usize) {
     CHANNELS.with(|slot| {
-        slot.borrow_mut().remove(&key);
+        if let Some(state) = slot.borrow_mut().remove(&key) {
+            log_channel(serde_json::json!({
+                "kind": "disconnect",
+                "extensionId": state.extension_id,
+                "role": state.role,
+            }));
+        }
     });
 }
 
@@ -205,6 +292,12 @@ pub(super) fn connect_port(port: &AnyObject, context: &AnyObject) {
         msg_send![port, applicationIdentifier]
     };
     let host = host.map(|h| h.to_string()).unwrap_or_default();
+
+    trace(&format!("connect_port entered host={host}"));
+    log_channel(serde_json::json!({
+        "kind": "delegate-connect",
+        "host": host,
+    }));
 
     if host != CHANNEL_HOST {
         // A host mybro does not answer: the connection completes but the port
@@ -232,6 +325,10 @@ pub(super) fn connect_port(port: &AnyObject, context: &AnyObject) {
         return;
     };
     let key = port_key(port);
+    log_channel(serde_json::json!({
+        "kind": "connect",
+        "extensionId": extension_id,
+    }));
     CHANNELS.with(|slot| {
         slot.borrow_mut().insert(
             key,
