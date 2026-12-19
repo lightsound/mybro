@@ -129,6 +129,13 @@ pub(super) struct MyBroWebIvars {
     close_guard: Cell<Option<u64>>,
 }
 
+/// Both extension origin schemes: webkit-extension serves the scoped route,
+/// chrome-extension the chrome-compat route. Neither can reach an OS handler
+/// because WebKit serves them in-process, so policy treats them identically.
+fn is_extension_scheme(scheme: &str) -> bool {
+    scheme == "webkit-extension" || scheme == "chrome-extension"
+}
+
 define_class!(
     /// Navigation delegate and script message handler of one web view.
     #[unsafe(super(NSObject))]
@@ -285,7 +292,7 @@ define_class!(
             // superseded or cancelled chrome load cannot be replayed by page
             // content navigating to that exact URL later.
             let shell_extension_credit = main_frame
-                && scheme == "webkit-extension"
+                && is_extension_scheme(&scheme)
                 && self.consume_shell_extension_load(&url);
             if main_frame && !shell_extension_credit {
                 *self.ivars().shell_extension_load.borrow_mut() = None;
@@ -302,7 +309,7 @@ define_class!(
             // a user prompt, because a confirmation that lands the user on an
             // extension page is a phishing surface, not a choice.
             let shell_extension = shell_extension_credit;
-            if scheme == "webkit-extension" && !shell_extension {
+            if is_extension_scheme(&scheme) && !shell_extension {
                 if main_frame {
                     log::warn!("mybro/webview cancelled page-initiated extension navigation");
                 }
@@ -310,7 +317,8 @@ define_class!(
                 return;
             }
             if !scheme.is_empty()
-                && !matches!(scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file" | "webkit-extension")
+                && !matches!(scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file")
+                && !is_extension_scheme(&scheme)
             {
                 // WKNavigationTypeLinkActivated = 0 is only a noise filter,
                 // not a trust boundary: WebKit reports a script-synthesized
@@ -892,7 +900,7 @@ impl MyBroWebHandler {
         if let Some(key) = file_credit_key(url) {
             *self.ivars().shell_file_load.borrow_mut() = Some(key);
         }
-        if url.starts_with("webkit-extension://") {
+        if url.starts_with("webkit-extension://") || url.starts_with("chrome-extension://") {
             *self.ivars().shell_extension_load.borrow_mut() = Some(url.to_owned());
         }
     }
@@ -962,7 +970,7 @@ impl MyBroWebHandler {
         // Extension-page load failures are otherwise invisible: unlike web
         // pages they have no error surface the user can act on, and the
         // spike harness reads this log line as evidence.
-        if url.starts_with("webkit-extension://") {
+        if url.starts_with("webkit-extension://") || url.starts_with("chrome-extension://") {
             log::warn!(
                 "mybro/webview extension page failed to load: {domain} {code} {message} ({url})"
             );

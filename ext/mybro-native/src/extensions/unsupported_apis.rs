@@ -26,14 +26,25 @@ pub(super) fn unsupported_apis_for_context() -> Vec<String> {
         .collect()
 }
 
+// The chrome route needs browser.action for the popup and browser.commands
+// for declared shortcuts: masking them there would strip the exact surfaces
+// the route exists to serve. The scoped route keeps the compiled mask
+// untouched — its feature-status contract still lists both as non-goals.
+fn unsupported_apis_for_route(route: &str) -> Vec<String> {
+    if route == "chrome" {
+        return Vec::new();
+    }
+    unsupported_apis_for_context()
+}
+
 /// Applies the context's unsupported-API mask on the main thread. Every
 /// string is passed exactly as documented for
 /// `WKWebExtensionContext.unsupportedAPIs`; WebKit silently ignores entries
 /// it does not support masking. The header allows the mask only while the
 /// context is not loaded, which the `UnloadedWebExtensionContext` parameter
 /// type proves.
-pub(super) fn apply_unsupported_apis(context: &UnloadedWebExtensionContext) {
-    let unsupported = unsupported_apis_for_context();
+pub(super) fn apply_unsupported_apis(context: &UnloadedWebExtensionContext, route: &str) {
+    let unsupported = unsupported_apis_for_route(route);
     if unsupported.is_empty() {
         return;
     }

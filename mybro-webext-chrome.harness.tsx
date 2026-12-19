@@ -55,9 +55,23 @@ type NativeStatus = {
   [key: string]: unknown;
 };
 
+type ActionState = {
+  label?: string;
+  badgeText?: string;
+  enabled?: boolean;
+  presentsPopup?: boolean;
+  popoverAvailable?: boolean;
+  popoverShown?: boolean | null;
+  popoverContentSize?: [number, number] | null;
+  actionMissing?: boolean;
+};
+
 type ExtensionsModule = {
   testStatus(): Promise<string>;
   list(): Promise<ExtensionRecordLike[]>;
+  actionStates(): Promise<string>;
+  performAction(id: string, x: number, y: number, width: number, height: number): Promise<void>;
+  testOrderWindowFront(): Promise<void>;
 };
 
 const Extensions = (MyBroNative as unknown as { Extensions?: ExtensionsModule }).Extensions;
@@ -256,7 +270,7 @@ async function measureExtensionPage(evidence: Record<string, unknown>, record: E
   status.set("CHROMEWEBEXT navigating-extension-page");
   const web = webRefs.get(TAB_ID);
   assert(web, "the probe tab webview is missing");
-  web.load({ src: `webkit-extension://${record.id}/probe-page.html` });
+  web.load({ src: `chrome-extension://${record.id}/probe-page.html` });
   await pollNativeStatus<NativeStatus>(
     "the extension-page echo chain",
     (native) => channelCalls(native, "page-roundtrip").length > 0,
@@ -288,6 +302,118 @@ async function measureExtensionPage(evidence: Record<string, unknown>, record: E
   } catch (error) {
     evidence.pageInsideError = String(error);
   }
+}
+
+// Phase 5: the action popup. WebKit builds the popup webview internally
+// with the correct per-context configuration, so unlike the tab-hosted page
+// this measurement does not wait on the configuration swap: performing the
+// action is the real trigger, and the echo chain plus the loopback beacon
+// measure the popup's shim, channel and auto-sizing end to end.
+async function measurePopup(evidence: Record<string, unknown>, record: ExtensionRecordLike) {
+  status.set("CHROMEWEBEXT surveying-action");
+  const statesRaw = await Extensions!.actionStates();
+  let states: Record<string, ActionState> = {};
+  try {
+    states = JSON.parse(statesRaw) as Record<string, ActionState>;
+  } catch {
+    evidence.actionStatesUnparseable = statesRaw.slice(0, 200);
+  }
+  evidence.actionStates = states;
+  const actionState = states[record.id] || {};
+
+  status.set("CHROMEWEBEXT performing-action");
+  // NSPopover cannot present in an invisible window (measured: the harness
+  // host never orders its windows in), while a browser window is always
+  // visible when the user clicks the action — the fixture hook reproduces
+  // the production condition.
+  await Extensions!.testOrderWindowFront();
+  // The anchor is the harness window's plausible toolbar rect; exact browser
+  // chrome anchoring is M4's later TS-side work and irrelevant to the
+  // channel measurement.
+  await Extensions!.performAction(record.id, 700, 40, 32, 32);
+
+  await pollNativeStatus<NativeStatus>(
+    "the popup echo chain",
+    (native) => channelCalls(native, "popup-roundtrip").length > 0,
+    15_000,
+    200,
+  ).catch((error) => {
+    evidence.popupEchoError = errorMessage(error);
+    return null;
+  });
+  const popupNative = await readNativeStatus<NativeStatus>();
+  evidence.popupFacts = factsOf(channelCalls(popupNative, "popup-facts")[0] || {});
+  evidence.popupRoundtrip = firstCallParams(popupNative, "popup-roundtrip");
+  evidence.popupActionState = actionState;
+
+  // Presentation is separate evidence from the channel: the popup webview
+  // preloads and its JS runs even when the popover never presents, so only
+  // a fresh post-perform survey saying the popover is shown proves the
+  // visual path.
+  const afterRaw = await Extensions!.actionStates();
+  try {
+    const after = JSON.parse(afterRaw) as Record<string, ActionState>;
+    evidence.popupActionStateAfter = after[record.id] || {};
+  } catch {
+    evidence.actionStatesAfterUnparseable = afterRaw.slice(0, 200);
+  }
+
+  // Auto-sizing evidence is advisory: the delayed probe report measures
+  // what the popover negotiated after presentation, and its absence itself
+  // measures whether an unthrottled timer survives the popup lifecycle.
+  await pollNativeStatus<NativeStatus>(
+    "the popup size report",
+    (native) => channelCalls(native, "popup-size").length > 0,
+    4_000,
+    200,
+  ).catch(() => null);
+  const sizedNative = await readNativeStatus<NativeStatus>();
+  evidence.popupSizeReport = firstCallParams(sizedNative, "popup-size");
+}
+
+function actionStateProblems(actionState: ActionState): string[] {
+  const problems: string[] = [];
+  if (actionState.presentsPopup !== true) {
+    problems.push(`action does not present a popup: ${JSON.stringify(actionState)}`);
+  }
+  if (actionState.popoverAvailable !== true) {
+    problems.push(`WebKit built no popover for the action: ${JSON.stringify(actionState)}`);
+  }
+  if (typeof actionState.label !== "string" || actionState.label.length === 0) {
+    problems.push(`action label missing: ${JSON.stringify(actionState)}`);
+  }
+  return problems;
+}
+
+function popupRoundtripProblems(roundtrip: Record<string, unknown> | null): string[] {
+  if (!roundtrip) return ["popup roundtrip reply missing"];
+  const problems: string[] = [];
+  if (roundtrip.echoReturned !== true) {
+    problems.push(`popup roundtrip echo never returned to JS: ${JSON.stringify(roundtrip)}`);
+  }
+  if (roundtrip.replyNative !== "mybro") {
+    problems.push(`popup roundtrip was not mediated natively: ${JSON.stringify(roundtrip)}`);
+  }
+  return problems;
+}
+
+function popupProblems(evidence: Record<string, unknown>): string[] {
+  const problems = actionStateProblems((evidence.popupActionState || {}) as ActionState);
+  const after = (evidence.popupActionStateAfter || {}) as ActionState;
+  if (after.popoverShown !== true) {
+    problems.push(`the popover never presented: ${JSON.stringify(after)}`);
+  }
+  const facts = (evidence.popupFacts || {}) as Record<string, unknown>;
+  if (Object.keys(facts).length === 0) {
+    problems.push("popup facts never arrived over the channel");
+    return problems;
+  }
+  assertContextFacts(facts, "popup", problems);
+  const entry = (facts.shimEntry || {}) as Record<string, unknown>;
+  if (entry.page !== true) {
+    problems.push(`popup shim entry is not the page entry: ${JSON.stringify(entry)}`);
+  }
+  return problems.concat(popupRoundtripProblems(evidence.popupRoundtrip as Record<string, unknown> | null));
 }
 
 async function measureBeacons(evidence: Record<string, unknown>) {
@@ -324,7 +450,8 @@ function collectProblems(evidence: Record<string, unknown>): string[] {
   const roundtrip = evidence.workerRoundtrip as Record<string, unknown> | null;
   return problems
     .concat(roundtripProblems(roundtrip))
-    .concat(contentProblems((evidence.contentFacts || {}) as Record<string, unknown>));
+    .concat(contentProblems((evidence.contentFacts || {}) as Record<string, unknown>))
+    .concat(popupProblems(evidence));
 }
 
 async function run() {
@@ -335,6 +462,7 @@ async function run() {
     await measureWorker(evidence);
     await measureContent(evidence);
     await measureExtensionPage(evidence, record);
+    await measurePopup(evidence, record);
     await measureBeacons(evidence);
 
     const problems = collectProblems(evidence);

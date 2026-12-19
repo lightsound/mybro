@@ -393,6 +393,22 @@ define_class!(
             super::native_channel::trace("delegate sendMessage one-shot entered");
             super::native_channel::send_one_shot(application_identifier, reply);
         }
+
+        #[unsafe(method(webExtensionController:presentPopupForAction:forExtensionContext:completionHandler:))]
+        fn present_popup_for_action(
+            &self,
+            _controller: &AnyObject,
+            action: &AnyObject,
+            context: &AnyObject,
+            completion: &block2::Block<dyn Fn(*mut AnyObject)>,
+        ) {
+            super::action_popup::present_popup(self, action, context, completion);
+        }
+
+        #[unsafe(method(popoverDidClose:))]
+        fn popover_did_close(&self, notification: &AnyObject) {
+            super::action_popup::popover_did_close(notification);
+        }
     }
 );
 

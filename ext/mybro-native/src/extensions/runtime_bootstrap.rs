@@ -1,6 +1,6 @@
 use std::{collections::HashMap, rc::Rc, time::Instant};
 
-use objc2::MainThreadMarker;
+use objc2::{MainThreadMarker, msg_send};
 use objc2_foundation::{NSString, NSUUID};
 
 use super::{
@@ -42,6 +42,20 @@ pub(super) fn ensure_runtime() -> Result<(), String> {
     if !web_extension_available() {
         return Err("WKWebExtension is unavailable on this macOS version".into());
     }
+    // chrome-extension must be a registered custom scheme before any
+    // controller exists: setBaseURL: asserts the scheme is in the registered
+    // set (measured as a crash in the round-2 harness), and Bitwarden
+    // hardcodes chrome-extension:// comparisons, so the chrome route cannot
+    // run on WebKit's default scheme. Registering is additive and
+    // idempotent; the scoped route simply never uses the scheme.
+    let Some(match_pattern_class) = crate::webview::class(c"WKWebExtensionMatchPattern") else {
+        return Err("WKWebExtensionMatchPattern is unavailable".into());
+    };
+    // SAFETY: registerCustomURLScheme: is documented public API on the live
+    // class, invoked before the first controller exists as required.
+    let _: () = unsafe {
+        msg_send![match_pattern_class, registerCustomURLScheme: &*NSString::from_str("chrome-extension")]
+    };
     let (tab_protocol, window_protocol) = adopt_webextension_protocols();
     if !tab_protocol || !window_protocol {
         return Err("WKWebExtension tab/window runtime protocols are unavailable".into());

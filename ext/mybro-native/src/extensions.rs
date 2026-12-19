@@ -17,6 +17,7 @@ use std::{
     time::Instant,
 };
 
+mod action_popup;
 mod adapters;
 mod context_lifecycle;
 mod context_tab_state;
@@ -401,6 +402,91 @@ fn status_json() -> String {
     })
 }
 
+/// Performs the default (non-tab-specific) action of a loaded chrome-route
+/// extension. The anchor is stored before the perform so the asynchronous
+/// popup presentation can consume it; performing with a nil tab is the
+/// documented default-action shape, and tab-specific overrides are M5+ work.
+fn perform_action_on_main(id: &str, x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
+    use objc2::msg_send;
+    EXTENSION_RUNTIME.with(|slot| {
+        let borrowed = slot.borrow();
+        let runtime = borrowed
+            .as_ref()
+            .ok_or_else(|| "the extension controller is not initialized".to_owned())?;
+        let loaded = runtime
+            .loaded
+            .get(id)
+            .ok_or_else(|| format!("extension {id} is not loaded"))?;
+        action_popup::set_popup_anchor(
+            id,
+            action_popup::PopupAnchor {
+                x,
+                y,
+                width,
+                height,
+            },
+        );
+        // SAFETY: the context is a live loaded WKWebExtensionContext and
+        // performActionForTab: with a nil tab is the documented default-action
+        // trigger. If the action presents a popup, the delegate method fires
+        // asynchronously once the popover is ready.
+        let context: &objc2::runtime::AnyObject = loaded.context.as_ref();
+        let _: () = unsafe {
+            msg_send![context, performActionForTab: std::ptr::null::<objc2::runtime::AnyObject>()]
+        };
+        Ok(())
+    })
+}
+
+/// The fixture hook's main-thread half: activate the app and order the
+/// first real window key and front, exactly as a focused browser would have
+/// it. Reports what it found so a harness failure stays diagnostic.
+fn order_window_front_on_main() -> Result<(), String> {
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return Err("not on the main thread".to_owned());
+    };
+    let application = NSApplication::sharedApplication(mtm);
+    let Some(window) = application
+        .keyWindow()
+        .or_else(|| application.mainWindow())
+        .or_else(|| application.windows().firstObject())
+    else {
+        return Err("no application window exists to order front".to_owned());
+    };
+    application.activate();
+    window.makeKeyAndOrderFront(None);
+    Ok(())
+}
+
+/// Reads every loaded extension's action state fresh from the live objects.
+/// An extension whose action object is missing is reported absent rather
+/// than guessed.
+fn action_states_on_main() -> Result<String, String> {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    EXTENSION_RUNTIME.with(|slot| {
+        let borrowed = slot.borrow();
+        let runtime = borrowed
+            .as_ref()
+            .ok_or_else(|| "the extension controller is not initialized".to_owned())?;
+        let mut states = serde_json::Map::new();
+        for (id, loaded) in &runtime.loaded {
+            let context: &objc2::runtime::AnyObject = loaded.context.as_ref();
+            // SAFETY: actionForTab: with nil is the documented default-action
+            // accessor on a live loaded context.
+            let action: Option<Retained<objc2::runtime::AnyObject>> = unsafe {
+                msg_send![context, actionForTab: std::ptr::null::<objc2::runtime::AnyObject>()]
+            };
+            let state = action
+                .map(|action| action_popup::action_state_json(&action))
+                .unwrap_or_else(|| serde_json::json!({"actionMissing": true}));
+            states.insert(id.clone(), state);
+        }
+        Ok(serde_json::Value::Object(states).to_string())
+    })
+}
+
 /// Local extension package management and lifecycle operations.
 #[module]
 pub struct Extensions;
@@ -487,6 +573,39 @@ impl Extensions {
         blocking(move || uninstall_impl(id))
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
+    }
+
+    /// Performs the extension's action as though the toolbar button was
+    /// clicked, carrying the button's measured window rect (CSS pixels,
+    /// top-left origin) so the popup can anchor to it.
+    pub async fn perform_action(
+        id: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<(), String> {
+        run_on_main(move || perform_action_on_main(&id, x, y, width, height))
+    }
+
+    /// A JSON survey of every loaded extension's action state: label, badge,
+    /// enabled, whether it presents a popup. Read fresh from the live action
+    /// objects, so browser chrome can rerender on every query.
+    pub async fn action_states() -> Result<String, String> {
+        run_on_main(action_states_on_main)
+    }
+
+    /// Fixture-only harness hook: orders the first application window key and
+    /// front. A browser window is always visible when the user clicks an
+    /// action in production, and NSPopover cannot present in an invisible
+    /// window — measured in the round-2 harness, whose host never orders its
+    /// windows in — so the harness reproduces the production condition
+    /// through this hook instead of weakening the presentation evidence.
+    pub async fn test_order_window_front() -> Result<(), String> {
+        if !test_fixture_configured() {
+            return Err("test_order_window_front requires the test fixture".to_owned());
+        }
+        run_on_main(order_window_front_on_main)
     }
 
     /// A JSON snapshot of controller, fixture, adapter protocol and signature state.

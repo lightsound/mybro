@@ -40,7 +40,7 @@ fn load_fixture_context(
     if let Some(base_url) = NSURL::URLWithString(&NSString::from_str(TEST_EXTENSION_ORIGIN)) {
         context.set_base_url(&base_url);
     }
-    apply_unsupported_apis(&context);
+    apply_unsupported_apis(&context, "scoped");
     let permissions = grant_requested_permissions(extension_object, &context);
     let match_patterns = grant_requested_match_patterns(extension_object, &context);
 

@@ -34,14 +34,25 @@ pub(super) fn prepare_and_load_context(
         .ok_or_else(|| "WKWebExtensionContext missing".to_owned())?;
     let identifier = record.id.to_ascii_lowercase();
     context.set_unique_identifier(&NSString::from_str(&identifier));
-    let origin = format!("webkit-extension://{identifier}/");
+    // The chrome route runs on the chrome-extension origin: extensions
+    // hardcode chrome-extension:// comparisons (measured in Bitwarden's
+    // background.js), baseURL is a documented pre-load setter, and the scheme
+    // never reaches the OS because navigation policy cancels every uncredited
+    // initiation shape. The scoped route keeps WebKit's native scheme: it is
+    // the deliberately-not-Chrome surface, and its consent copy says so.
+    let scheme = if record.route == "chrome" {
+        "chrome-extension"
+    } else {
+        "webkit-extension"
+    };
+    let origin = format!("{scheme}://{identifier}/");
     if let Some(base_url) = NSURL::URLWithString(&NSString::from_str(&origin)) {
         context.set_base_url(&base_url);
     } else {
         return Err("the extension origin could not be constructed".to_owned());
     }
     context.set_has_access_to_private_data(false);
-    apply_unsupported_apis(&context);
+    apply_unsupported_apis(&context, record.route.as_str());
     context.clear_permission_and_match_pattern_dictionaries();
 
     let requested = extension_object.requested_permissions();
