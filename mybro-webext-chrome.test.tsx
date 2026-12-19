@@ -32,7 +32,21 @@ test("chrome-route shim injection and magic channel evidence", async () => {
     return;
   }
   const details = texts.find((text) => text.startsWith("CHROMEWEBEXT DETAILS") || text.startsWith("CHROMEWEBEXT ERROR"));
-  if (details) console.log(details.slice(0, 4000));
+  if (details) {
+    console.log(details.slice(0, 4000));
+    // The details line is width-capped, so the getContexts evidence — the
+    // part most likely to need reading when diagnosing — gets its own line.
+    try {
+      const evidence = JSON.parse(details.replace(/^CHROMEWEBEXT (DETAILS|ERROR) /, ""));
+      console.log("CHROMEWEBEXT CTX " + JSON.stringify({
+        popupRounds: evidence.popupContextsRounds,
+        popup: evidence.popupContexts,
+        page: evidence.pageContexts,
+        workerRounds: evidence.workerContextsRounds,
+        workerPopupSeen: evidence.workerContextsPopupSeen,
+      }));
+    } catch { /* the main line still carries the prefix of the evidence */ }
+  }
   if (line.startsWith("CHROMEWEBEXT FAIL")) {
     throw new Error(line);
   }

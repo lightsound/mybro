@@ -196,4 +196,91 @@
 
   api.isWorker = isWorker;
   api.tag = tag;
+
+  // --- 4. runtime.getContexts augmentation ------------------------------
+  // WebKit implements neither runtime.getContexts nor exposes worker-running
+  // state, so this composition is shim-shaped from the start: the native
+  // side surveys live state (popup presentations, extension-page tabs, the
+  // manifest's declared worker), the shim filters client-side exactly as
+  // Chrome's filter object specifies. Installed only when WebKit lacks the
+  // API — a future native implementation wins, matching the rule every
+  // augmentation in this file follows.
+  function matchesFilter(entry, filter) {
+    if (!filter) return true;
+    function listMatch(values, actual) {
+      if (!Array.isArray(values) || values.length === 0) return true;
+      return values.indexOf(actual) !== -1;
+    }
+    if (!listMatch(filter.contextTypes, entry.contextType)) return false;
+    if (!listMatch(filter.contextIds, entry.contextId)) return false;
+    if (!listMatch(filter.documentIds, entry.documentId)) return false;
+    if (!listMatch(filter.documentUrls, entry.documentUrl)) return false;
+    if (!listMatch(filter.documentOrigins, entry.documentOrigin)) return false;
+    if (!listMatch(filter.tabIds, entry.tabId)) return false;
+    if (!listMatch(filter.frameIds, entry.frameId)) return false;
+    if (!listMatch(filter.windowIds, entry.windowId)) return false;
+    if (typeof filter.incognito === 'boolean' && entry.incognito !== filter.incognito) return false;
+    return true;
+  }
+
+  function installGetContexts() {
+    const runtime = globalThis.chrome && chrome.runtime;
+    if (!runtime) {
+      api.getContextsInstall = globalThis.chrome ? 'retry:chrome-no-runtime' : 'retry:no-chrome';
+      return false;
+    }
+    if (typeof runtime.getContexts === 'function') {
+      api.getContextsInstall = api.getContextsInstall || 'native-or-already-present';
+      return true;
+    }
+    if (!api.getContextsRuntimeObject) {
+      api.getContextsRuntimeObject = runtime;
+      try {
+        api.getContextsRuntimeExtensible = Object.isExtensible(runtime);
+      } catch (_) {
+        api.getContextsRuntimeExtensible = 'throws';
+      }
+    }
+    const implementation = function (filter, callback) {
+      const queried = api.call('runtime', 'getContexts', {}).then(function (result) {
+        const contexts = (result && Array.isArray(result.contexts)) ? result.contexts : [];
+        return contexts.filter(function (entry) { return matchesFilter(entry, filter); });
+      });
+      if (typeof callback === 'function') {
+        queried.then(function (contexts) { callback(contexts); }, function () { callback([]); });
+        return undefined;
+      }
+      return queried;
+    };
+    try {
+      runtime.getContexts = implementation;
+    } catch (_) { /* measured below; defineProperty is the fallback */ }
+    if (typeof runtime.getContexts !== 'function') {
+      try {
+        Object.defineProperty(runtime, 'getContexts', {
+          value: implementation, configurable: true, writable: true,
+        });
+      } catch (_) { /* a frozen namespace keeps Bitwarden's getViews fallback */ }
+    }
+    api.getContextsInstall = typeof runtime.getContexts === 'function' ? 'installed' : 'failed';
+    return typeof runtime.getContexts === 'function';
+  }
+  // The chrome namespace can appear after this script in some contexts:
+  // measured in the action popup, whose webview preloads and evaluates the
+  // shim before WebKit has exposed chrome.runtime there, while tab-hosted
+  // pages already have it. Installation therefore retries briefly — the
+  // diagnostic string records exactly which path reality took.
+  if (!installGetContexts()) {
+    let attempts = 0;
+    const retry = function () {
+      attempts += 1;
+      if (installGetContexts()) {
+        api.getContextsInstall += ':after-' + attempts + '-retries';
+        return;
+      }
+      if (attempts < 24) setTimeout(retry, 25 * attempts);
+      else api.getContextsInstall = 'gave-up:' + api.getContextsInstall;
+    };
+    setTimeout(retry, 0);
+  }
 })();

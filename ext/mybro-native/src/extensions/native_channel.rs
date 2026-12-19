@@ -218,6 +218,10 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                 })),
                 None,
             ),
+            ("runtime", "getContexts") => (
+                Some(super::runtime_survey::contexts_json(&state.extension_id)),
+                None,
+            ),
             _ => (
                 None,
                 Some(format!("{namespace}.{method} is not implemented")),

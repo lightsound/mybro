@@ -289,6 +289,90 @@ async function measureExtensionPage(evidence: Record<string, unknown>, record: E
   const pageNative = await readNativeStatus<NativeStatus>();
   evidence.pageFacts = factsOf(channelCalls(pageNative, "page-facts")[0] || {});
   evidence.pageRoundtrip = firstCallParams(pageNative, "page-roundtrip");
+  // getContexts is slower than the echo chain (a second round trip plus a
+  // callback-convention timeout), so it gets its own bounded poll rather
+  // than sharing the roundtrip's.
+  await pollNativeStatus<NativeStatus>(
+    "the extension-page getContexts report",
+    (native) => channelCalls(native, "page-contexts").length > 0,
+    8_000,
+    200,
+  ).catch((error) => {
+    evidence.pageContextsError = errorMessage(error);
+    return null;
+  });
+  evidence.pageContexts = firstCallParams(await readNativeStatus<NativeStatus>(), "page-contexts");
+}
+
+// Parses every channel report of one kind into objects; unparseable
+// entries stay visible rather than disappearing, because a garbled report
+// is itself measurement evidence.
+function parseRounds(native: NativeStatus, kind: string): Array<Record<string, unknown>> {
+  return channelCalls(native, kind).map((entry) => {
+    try {
+      return JSON.parse(entry.params || "{}") as Record<string, unknown>;
+    } catch {
+      return { unparseable: (entry.params || "").slice(0, 120) };
+    }
+  });
+}
+
+// Polls until some channel report of `kind` carries `marker` in its params,
+// recording the bounded-wait failure rather than throwing — an absent
+// report is evidence, not a harness crash.
+async function pollForRound(evidence: Record<string, unknown>, errorKey: string, label: string, kind: string, marker: string) {
+  await pollNativeStatus<NativeStatus>(
+    label,
+    (native) => channelCalls(native, kind).some((entry) => (entry.params || "").includes(marker)),
+    8_000,
+    200,
+  ).catch((error) => {
+    evidence[errorKey] = errorMessage(error);
+    return null;
+  });
+}
+
+async function measurePopupContexts(evidence: Record<string, unknown>) {
+  // The popup preloads, so early survey rounds may honestly miss the POPUP
+  // entry that only exists once the popover presents (the preload ordering
+  // is itself recorded evidence). The assertion is Bitwarden's actual use:
+  // some survey while the popover is on screen must see the popup's entry.
+  await pollForRound(
+    evidence,
+    "popupContextsError",
+    "a popup getContexts round seeing its own POPUP entry",
+    "popup-contexts",
+    '\"ownEntryType\":\"POPUP\"',
+  );
+  const rounds = parseRounds(await readNativeStatus<NativeStatus>(), "popup-contexts");
+  evidence.popupContextsRounds = rounds.map((round) => ({
+    seq: round.seq,
+    types: round.types,
+    ownEntryType: round.ownEntryType,
+  }));
+  evidence.popupContexts =
+    rounds.find((round) => round.ownEntryType === "POPUP") || rounds[rounds.length - 1] || null;
+}
+
+async function measureWorkerContexts(evidence: Record<string, unknown>) {
+  // The Bitwarden measurement proper: isPopupOpen() runs in the BACKGROUND,
+  // so a worker-side round while the popover is on screen must report the
+  // POPUP entry. Round arrival coverage is also the first worker-lifetime
+  // evidence — rounds that stop arriving mark the idle suspension point.
+  await pollForRound(
+    evidence,
+    "workerContextsError",
+    "a worker getContexts round seeing the POPUP entry",
+    "worker-contexts",
+    '\"popupPresent\":true',
+  );
+  const rounds = parseRounds(await readNativeStatus<NativeStatus>(), "worker-contexts");
+  evidence.workerContextsRounds = rounds.map((round) => ({
+    seq: round.seq,
+    types: round.types,
+    popupPresent: round.popupPresent,
+  }));
+  evidence.workerContextsPopupSeen = rounds.some((round) => round.popupPresent === true);
 }
 
 // Phase 5: the action popup. WebKit builds the popup webview internally
@@ -332,6 +416,12 @@ async function measurePopup(evidence: Record<string, unknown>, record: Extension
   evidence.popupFacts = factsOf(channelCalls(popupNative, "popup-facts")[0] || {});
   evidence.popupRoundtrip = firstCallParams(popupNative, "popup-roundtrip");
   evidence.popupActionState = actionState;
+  // The popup preloads, so early survey rounds may honestly miss the POPUP
+  // entry that only exists once the popover presents (the preload ordering
+  // is itself recorded evidence). The assertion is Bitwarden's actual use:
+  // some survey while the popover is on screen must see the popup's entry.
+  await measurePopupContexts(evidence);
+  await measureWorkerContexts(evidence);
 
   // Presentation is separate evidence from the channel: the popup webview
   // preloads and its JS runs even when the popover never presents, so only
@@ -384,6 +474,41 @@ function popupRoundtripProblems(roundtrip: Record<string, unknown> | null): stri
   return problems;
 }
 
+// The self-referential getContexts contract: an open popup must see itself
+// as a POPUP context, an extension-page tab as a TAB context, both must see
+// the declared BACKGROUND worker, and the Chrome filter plus callback
+// conventions must behave. Bitwarden's isPopupOpen branches exactly on the
+// POPUP-type membership these entries carry.
+function contextsProblems(
+  contexts: Record<string, unknown> | null,
+  error: unknown,
+  ownType: string,
+  label: string,
+): string[] {
+  const problems: string[] = [];
+  if (!contexts || Object.keys(contexts).length === 0) {
+    problems.push(`${label} getContexts report never arrived: ${error || "no error captured"}`);
+    return problems;
+  }
+  if (contexts.available !== "function") {
+    problems.push(`${label} runtime.getContexts is ${contexts.available}, not a function`);
+    return problems;
+  }
+  if (contexts.ownEntryType !== ownType) {
+    problems.push(`${label} own context entry is ${contexts.ownEntryType}, expected ${ownType}: types=${JSON.stringify(contexts.types)}`);
+  }
+  if (contexts.backgroundPresent !== true) {
+    problems.push(`${label} getContexts misses the BACKGROUND entry: types=${JSON.stringify(contexts.types)}`);
+  }
+  if (contexts.filterHonored !== true) {
+    problems.push(`${label} contextTypes filter is not honored`);
+  }
+  if (contexts.callbackFired !== true) {
+    problems.push(`${label} callback convention never fired`);
+  }
+  return problems;
+}
+
 function popupProblems(evidence: Record<string, unknown>): string[] {
   const problems = actionStateProblems((evidence.popupActionState || {}) as ActionState);
   const after = (evidence.popupActionStateAfter || {}) as ActionState;
@@ -400,7 +525,26 @@ function popupProblems(evidence: Record<string, unknown>): string[] {
   if (entry.page !== true) {
     problems.push(`popup shim entry is not the page entry: ${JSON.stringify(entry)}`);
   }
-  return problems.concat(popupRoundtripProblems(evidence.popupRoundtrip as Record<string, unknown> | null));
+  const popupCtx = contextsProblems(
+    evidence.popupContexts as Record<string, unknown> | null,
+    evidence.popupContextsError,
+    "POPUP",
+    "popup",
+  );
+  return problems
+    .concat(popupRoundtripProblems(evidence.popupRoundtrip as Record<string, unknown> | null))
+    .concat(popupCtx)
+    .concat(workerContextsProblems(evidence));
+}
+
+// The worker-side half of Bitwarden's isPopupOpen: while the popover is on
+// screen the background's own survey must see it, or Bitwarden concludes
+// its popup is closed and takes the wrong paths.
+function workerContextsProblems(evidence: Record<string, unknown>): string[] {
+  if (evidence.workerContextsPopupSeen === true) return [];
+  return [
+    `no worker getContexts round ever saw the POPUP entry: rounds=${JSON.stringify(evidence.workerContextsRounds)} error=${evidence.workerContextsError || "none"}`,
+  ];
 }
 
 async function measureBeacons(evidence: Record<string, unknown>) {
@@ -447,7 +591,12 @@ function pageProblems(evidence: Record<string, unknown>): string[] {
   } else if (roundtrip.echoReturned !== true) {
     problems.push(`page roundtrip echo never returned to JS: ${JSON.stringify(roundtrip)}`);
   }
-  return problems;
+  return problems.concat(contextsProblems(
+    evidence.pageContexts as Record<string, unknown> | null,
+    evidence.pageContextsError,
+    "TAB",
+    "page",
+  ));
 }
 
 function collectProblems(evidence: Record<string, unknown>): string[] {

@@ -37,6 +37,7 @@ mod objc_collections;
 mod pending_load;
 mod random_uuid;
 mod runtime_bootstrap;
+mod runtime_survey;
 mod services;
 mod set_enabled;
 mod signatures;

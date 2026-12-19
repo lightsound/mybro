@@ -90,6 +90,49 @@ try {
   mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "worker-raw-connect-threw", error: String(error) });
 }
 
+// The Bitwarden measurement: background-side getContexts, asked the way
+// isPopupOpen() asks it. The worker starts long before the action is
+// performed, so rounds repeat: the assertion is that SOME round while the
+// popover is on screen reports a POPUP entry. Whether rounds keep arriving
+// at all is itself worker-lifetime evidence (M5 territory, observed here
+// first). The worker owns no document, so there is no own-entry check.
+function mybroProbeWorkerContextsRound(seq) {
+  const runtime = typeof chrome !== "undefined" ? chrome.runtime : null;
+  const shim = globalThis.__mybroShimCore;
+  if (!shim || typeof shim.call !== "function" || !runtime || typeof runtime.getContexts !== "function") {
+    if (shim && typeof shim.call === "function") {
+      shim.call("mybro", "echo", {
+        kind: "worker-contexts", seq: seq,
+        available: runtime ? typeof runtime.getContexts : "no-runtime",
+        installDiagnostic: shim.getContextsInstall || null,
+      }).catch(function () {});
+    }
+    return;
+  }
+  runtime.getContexts({}).then(function (contexts) {
+    shim.call("mybro", "echo", {
+      kind: "worker-contexts",
+      seq: seq,
+      available: "function",
+      count: contexts.length,
+      types: contexts.map(function (entry) { return entry.contextType; }),
+      popupPresent: contexts.some(function (entry) { return entry.contextType === "POPUP"; }),
+      installDiagnostic: shim.getContextsInstall || null,
+    }).catch(function () {});
+  }).catch(function (error) {
+    shim.call("mybro", "echo", { kind: "worker-contexts", seq: seq, error: String(error) }).catch(function () {});
+  });
+}
+var mybroWorkerContextSeq = 0;
+function mybroProbeWorkerContexts() {
+  mybroWorkerContextSeq += 1;
+  mybroProbeWorkerContextsRound(mybroWorkerContextSeq);
+  if (mybroWorkerContextSeq < 16) {
+    setTimeout(mybroProbeWorkerContexts, 500);
+  }
+}
+mybroProbeWorkerContexts();
+
 // A listener so content-script messages are valid deliveries that start the
 // worker (MV3 workers start on demand); the probe content script pokes it.
 try {

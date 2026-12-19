@@ -31,6 +31,7 @@ pub struct PopupAnchor {
 
 struct PopupPresentation {
     action: Retained<AnyObject>,
+    extension_id: String,
 }
 
 thread_local! {
@@ -212,6 +213,7 @@ pub(super) fn present_popup(
             key,
             PopupPresentation {
                 action: retained_action.clone(),
+                extension_id: extension_id.clone(),
             },
         );
     });
@@ -255,6 +257,29 @@ pub(super) fn popover_did_close(notification: &AnyObject) {
         let _: () = unsafe { msg_send![&*presentation.action, closePopup] };
         super::native_channel::trace("extension popup closed");
     }
+}
+
+/// Live popup document URLs of one extension, for the getContexts survey:
+/// every presentation still on screen contributes its popup webview's
+/// current URL, exactly like Lilo's extensionViews — the live URL stays
+/// correct even when the popup navigated internally after opening.
+pub(super) fn open_popup_urls(extension_id: &str) -> Vec<String> {
+    PRESENTATIONS.with(|slot| {
+        slot.borrow()
+            .values()
+            .filter(|presentation| presentation.extension_id == extension_id)
+            .filter_map(|presentation| {
+                let web_view = popup_web_view(&presentation.action)?;
+                // SAFETY: the web view is a live WKWebView owned by the
+                // action; URL is its documented nullable property.
+                let url: Option<Retained<AnyObject>> = unsafe { msg_send![&*web_view, URL] };
+                let url = url?;
+                let absolute: Option<Retained<NSString>> =
+                    unsafe { msg_send![&*url, absoluteString] };
+                absolute.map(|value| value.to_string())
+            })
+            .collect()
+    })
 }
 
 /// Stores the browser-chrome anchor for the next presentation of this

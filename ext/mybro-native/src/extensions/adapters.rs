@@ -325,6 +325,13 @@ impl MyBroExtensionTab {
         // SAFETY: NSObject's designated initializer on a newly allocated object.
         unsafe { msg_send![super(this), init] }
     }
+
+    /// The live webview of this tab while the component owns it; the weak
+    /// reference is the only honest lifetime because the browser shell
+    /// destroys webviews without consulting the extension registry.
+    pub(super) fn webview(&self) -> Option<Retained<AnyObject>> {
+        self.ivars().web.load()
+    }
 }
 
 pub struct MyBroExtensionControllerDelegateIvars {
