@@ -1,0 +1,344 @@
+//! Shim-mediated local ports: the browser-owned broker behind the shim's
+//! `chrome.runtime.connect`/`onConnect` replacement, because WebKit's native
+//! port layer measurably violates Chrome semantics in ways that corrupt real
+//! extensions — the probe reproduced Lilo's gap 43 exactly (a message posted
+//! on connect arrives twice), and Lilo additionally measured drop-on-connect
+//! (gap 18), spurious disconnects when the worker itself listens (gap 60)
+//! and cross-process channel-id collisions (gap 89). The broker implements
+//! Chrome's star topology directly: the opener's messages fan out to every
+//! receiving end, a receiver's messages go to the opener only, and a port
+//! dies when its opener or its last receiver goes. Content-script ports are
+//! out of scope: no magic channel exists there (connectNative is correctly
+//! absent, matching Chrome), so they stay native exactly as Lilo leaves them.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use super::native_channel;
+
+struct LocalPort {
+    /// The opener's channel key; the port dies with it.
+    opener: usize,
+    /// Channel keys of the receiving ends, opener excluded.
+    receivers: HashSet<usize>,
+    /// Set while a worker wake is in flight for this port: the opener's
+    /// messages queue behind the onConnect in the worker-bound ordered
+    /// queue, and the worker becomes a receiver when its channel flushes.
+    worker_pending: bool,
+}
+
+thread_local! {
+    static PORTS: RefCell<HashMap<String, LocalPort>> = RefCell::new(HashMap::new());
+    /// Port ids per extension whose worker wake is still in flight, so the
+    /// handshake flush knows which ports the rejoined worker receives.
+    static PENDING_WORKER_PORTS: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
+    /// The worker's reported listener events per extension, remembered past
+    /// any single channel's life: a suspended worker re-registers the same
+    /// listeners when it next runs, so the report honestly outlives the
+    /// connection it arrived on. Page listeners are never persisted — a page
+    /// whose channel died is gone.
+    static WORKER_LISTENERS: RefCell<HashMap<String, HashSet<String>>> = RefCell::new(HashMap::new());
+    /// Events bound for a worker whose wake is in flight: the connect that
+    /// triggered the wake and every port message behind it, in order, flushed
+    /// when the worker's channel handshakes. Ordering is the whole point —
+    /// a single ordered queue is the only correct shape.
+    static PENDING_WORKER_EVENTS: RefCell<HashMap<String, Vec<serde_json::Value>>> = RefCell::new(HashMap::new());
+}
+
+fn log_port(event: &str) {
+    native_channel::trace(&format!("local_ports: {event}"));
+}
+
+/// Records a context's runtime-event listener report. The worker's report
+/// additionally persists per extension for the wake path.
+pub(super) fn report_listeners(
+    key: usize,
+    extension_id: &str,
+    role: Option<&str>,
+    events: &[String],
+) {
+    log_port(&format!(
+        "report_listeners key={key} ext={extension_id} role={role:?} events={events:?}"
+    ));
+    native_channel::set_channel_listeners(key, events);
+    if role == Some("worker") {
+        WORKER_LISTENERS.with(|slot| {
+            slot.borrow_mut()
+                .insert(extension_id.to_owned(), events.iter().cloned().collect());
+        });
+    }
+}
+
+fn channel_listening(key: usize, event: &str) -> bool {
+    native_channel::channel_has_listener(key, event)
+}
+
+fn enqueue_worker_event(extension_id: &str, envelope: serde_json::Value) {
+    PENDING_WORKER_EVENTS.with(|slot| {
+        slot.borrow_mut()
+            .entry(extension_id.to_owned())
+            .or_default()
+            .push(envelope);
+    });
+}
+
+// The channel contract: `args` is the positional array the shim's dispatch
+// spreads into listener arguments — every port event carries exactly one
+// payload object, so each envelope wraps it. An object-shaped args would
+// silently drop the event: the shim spreads arrays only.
+fn connect_envelope(
+    port_id: &str,
+    name: &str,
+    extension_id: &str,
+    sender_url: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "namespace": "runtime",
+        "event": "onConnect",
+        "args": [{
+            "portId": port_id,
+            "name": name,
+            "sender": {
+                "id": extension_id,
+                "url": sender_url,
+            },
+        }],
+    })
+}
+
+fn message_envelope(port_id: &str, message: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "namespace": "runtime",
+        "event": "portMessage",
+        "args": [{ "portId": port_id, "message": message }],
+    })
+}
+
+fn disconnect_envelope(port_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "namespace": "runtime",
+        "event": "portDisconnect",
+        "args": [{ "portId": port_id }],
+    })
+}
+
+fn send_envelope(key: usize, envelope: serde_json::Value) -> bool {
+    native_channel::send_event_on_channel(key, envelope)
+}
+
+/// Flushes the worker-bound queue when its channel handshakes: every port
+/// whose wake produced the queue gains the worker as a receiver, then the
+/// events go in arrival order — onConnect strictly before the messages the
+/// opener posted meanwhile.
+pub(super) fn worker_channel_ready(key: usize, extension_id: &str) {
+    let port_ids = PENDING_WORKER_PORTS.with(|slot| slot.borrow_mut().remove(extension_id));
+    if let Some(port_ids) = port_ids {
+        PORTS.with(|slot| {
+            let mut ports = slot.borrow_mut();
+            for port_id in port_ids {
+                if let Some(port) = ports.get_mut(&port_id) {
+                    port.receivers.insert(key);
+                    port.worker_pending = false;
+                }
+            }
+        });
+    }
+    let pending = PENDING_WORKER_EVENTS.with(|slot| slot.borrow_mut().remove(extension_id));
+    let Some(pending) = pending else {
+        return;
+    };
+    log_port(&format!("flushing {} pending worker events", pending.len()));
+    for envelope in pending {
+        if !send_envelope(key, envelope) {
+            return;
+        }
+    }
+}
+
+fn live_worker_key(extension_id: &str) -> Option<usize> {
+    native_channel::find_channel(extension_id, Some("worker"))
+}
+
+/// Handles the shim's runtime.connect: finds the extension's contexts
+/// listening to runtime.onConnect (opener excluded), delivers each the
+/// onConnect event over its channel, and answers the opener's call with
+/// whether any receiver exists — Chrome's `Receiving end does not exist`
+/// shape otherwise. A worker that reported onConnect but whose channel is
+/// dead is woken through WebKit's loadBackgroundContent, with its events
+/// queued until the channel handshake.
+pub(super) fn connect(
+    opener: usize,
+    extension_id: &str,
+    port_id: &str,
+    name: &str,
+    sender_url: Option<&str>,
+) -> serde_json::Value {
+    let envelope = connect_envelope(port_id, name, extension_id, sender_url);
+
+    let scan: Vec<(usize, bool, bool)> = native_channel::channels_of_extension(extension_id)
+        .into_iter()
+        .map(|key| {
+            (
+                key,
+                key == opener,
+                channel_listening(key, "runtime.onConnect"),
+            )
+        })
+        .collect();
+    log_port(&format!(
+        "connect scan ext={extension_id} opener={opener} candidates={scan:?}"
+    ));
+    let receivers: HashSet<usize> = scan
+        .iter()
+        .filter(|(_, is_opener, listening)| !is_opener && *listening)
+        .map(|(key, _, _)| *key)
+        .collect();
+
+    let worker_wakes = live_worker_key(extension_id).is_none()
+        && WORKER_LISTENERS.with(|slot| {
+            slot.borrow()
+                .get(extension_id)
+                .is_some_and(|events| events.contains("runtime.onConnect"))
+        })
+        && super::load_background_content(extension_id);
+
+    if receivers.is_empty() && !worker_wakes {
+        log_port("connect refused: no receiver");
+        return serde_json::json!({ "failed": "Receiving end does not exist" });
+    }
+
+    let mut delivered = HashSet::new();
+    for key in receivers.iter() {
+        if send_envelope(*key, envelope.clone()) {
+            delivered.insert(*key);
+        }
+    }
+    if worker_wakes {
+        enqueue_worker_event(extension_id, envelope);
+        PENDING_WORKER_PORTS.with(|slot| {
+            slot.borrow_mut()
+                .entry(extension_id.to_owned())
+                .or_default()
+                .push(port_id.to_owned());
+        });
+    }
+    let delivered_count = delivered.len();
+    PORTS.with(|slot| {
+        slot.borrow_mut().insert(
+            port_id.to_owned(),
+            LocalPort {
+                opener,
+                receivers: delivered,
+                worker_pending: worker_wakes,
+            },
+        );
+    });
+    log_port(&format!(
+        "port {port_id} open: {delivered_count} immediate receivers, worker wake {worker_wakes}"
+    ));
+    serde_json::json!({ "ok": true })
+}
+
+/// Relays one port message along Chrome's star topology: the opener's
+/// messages fan out to every receiver, a receiver's go to the opener only.
+/// While a worker wake is in flight the opener's messages join the ordered
+/// worker-bound queue instead; ends whose channels died prune out.
+pub(super) fn port_message(
+    sender: usize,
+    extension_id: &str,
+    port_id: &str,
+    message: &serde_json::Value,
+) {
+    let state = PORTS.with(|slot| {
+        slot.borrow()
+            .get(port_id)
+            .map(|port| (port.opener, port.receivers.clone(), port.worker_pending))
+    });
+    let Some((opener, receivers, worker_pending)) = state else {
+        return;
+    };
+    let envelope = message_envelope(port_id, message);
+    if sender == opener && worker_pending {
+        enqueue_worker_event(extension_id, envelope);
+        return;
+    }
+    let targets: Vec<usize> = if sender == opener {
+        receivers.iter().copied().collect()
+    } else {
+        vec![opener]
+    };
+    let mut dead = Vec::new();
+    for target in targets {
+        if !send_envelope(target, envelope.clone()) {
+            dead.push(target);
+        }
+    }
+    if !dead.is_empty() {
+        prune_dead_ends(port_id, &dead);
+    }
+}
+
+/// A context's own disconnect(): opener loss ends the port for every
+/// receiver; receiver loss ends it for the opener only once the last
+/// receiver is gone — Chrome's teardown shape.
+pub(super) fn port_disconnect(port_id: &str, initiated_by: usize) {
+    let state = PORTS.with(|slot| {
+        slot.borrow()
+            .get(port_id)
+            .map(|port| (port.opener, port.receivers.clone()))
+    });
+    let Some((opener, receivers)) = state else {
+        return;
+    };
+    if initiated_by == opener {
+        PORTS.with(|slot| {
+            slot.borrow_mut().remove(port_id);
+        });
+        let envelope = disconnect_envelope(port_id);
+        for receiver in receivers.iter() {
+            send_envelope(*receiver, envelope.clone());
+        }
+        return;
+    }
+    prune_dead_ends(port_id, &[initiated_by]);
+}
+
+/// Channel-death teardown: a dead opener ends the port for every receiver,
+/// a dead receiver prunes out — the worker's death included, because Chrome
+/// disconnects a stopped worker's ports rather than freezing them.
+pub(super) fn channel_died(dead_key: usize) {
+    let affected: Vec<(String, usize)> = PORTS.with(|slot| {
+        slot.borrow()
+            .iter()
+            .filter(|(_, port)| port.opener == dead_key || port.receivers.contains(&dead_key))
+            .map(|(id, port)| (id.clone(), port.opener))
+            .collect()
+    });
+    for (port_id, opener) in affected {
+        if opener == dead_key {
+            port_disconnect(&port_id, dead_key);
+        } else {
+            prune_dead_ends(&port_id, &[dead_key]);
+        }
+    }
+}
+
+fn prune_dead_ends(port_id: &str, dead: &[usize]) {
+    let outcome = PORTS.with(|slot| {
+        let mut ports = slot.borrow_mut();
+        let port = ports.get_mut(port_id)?;
+        for key in dead {
+            port.receivers.remove(key);
+        }
+        if port.receivers.is_empty() && !port.worker_pending {
+            let opener = port.opener;
+            ports.remove(port_id);
+            Some(opener)
+        } else {
+            None
+        }
+    });
+    if let Some(opener) = outcome {
+        send_envelope(opener, disconnect_envelope(port_id));
+    }
+}

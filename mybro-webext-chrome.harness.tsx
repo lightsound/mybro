@@ -547,6 +547,54 @@ function workerContextsProblems(evidence: Record<string, unknown>): string[] {
   ];
 }
 
+// Phase 6: messaging correctness (M5). The probes measure WebKit's
+// runtime.sendMessage/runtime.connect behavior at eval time; this phase
+// harvests the reports and the harness asserts Chrome semantics. Where the
+// native behavior deviates, the failure is the measurement that drives the
+// shim implementation — the same probe then re-measures the fixed behavior
+// unchanged.
+async function measureMessaging(evidence: Record<string, unknown>) {
+  status.set("CHROMEWEBEXT measuring-messaging");
+  await pollNativeStatus<NativeStatus>(
+    "the page messaging port summary",
+    (native) => channelCalls(native, "page-msg").some((entry) =>
+      (entry.params || "").includes('\"phase\":\"port-summary\"')
+    ),
+    10_000,
+    200,
+  ).catch((error) => {
+    evidence.messagingError = errorMessage(error);
+    return null;
+  });
+  const native = await readNativeStatus<NativeStatus>();
+  for (const label of ["page", "popup"]) {
+    evidence[`${label}Messaging`] = harvestPhases(native, `${label}-msg`);
+  }
+  evidence.workerMessagingReports = harvestWorkerReports(native);
+}
+
+function harvestPhases(native: NativeStatus, prefix: string): Record<string, unknown> {
+  const byPhase: Record<string, unknown> = {};
+  for (const report of parseRounds(native, prefix)) {
+    if (typeof report.phase === "string") byPhase[report.phase] = report;
+  }
+  return byPhase;
+}
+
+// worker-side truth: what the worker actually saw, per its own reports.
+function harvestWorkerReports(native: NativeStatus): Record<string, unknown>[] {
+  const kinds = ["worker-onconnect", "worker-port-message", "worker-port-disconnected", "worker-echo-served"];
+  return kinds
+    .flatMap((kind) => parseRounds(native, kind).map((round) => ({ ...round, reportKind: kind }) as Record<string, unknown>))
+    .map((round) => ({
+      reportKind: round.reportKind,
+      portName: round.portName,
+      n: round.n,
+      times: round.times,
+      workerStartedAt: round.workerStartedAt,
+    }));
+}
+
 async function measureBeacons(evidence: Record<string, unknown>) {
   const beacons = await readBeacons();
   evidence.beaconKinds = beacons.map((beacon) => beacon.kind);
@@ -599,6 +647,57 @@ function pageProblems(evidence: Record<string, unknown>): string[] {
   ));
 }
 
+// Chrome messaging semantics, asserted against the probe reports. Each
+// failure names the Lilo-measured WebKit gap it corresponds to; the shim
+// implementation inverts every one of these failures without the probe
+// changing.
+function sendMessageCallbackProblems(label: string, callback: Record<string, unknown> | undefined): string[] {
+  if (!callback) return [`${label} sendMessage callback never fired`];
+  if (callback.ok !== true) {
+    return [`${label} sendMessage roundtrip failed: lastError=${callback.lastError}`];
+  }
+  return [];
+}
+
+function portDeliveryProblems(label: string, summary: Record<string, unknown>): string[] {
+  const problems: string[] = [];
+  if (summary.immediateReplies === 0) {
+    problems.push(`${label} immediate port message was never answered (dropped — gap 18/60 shape)`);
+  }
+  if ((summary.immediateReplies as number) > 1 || (summary.immediateWorkerTimesMax as number) > 1) {
+    problems.push(`${label} immediate port message delivered more than once: replies=${summary.immediateReplies} workerTimes=${summary.immediateWorkerTimesMax} (gap 43 duplication)`);
+  }
+  if (summary.laterReplies === 0) {
+    problems.push(`${label} later port message unanswered — the port disconnected early (gap 60)`);
+  }
+  if (summary.disconnectedInWindow === true) {
+    problems.push(`${label} port disconnected inside the measurement window (gap 60)`);
+  }
+  return problems;
+}
+
+function messagingProblemsFor(label: string, evidence: Record<string, unknown>): string[] {
+  const reports = (evidence[`${label}Messaging`] || {}) as Record<string, Record<string, unknown>>;
+  if (Object.keys(reports).length === 0) {
+    return [`${label} messaging reports never arrived: ${evidence.messagingError || "no error captured"}`];
+  }
+  const problems = sendMessageCallbackProblems(label, reports["sendMessage-callback"]);
+  const summary = reports["port-summary"];
+  if (!summary) {
+    problems.push(`${label} port summary never arrived`);
+    return problems;
+  }
+  return problems.concat(portDeliveryProblems(label, summary));
+}
+
+function messagingProblems(evidence: Record<string, unknown>): string[] {
+  // The tab-hosted page is the deterministic cross-process case; the popup
+  // measurement is recorded as evidence but its process placement is
+  // WebKit-internal, so its failures are informative rather than gating
+  // until measured stable.
+  return messagingProblemsFor("page", evidence);
+}
+
 function collectProblems(evidence: Record<string, unknown>): string[] {
   const workerFacts = (evidence.workerFacts || {}) as Record<string, unknown>;
   const problems: string[] = [];
@@ -607,6 +706,7 @@ function collectProblems(evidence: Record<string, unknown>): string[] {
   return problems
     .concat(roundtripProblems(roundtrip))
     .concat(contentProblems((evidence.contentFacts || {}) as Record<string, unknown>))
+    .concat(messagingProblems(evidence))
     .concat(pageProblems(evidence))
     .concat(popupProblems(evidence));
 }
@@ -620,6 +720,7 @@ async function run() {
     await measureContent(evidence);
     await measureExtensionPage(evidence, record);
     await measurePopup(evidence, record);
+  await measureMessaging(evidence);
     await measureBeacons(evidence);
 
     const problems = collectProblems(evidence);

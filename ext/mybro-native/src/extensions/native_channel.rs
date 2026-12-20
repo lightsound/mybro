@@ -47,6 +47,9 @@ struct ChannelState {
     extension_id: String,
     tag: Option<f64>,
     role: Option<String>,
+    /// Runtime events this context reported listeners for (the shim reports
+    /// on every change); the local-port broker delivers by them.
+    listeners: std::collections::HashSet<String>,
 }
 
 thread_local! {
@@ -72,6 +75,70 @@ fn log_channel(entry: serde_json::Value) {
 
 pub(super) fn channel_log_json() -> serde_json::Value {
     CHANNEL_LOG.with(|slot| serde_json::Value::Array(slot.borrow().clone()))
+}
+
+/// Records the listener report of one channel (the shim re-reports on
+/// every change; the newest report replaces, never merges).
+pub(super) fn set_channel_listeners(key: usize, events: &[String]) {
+    CHANNELS.with(|slot| {
+        if let Some(state) = slot.borrow_mut().get_mut(&key) {
+            state.listeners = events.iter().cloned().collect();
+        }
+    });
+}
+
+pub(super) fn channel_has_listener(key: usize, event: &str) -> bool {
+    CHANNELS.with(|slot| {
+        slot.borrow()
+            .get(&key)
+            .is_some_and(|state| state.listeners.contains(event))
+    })
+}
+
+/// Pushes an event envelope to one channel: the shim's event dispatch reads
+/// the `events` array, single-envelope-per-send (batching is a latency
+/// tradeoff the spike does not need). False when the channel is gone.
+pub(super) fn send_event_on_channel(key: usize, envelope: serde_json::Value) -> bool {
+    // The send crosses into WebKit while channel messages can arrive
+    // reentrantly; never hold the map borrow across it.
+    let target = CHANNELS.with(|slot| {
+        slot.borrow()
+            .get(&key)
+            .map(|state| (state.port.clone(), state.tag))
+    });
+    let Some((port, tag)) = target else {
+        return false;
+    };
+    let mut body = serde_json::Map::new();
+    body.insert(
+        "events".to_owned(),
+        serde_json::Value::Array(vec![envelope]),
+    );
+    send_on_port(&port, tag, body);
+    true
+}
+
+/// The channel key of this extension's live context of one role, if
+/// connected — the worker lookup the broker's wake decision is built on.
+pub(super) fn find_channel(extension_id: &str, role: Option<&str>) -> Option<usize> {
+    CHANNELS.with(|slot| {
+        slot.borrow().iter().find_map(|(key, state)| {
+            if state.extension_id == extension_id && state.role.as_deref() == role {
+                Some(*key)
+            } else {
+                None
+            }
+        })
+    })
+}
+
+pub(super) fn channels_of_extension(extension_id: &str) -> Vec<usize> {
+    CHANNELS.with(|slot| {
+        slot.borrow()
+            .iter()
+            .filter_map(|(key, state)| (state.extension_id == extension_id).then_some(*key))
+            .collect()
+    })
 }
 
 fn json_to_objc(value: &serde_json::Value) -> Option<Retained<AnyObject>> {
@@ -173,6 +240,12 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                 "extensionId": extension_id,
                 "role": role,
             }));
+            trace(&format!("handshake key={key} role={role}"));
+            if role == "worker"
+                && let Some(extension_id) = extension_id.as_deref()
+            {
+                super::local_ports::worker_channel_ready(key, extension_id);
+            }
         }
         return;
     }
@@ -203,60 +276,110 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
         "params": if params_text.len() > 8192 { format!("{}…", &params_text[..8192]) } else { params_text },
     }));
 
-    let (result, error) = CHANNELS.with(|slot| {
-        let borrowed = slot.borrow();
-        let Some(state) = borrowed.get(&key) else {
-            return (None, Some("the channel is not registered".to_owned()));
-        };
-        match (namespace, method) {
+    // The borrow ends before dispatch: broker calls re-enter CHANNELS
+    // (reportListeners writes listener state; connect may push events through
+    // a channel), so holding it across the match is a reentrant-borrow panic.
+    let channel_info = CHANNELS.with(|slot| {
+        slot.borrow()
+            .get(&key)
+            .map(|state| (state.extension_id.clone(), state.role.clone()))
+    });
+    let (result, error) = match channel_info {
+        None => (None, Some("the channel is not registered".to_owned())),
+        Some((extension_id, role)) => match (namespace, method) {
             ("mybro", "echo") => (
                 Some(serde_json::json!({
                     "echo": params,
-                    "extensionId": state.extension_id,
-                    "role": state.role,
+                    "extensionId": extension_id,
+                    "role": role,
                     "native": "mybro",
                 })),
                 None,
             ),
             ("runtime", "getContexts") => (
-                Some(super::runtime_survey::contexts_json(&state.extension_id)),
+                Some(super::runtime_survey::contexts_json(&extension_id)),
                 None,
             ),
+            ("runtime", "reportListeners") => {
+                let events = params
+                    .get("events")
+                    .and_then(|events| events.as_array())
+                    .map(|events| {
+                        events
+                            .iter()
+                            .filter_map(|event| event.as_str().map(str::to_owned))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                super::local_ports::report_listeners(key, &extension_id, role.as_deref(), &events);
+                (Some(serde_json::json!({ "ok": true })), None)
+            }
+            ("runtime", "connect") => {
+                let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
+                let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let sender_url = params.get("senderUrl").and_then(|v| v.as_str());
+                (
+                    Some(super::local_ports::connect(
+                        key,
+                        &extension_id,
+                        port_id,
+                        name,
+                        sender_url,
+                    )),
+                    None,
+                )
+            }
+            ("runtime", "portMessage") => {
+                let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
+                let message = params
+                    .get("message")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                super::local_ports::port_message(key, &extension_id, port_id, &message);
+                (Some(serde_json::json!({ "ok": true })), None)
+            }
+            ("runtime", "portDisconnect") => {
+                let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
+                super::local_ports::port_disconnect(port_id, key);
+                (Some(serde_json::json!({ "ok": true })), None)
+            }
             _ => (
                 None,
                 Some(format!("{namespace}.{method} is not implemented")),
             ),
-        }
-    });
+        },
+    };
 
-    CHANNELS.with(|slot| {
-        let borrowed = slot.borrow();
-        let Some(state) = borrowed.get(&key) else {
-            return;
-        };
-        let mut body = serde_json::Map::new();
-        body.insert(
-            "reply".to_owned(),
-            serde_json::Number::from_f64(id)
-                .map(serde_json::Value::Number)
-                .unwrap_or(serde_json::Value::Null),
-        );
-        match (result, error) {
-            (Some(result), None) => {
-                body.insert("result".to_owned(), result);
-            }
-            (None, Some(error)) => {
-                body.insert("error".to_owned(), serde_json::Value::String(error));
-            }
-            _ => {
-                body.insert(
-                    "error".to_owned(),
-                    serde_json::Value::String("internal channel error".to_owned()),
-                );
-            }
-        }
-        send_on_port(&state.port, state.tag, body);
+    let target = CHANNELS.with(|slot| {
+        slot.borrow()
+            .get(&key)
+            .map(|state| (state.port.clone(), state.tag))
     });
+    let Some((port, tag)) = target else {
+        return;
+    };
+    let mut body = serde_json::Map::new();
+    body.insert(
+        "reply".to_owned(),
+        serde_json::Number::from_f64(id)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+    );
+    match (result, error) {
+        (Some(result), None) => {
+            body.insert("result".to_owned(), result);
+        }
+        (None, Some(error)) => {
+            body.insert("error".to_owned(), serde_json::Value::String(error));
+        }
+        _ => {
+            body.insert(
+                "error".to_owned(),
+                serde_json::Value::String("internal channel error".to_owned()),
+            );
+        }
+    }
+    send_on_port(&port, tag, body);
 }
 
 fn handle_port_message(key: usize, message: *mut AnyObject) {
@@ -281,6 +404,10 @@ fn detach_channel(key: usize) {
             }));
         }
     });
+    // Port teardown rides on channel death regardless of role: a page whose
+    // channel died is closed, a worker whose channel died is stopped, and
+    // Chrome disconnects a stopped worker's ports rather than freezing them.
+    super::local_ports::channel_died(key);
 }
 
 /// Attaches the magic channel to `port` or installs the refusal behavior for
@@ -297,7 +424,10 @@ pub(super) fn connect_port(port: &AnyObject, context: &AnyObject) {
     };
     let host = host.map(|h| h.to_string()).unwrap_or_default();
 
-    trace(&format!("connect_port entered host={host}"));
+    trace(&format!(
+        "connect_port entered host={host} key={}",
+        port_key(port)
+    ));
     log_channel(serde_json::json!({
         "kind": "delegate-connect",
         "host": host,
@@ -341,6 +471,7 @@ pub(super) fn connect_port(port: &AnyObject, context: &AnyObject) {
                 extension_id,
                 tag: None,
                 role: None,
+                listeners: std::collections::HashSet::new(),
             },
         );
     });

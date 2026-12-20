@@ -1,10 +1,16 @@
 // Round-2 shim probe, service worker side. Reports through the magic
 // channel (the measurement) and a loopback beacon (the control).
 // Every measurement is defensive: a throwing probe is itself the measurement.
+// workerStartedAt is the restart detector: a suspended worker that later
+// answers again re-evaluated this file, so the value changes — the lifetime
+// measurement never needs to infer a death from silence.
+var workerStartedAt = Date.now();
+var workerHandledMessages = 0;
 function mybroProbeFacts(contextKind) {
   const facts = { context: contextKind };
   const shim = globalThis.__mybroShimCore;
   facts.shimPresent = !!shim;
+  facts.shimError = globalThis.__mybroShimError ? String(globalThis.__mybroShimError).slice(0, 500) : null;
   facts.shimEntry = shim
     ? { worker: !!shim.workerEntry, page: !!shim.pageEntry, content: !!shim.contentEntry }
     : null;
@@ -32,6 +38,18 @@ function mybroProbeFacts(contextKind) {
   facts.connectNative = runtime ? typeof runtime.connectNative : "no-runtime";
   facts.sendNativeMessage = runtime ? typeof runtime.sendNativeMessage : "no-runtime";
   facts.runtimeId = runtime && runtime.id ? runtime.id : null;
+  facts.localPortsInstall = shim ? (shim.localPortsInstall || null) : null;
+  facts.connectIsShim = runtime ? !!(runtime.connect && runtime.connect.__mybroShimPort) : null;
+  facts.onConnectType = runtime ? typeof runtime.onConnect : null;
+  facts.onConnectIsShimEvent = runtime ? !!(runtime.onConnect && runtime.onConnect._listeners) : null;
+  try {
+    const cd = Object.getOwnPropertyDescriptor(runtime, "connect");
+    const od = Object.getOwnPropertyDescriptor(runtime, "onConnect");
+    facts.connectDesc = cd ? { writable: !!cd.writable, configurable: !!cd.configurable, hasValue: "value" in cd } : "inherited-or-absent";
+    facts.onConnectDesc = od ? { writable: !!od.writable, configurable: !!od.configurable, hasValue: "value" in od } : "inherited-or-absent";
+  } catch (error) {
+    facts.connectDesc = "throws:" + String(error);
+  }
   return facts;
 }
 
@@ -62,7 +80,22 @@ function mybroProbeBeacon(url, payload) {
   } catch (_) { /* no fetch in this context is also a measurement */ }
 }
 
-const facts = mybroProbeFacts("worker");
+// The minimal beacon fires before ANY measurement: if it is ever missing
+// while later beacons exist, facts collection itself is the thrower. If it
+// is missing outright, the probe never evaluated — the worker either never
+// started or its eval died with the shim, and no amount of shim-side
+// try/catch can see that from inside.
+mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+  kind: "worker-alive",
+  shimPresent: !!globalThis.__mybroShimCore,
+  shimError: globalThis.__mybroShimError ? String(globalThis.__mybroShimError).slice(0, 500) : null,
+});
+let facts = {};
+try {
+  facts = mybroProbeFacts("worker");
+} catch (error) {
+  facts = { context: "worker", factsThrew: String(error && error.stack || error).slice(0, 500) };
+}
 facts.echoChain = mybroProbeEchoChain("worker", facts);
 mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "worker-beacon", facts: facts });
 
@@ -135,6 +168,15 @@ mybroProbeWorkerContexts();
 
 // A listener so content-script messages are valid deliveries that start the
 // worker (MV3 workers start on demand); the probe content script pokes it.
+function mybroWorkerMsgReport(obj) {
+  const shim = globalThis.__mybroShimCore;
+  obj.workerStartedAt = workerStartedAt;
+  obj.workerHandled = workerHandledMessages;
+  if (shim && typeof shim.call === "function") {
+    shim.call("mybro", "echo", obj).catch(function () {});
+  }
+}
+
 try {
   chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
     if (message && message.type === "mybro-probe-poke") {
@@ -142,6 +184,52 @@ try {
       sendResponse({ pong: true });
       return false;
     }
+    if (message && message.type === "mybro-probe-echo") {
+      workerHandledMessages += 1;
+      // synchronous sendResponse — the roundtrip timing measures WebKit's
+      // native sendMessage path worker-ward.
+      sendResponse({ pong: true, echoFrom: message.from, workerStartedAt: workerStartedAt, handled: workerHandledMessages });
+      mybroWorkerMsgReport({ kind: "worker-echo-served", echoFrom: message.from });
+      return false;
+    }
     return false;
   });
 } catch (_) { /* absence of onMessage is itself visible through missing pokes */ }
+
+// Port-side measurement. Chrome semantics under test, each mapped to the
+// Lilo-measured WebKit gap that would violate it:
+//  - a message posted by the opener before the connection completes must
+//    arrive exactly once (gaps 18 dropped / 43 duplicated)
+//  - the port must not disconnect spuriously when the worker itself also
+//    listens to onConnect (gap 60)
+//  - replies must reach the context that opened the port and only it
+//    (gap 89 identity)
+try {
+  chrome.runtime.onConnect.addListener(function (port) {
+    if (!port || typeof port.name !== "string" || port.name.indexOf("probe-port") !== 0) return;
+    const counts = {};
+    mybroWorkerMsgReport({ kind: "worker-onconnect", portName: port.name });
+    port.onMessage.addListener(function (msg) {
+      workerHandledMessages += 1;
+      const n = msg && typeof msg.n === "number" ? msg.n : -1;
+      counts[n] = (counts[n] || 0) + 1;
+      mybroWorkerMsgReport({ kind: "worker-port-message", portName: port.name, n: n, times: counts[n] });
+      try {
+        port.postMessage({ replyTo: n, times: counts[n], workerStartedAt: workerStartedAt });
+      } catch (error) {
+        mybroWorkerMsgReport({ kind: "worker-port-post-threw", error: String(error) });
+      }
+    });
+    port.onDisconnect.addListener(function () {
+      mybroWorkerMsgReport({ kind: "worker-port-disconnected", portName: port.name });
+    });
+  });
+  const regFacts = {
+    kind: "worker-onconnect-registration",
+    registeredOnShimEvent: !!(chrome.runtime.onConnect && chrome.runtime.onConnect._listeners),
+    shimListenerCount: chrome.runtime.onConnect && chrome.runtime.onConnect._listeners ? chrome.runtime.onConnect._listeners.size : null,
+  };
+  mybroWorkerMsgReport(regFacts);
+} catch (error) {
+  mybroWorkerMsgReport({ kind: "worker-onconnect-registration-threw", error: String(error) });
+}

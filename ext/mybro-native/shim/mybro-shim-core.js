@@ -147,9 +147,22 @@
     pending.clear();
   }
 
+  // Once the chrome proxy is installed, reading globalThis.chrome.runtime
+  // yields the shim's view — correct for extension code, fatal for the
+  // channel: WebKit's connectNative must be reached on the NATIVE object.
+  // realRuntime resolves through the marker back to the captured native
+  // object, which installLocalPorts stores before swapping anything.
+  function realRuntime() {
+    const c = globalThis.chrome;
+    if (!c) return null;
+    const r = c.runtime;
+    if (r && r.__mybroShimRuntime) return api.nativeRuntime || null;
+    return r || null;
+  }
+
   function connect() {
     if (port) return port;
-    const runtime = globalThis.chrome && chrome.runtime;
+    const runtime = realRuntime();
     if (!runtime || typeof runtime.connectNative !== 'function') return null;
     let opened;
     try {
@@ -224,7 +237,7 @@
   }
 
   function installGetContexts() {
-    const runtime = globalThis.chrome && chrome.runtime;
+    const runtime = realRuntime();
     if (!runtime) {
       api.getContextsInstall = globalThis.chrome ? 'retry:chrome-no-runtime' : 'retry:no-chrome';
       return false;
@@ -282,5 +295,240 @@
       else api.getContextsInstall = 'gave-up:' + api.getContextsInstall;
     };
     setTimeout(retry, 0);
+  }
+
+  // --- 5. runtime.connect / onConnect local ports ------------------------
+  // WebKit's native ports measurably violate Chrome semantics (the probe
+  // reproduces gap 43's duplicate delivery; Lilo measured drops, spurious
+  // disconnects and cross-process id collisions on top), so between
+  // extension pages and the worker the shim owns the port layer and the
+  // browser's broker relays it — exactly the division Lilo ships. Content
+  // scripts keep WebKit's native ports: no magic channel exists there, and
+  // Bitwarden's content scripts never open ports. The replacement is
+  // deliberate rather than absence-gated: the native implementation is the
+  // thing being fixed.
+  function shimEvent() {
+    const listeners = new Set();
+    return {
+      addListener: function (fn) { if (typeof fn === 'function') listeners.add(fn); },
+      removeListener: function (fn) { listeners.delete(fn); },
+      hasListener: function (fn) { return listeners.has(fn); },
+      hasListeners: function () { return listeners.size > 0; },
+      _listeners: listeners,
+      _fire: function (args, thisArg) {
+        listeners.forEach(function (listener) {
+          try { listener.apply(thisArg || null, args); } catch (_) { /* listener faults stay local */ }
+        });
+      },
+    };
+  }
+
+  const isExtensionScheme = (function () {
+    try {
+      return /^(chrome|webkit)-extension:$/.test(String(typeof location !== 'undefined' ? location.protocol : ''));
+    } catch (_) {
+      return false;
+    }
+  })();
+  const localPortContext = isWorker || isExtensionScheme;
+
+  function documentUrl() {
+    try {
+      if (typeof location !== 'undefined' && location.href) return location.href;
+    } catch (_) { /* opaque origins report nothing */ }
+    return undefined;
+  }
+
+  if (localPortContext) {
+    const portsById = new Map();
+    let nextPort = 1;
+    const onConnectEvent = shimEvent();
+
+    function fireDisconnect(port, lastErrorMessage) {
+      if (!portsById.has(port._portId)) {
+        // Already torn down locally; a second disconnect is a no-op.
+      }
+      portsById.delete(port._portId);
+      port._dead = true;
+      if (lastErrorMessage) port._lastErrorMessage = lastErrorMessage;
+      port.onDisconnect._fire([port], port);
+    }
+
+    function createPort(name, portId, sender) {
+      const port = {
+        name: name,
+        sender: sender,
+        onMessage: shimEvent(),
+        onDisconnect: shimEvent(),
+        _portId: portId,
+        _dead: false,
+        postMessage: function (message) {
+          if (port._dead) {
+            throw new Error('Attempting to use a disconnected port object');
+          }
+          // Fire-and-forget with the channel's FIFO carrying the ordering;
+          // a rejected call means the broker or channel is gone, which is
+          // indistinguishable from the far end closing — the disconnect
+          // event that follows is the honest signal, so nothing else fires.
+          api.call('runtime', 'portMessage', { portId: portId, message: message }).catch(function () {});
+        },
+        disconnect: function () {
+          if (port._dead) return;
+          port._dead = true;
+          portsById.delete(portId);
+          api.call('runtime', 'portDisconnect', { portId: portId }).catch(function () {});
+          // Chrome: a port's own disconnect() never fires its onDisconnect.
+        },
+      };
+      return port;
+    }
+
+    function reportListeners() {
+      const events = [];
+      if (onConnectEvent._listeners.size > 0) events.push('runtime.onConnect');
+      api.call('runtime', 'reportListeners', { events: events }).catch(function () {});
+    }
+
+    function installLocalPorts() {
+      const runtime = globalThis.chrome && chrome.runtime;
+      if (!runtime) return false;
+      const implementation = function (connectInfo) {
+        const name = connectInfo && typeof connectInfo.name === 'string' ? connectInfo.name : '';
+        const portId = 'lp-' + tag + '-' + (nextPort += 1);
+        const port = createPort(name, portId, undefined);
+        portsById.set(portId, port);
+        api.call('runtime', 'connect', {
+          portId: portId,
+          name: name,
+          senderUrl: documentUrl(),
+        }).then(function (result) {
+          if (result && result.failed) {
+            fireDisconnect(port, result.failed);
+          }
+        }).catch(function () {
+          fireDisconnect(port, 'the mybro channel is unavailable');
+        });
+        return port;
+      };
+      implementation.__mybroShimPort = true;
+      // Lilo's measured design, which this project re-implements because the
+      // probe confirmed every step of its motivation on this WebKit:
+      //   - runtime.onConnect is non-writable, and defineProperty on it
+      //     silently does nothing despite configurable:true (probe-measured)
+      //   - chrome.runtime on the chrome object behaves exactly the same
+      //     (probe-measured: writable:false, defineProperty no-effect)
+      //   - patching the native objects is therefore impossible; Lilo's
+      //     shipped answer is to never touch them and install a Proxy as
+      //     globalThis.chrome instead, which hands out a per-namespace view.
+      // The runtime view is a prototype chain over the native object.
+      // Assignment can never create its own properties — a non-writable
+      // property anywhere on the chain rejects assignment even when the
+      // object itself is plain (strict mode throws — this exact throw
+      // killed the worker's eval in the first attempt). defineProperty is
+      // unaffected by the chain. The native references are captured BEFORE
+      // the swap so the shim's own channel keeps resolving connectNative on
+      // the native object — extension code sees the view, the shim does not.
+      const nativeChrome = globalThis.chrome;
+      if (!nativeChrome || !nativeChrome.runtime) return false;
+      api.nativeRuntime = nativeChrome.runtime;
+      // WebKit's native methods need their namespace as `this` — measured:
+      // connectNative read through the bare chain returns undefined instead
+      // of a port. The view therefore owns every inherited method bound to
+      // the native runtime (Lilo's view does the same); non-functions get
+      // live getter/setter forwarding so identity and later native state
+      // changes stay visible. connect/onConnect/marker are installed after
+      // and win over the forwarded members.
+      const runtimeView = (function buildView(namespace) {
+        const skip = { constructor: 1, connect: 1, onConnect: 1, __mybroShimRuntime: 1 };
+        const own = {};
+        for (let object = namespace; object !== null && object !== Object.prototype; object = Object.getPrototypeOf(object)) {
+          const names = Object.getOwnPropertyNames(object);
+          for (let i = 0; i < names.length; i++) {
+            const name = names[i];
+            if (skip[name] || Object.prototype.hasOwnProperty.call(own, name)) continue;
+            let value;
+            try { value = namespace[name]; } catch (_) { continue; }
+            if (typeof value === 'function') {
+              own[name] = { value: value.bind(namespace), writable: true, configurable: true, enumerable: true };
+            } else {
+              (function (n) {
+                own[n] = {
+                  get: function () { return namespace[n]; },
+                  set: function (next) { namespace[n] = next; },
+                  configurable: true, enumerable: true,
+                };
+              })(name);
+            }
+          }
+        }
+        return Object.create(namespace, own);
+      })(nativeChrome.runtime);
+      Object.defineProperty(runtimeView, 'connect', { value: implementation, configurable: true, writable: true, enumerable: true });
+      Object.defineProperty(runtimeView, 'onConnect', { value: onConnectEvent, configurable: true, writable: true, enumerable: true });
+      Object.defineProperty(runtimeView, '__mybroShimRuntime', { value: true, configurable: true });
+      const chromeProxy = new Proxy(nativeChrome, {
+        get: function (target, prop) {
+          if (prop === 'runtime') return runtimeView;
+          if (prop === '__mybroChromeProxy') return true;
+          return Reflect.get(target, prop, target);
+        },
+      });
+      try { globalThis.chrome = chromeProxy; } catch (_) { /* verified below */ }
+      if (globalThis.chrome !== chromeProxy) {
+        try {
+          Object.defineProperty(globalThis, 'chrome', { value: chromeProxy, configurable: true, writable: true });
+        } catch (_) { /* verified below */ }
+      }
+      api.localPortsInstall = globalThis.chrome === chromeProxy ? 'chrome-proxy' : 'proxy-install-failed';
+      return globalThis.chrome === chromeProxy;
+    }
+
+    // onConnect listener bookkeeping reports to the broker so it knows
+    // where ports can land; the report rides every change, replacing.
+    const baseAddListener = onConnectEvent.addListener;
+    const baseRemoveListener = onConnectEvent.removeListener;
+    onConnectEvent.addListener = function (fn) {
+      baseAddListener(fn);
+      reportListeners();
+    };
+    onConnectEvent.removeListener = function (fn) {
+      baseRemoveListener(fn);
+      reportListeners();
+    };
+
+    // Broker-pushed events: a new incoming port, a message on one of this
+    // context's port ends, a far-end teardown.
+    api.addEventListener('runtime', 'onConnect', function (info) {
+      if (!info || typeof info.portId !== 'string') return;
+      const port = createPort(typeof info.name === 'string' ? info.name : '', info.portId, info.sender || undefined);
+      portsById.set(info.portId, port);
+      onConnectEvent._fire([port], null);
+    });
+    api.addEventListener('runtime', 'portMessage', function (info) {
+      if (!info || typeof info.portId !== 'string') return;
+      const port = portsById.get(info.portId);
+      if (!port || port._dead) return;
+      port.onMessage._fire([info.message, port], port);
+    });
+    api.addEventListener('runtime', 'portDisconnect', function (info) {
+      if (!info || typeof info.portId !== 'string') return;
+      const port = portsById.get(info.portId);
+      if (!port) return;
+      fireDisconnect(port, null);
+    });
+
+    if (!installLocalPorts()) {
+      let portAttempts = 0;
+      const retryPorts = function () {
+        portAttempts += 1;
+        if (installLocalPorts()) {
+          api.localPortsInstall += ':after-' + portAttempts + '-retries';
+          return;
+        }
+        if (portAttempts < 24) setTimeout(retryPorts, 25 * portAttempts);
+        else api.localPortsInstall = 'gave-up:' + api.localPortsInstall;
+      };
+      setTimeout(retryPorts, 0);
+    }
   }
 })();

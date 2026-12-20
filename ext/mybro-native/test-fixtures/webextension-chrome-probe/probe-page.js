@@ -31,6 +31,9 @@ function mybroProbeFacts(contextKind) {
   facts.connectNative = runtime ? typeof runtime.connectNative : "no-runtime";
   facts.sendNativeMessage = runtime ? typeof runtime.sendNativeMessage : "no-runtime";
   facts.runtimeId = runtime && runtime.id ? runtime.id : null;
+  facts.localPortsInstall = shim ? (shim.localPortsInstall || null) : null;
+  facts.connectIsShim = runtime ? !!(runtime.connect && runtime.connect.__mybroShimPort) : null;
+  facts.onConnectType = runtime ? typeof runtime.onConnect : null;
   return facts;
 }
 
@@ -67,6 +70,89 @@ function mybroProbeBeacon(url, payload) {
 // classified with its own context type. Also measures the filter shape and
 // the callback calling convention, because Bitwarden awaits the promise
 // form and Chrome documents both.
+
+// Messaging correctness measurement (M5). Chrome semantics under test,
+// each mapped to the Lilo-measured WebKit gap that violates it:
+//  - sendMessage roundtrip with callback response
+//  - a message posted immediately on connect must arrive exactly once
+//    (gap 18 drops it / gap 43 delivers it twice)
+//  - a message posted later must still be answered (gap 60 spurious
+//    disconnect when the worker itself listens to onConnect)
+//  - no disconnect may fire inside the measurement window
+// Reports ride the magic channel under kinds "<kind>-msg-*" so the harness
+// can assert semantics independent of beacon transport.
+function mybroProbeMessaging(kind) {
+  const shim = globalThis.__mybroShimCore;
+  const runtime = typeof chrome !== "undefined" ? chrome.runtime : null;
+  function report(obj) {
+    obj.kind = kind + "-msg";
+    if (shim && typeof shim.call === "function") {
+      shim.call("mybro", "echo", obj).catch(function () {});
+    }
+  }
+  if (!runtime) {
+    report({ phase: "init", available: "no-runtime" });
+    return;
+  }
+  try {
+    const t0 = Date.now();
+    const ret = runtime.sendMessage({ type: "mybro-probe-echo", from: kind }, function (resp) {
+      let err = null;
+      try { err = chrome.runtime.lastError ? chrome.runtime.lastError.message : null; } catch (_) { /* */ }
+      report({
+        phase: "sendMessage-callback",
+        ok: !!(resp && resp.pong === true),
+        lastError: err,
+        ms: Date.now() - t0,
+        workerStartedAt: resp ? resp.workerStartedAt : null,
+      });
+    });
+    report({ phase: "sendMessage-dispatch", thenable: !!(ret && typeof ret.then === "function") });
+  } catch (error) {
+    report({ phase: "sendMessage-dispatch", threw: String(error) });
+  }
+  try {
+    const port = runtime.connect({ name: "probe-port-" + kind });
+    report({ phase: "port-connect", returned: typeof port });
+    const state = { replies: [], disconnectAt: null };
+    port.onMessage.addListener(function (msg) {
+      state.replies.push(msg);
+      report({ phase: "port-reply", replyTo: msg.replyTo, times: msg.times, totalReplies: state.replies.length });
+    });
+    port.onDisconnect.addListener(function () {
+      state.disconnectAt = Date.now();
+      report({ phase: "port-disconnect", repliesReceived: state.replies.length });
+    });
+    try {
+      port.postMessage({ n: 1 });
+      report({ phase: "port-post-immediate", ok: true });
+    } catch (error) {
+      report({ phase: "port-post-immediate", threw: String(error) });
+    }
+    setTimeout(function () {
+      try {
+        port.postMessage({ n: 2 });
+        report({ phase: "port-post-later", ok: true });
+      } catch (error) {
+        report({ phase: "port-post-later", threw: String(error) });
+      }
+    }, 1500);
+    setTimeout(function () {
+      const immediate = state.replies.filter(function (msg) { return msg.replyTo === 1; });
+      const later = state.replies.filter(function (msg) { return msg.replyTo === 2; });
+      report({
+        phase: "port-summary",
+        immediateReplies: immediate.length,
+        immediateWorkerTimesMax: immediate.reduce(function (max, msg) { return Math.max(max, msg.times || 0); }, 0),
+        laterReplies: later.length,
+        disconnectedInWindow: !!state.disconnectAt,
+      });
+    }, 3500);
+  } catch (error) {
+    report({ phase: "port-connect", threw: String(error) });
+  }
+}
+
 function mybroProbeContexts(kind) {
   const runtime = typeof chrome !== "undefined" ? chrome.runtime : null;
   const shim = globalThis.__mybroShimCore;
@@ -120,4 +206,5 @@ function mybroProbeContexts(kind) {
 const facts = mybroProbeFacts("page");
 facts.echoChain = mybroProbeEchoChain("page", facts);
 mybroProbeContexts("page");
+mybroProbeMessaging("page");
 mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "page-beacon", facts: facts });

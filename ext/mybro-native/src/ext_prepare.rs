@@ -108,8 +108,12 @@ fn prepare_background(
     write_checked(&worker_shim_target, SHIM_WORKER.as_bytes())?;
 
     let basename_literal = serde_json::to_string(basename).map_err(|e| e.to_string())?;
+    // The shim's failure must never silently take the vendor worker down
+    // with it: a throwing importScripts is caught so the vendor worker still
+    // evaluates, and the error text survives on globalThis for measurement —
+    // the probe beacons it, turning worker silence into evidence.
     let wrapper = format!(
-        "importScripts('{CORE_FILE}', '{WORKER_FILE}');\ntry {{\n  importScripts({basename_literal});\n}} finally {{\n  if (globalThis.__mybroWorkerReady) globalThis.__mybroWorkerReady();\n}}\n"
+        "try {{\n  importScripts('{CORE_FILE}', '{WORKER_FILE}');\n}} catch (shimError) {{\n  globalThis.__mybroShimError = String(shimError && shimError.stack || shimError);\n}}\ntry {{\n  importScripts({basename_literal});\n}} finally {{\n  if (globalThis.__mybroWorkerReady) globalThis.__mybroWorkerReady();\n}}\n"
     );
     write_checked(&wrapper_target, wrapper.as_bytes())?;
 
@@ -367,8 +371,11 @@ mod tests {
         );
         let wrapper = fs::read_to_string(root.path().join("mybro-background-wrapper.js")).unwrap();
         assert!(
-            wrapper.starts_with("importScripts('mybro-shim-core.js', 'mybro-shim-worker.js');")
+            wrapper.starts_with(
+                "try {\n  importScripts('mybro-shim-core.js', 'mybro-shim-worker.js');"
+            )
         );
+        assert!(wrapper.contains("globalThis.__mybroShimError"));
         assert!(wrapper.contains("importScripts(\"background.js\")"));
         assert!(root.path().join("mybro-shim-core.js").is_file());
         assert!(root.path().join("mybro-shim-worker.js").is_file());

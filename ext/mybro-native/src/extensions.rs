@@ -31,6 +31,7 @@ mod inspect;
 mod inspection_parse;
 mod install;
 mod load_pipeline;
+mod local_ports;
 mod mutation_denial;
 mod native_channel;
 mod objc_collections;
@@ -78,9 +79,13 @@ use webkit_types::{
     WKWebExtensionControllerConfiguration, WKWebExtensionControllerConfigurationExt,
 };
 
+use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use nsh_core::prelude::*;
-use objc2::{ClassType, DefinedClass, MainThreadMarker, rc::Retained, runtime::AnyProtocol};
+use objc2::{
+    ClassType, DefinedClass, MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject,
+    runtime::AnyProtocol, sel,
+};
 use serde_json::json;
 
 use crate::extension_store::{self, ExtensionRecord, InspectedExtension, Inspection};
@@ -142,6 +147,47 @@ impl FixtureState {
     fn missing() -> Self {
         Self::loading(String::new())
     }
+}
+
+/// Wakes one extension's worker through WebKit's `loadBackgroundContent`,
+/// the documented explicit-start API Lilo's BackgroundSupervisor is built
+/// on. Returns whether the wake was even attempted — a missing context or a
+/// WebKit without the selector degrades to no-wake, and the caller answers
+/// as though no receiver existed rather than pretending.
+pub(super) fn load_background_content(extension_id: &str) -> bool {
+    EXTENSION_RUNTIME.with(|slot| {
+        let borrowed = slot.borrow();
+        let runtime = borrowed.as_ref()?;
+        let loaded = runtime.loaded.get(extension_id)?;
+        // SAFETY: the context is a live WKWebExtensionContext owned by the
+        // runtime; loadBackgroundContent is its documented explicitly-start
+        // the background worker method, completion-handler nullable per the
+        // header contract. respondsToSelector guards the private surface —
+        // a WebKit without it degrades rather than crashing.
+        unsafe {
+            let responds: bool = msg_send![&*loaded.context, respondsToSelector: sel!(loadBackgroundContentWithCompletionHandler:)];
+            if !responds {
+                // Try the shorter documented selector shape before giving up.
+                let responds_short: bool = msg_send![&*loaded.context, respondsToSelector: sel!(loadBackgroundContent:)];
+                if !responds_short {
+                    return Some(false);
+                }
+            }
+        }
+        let completion = RcBlock::new(move |_error: *mut AnyObject| {
+            // The completion's error is diagnostic-only here: the wake is
+            // fire-and-forget because the broker already queued the events
+            // behind it — a failed wake simply never flushes them, which is
+            // the same external shape as the worker never listening.
+        });
+        // SAFETY: as above; the block matches the documented (NSError *)
+        // completion signature.
+        unsafe {
+            let _: () = msg_send![&*loaded.context, loadBackgroundContentWithCompletionHandler: &*completion];
+        }
+        Some(true)
+    })
+    .unwrap_or(false)
 }
 
 struct LoadedExtension {
