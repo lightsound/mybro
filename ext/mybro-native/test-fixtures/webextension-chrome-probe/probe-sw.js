@@ -184,6 +184,93 @@ try {
       sendResponse({ pong: true });
       return false;
     }
+    if (message && message.type === "mybro-probe-sender-shape") {
+      // M9 measurement: what WebKit actually constructs for the sender of a
+      // content-script message. Bitwarden's autofill chain keys on
+      // sender.tab.id and sender.frameId; if either is absent or malformed
+      // the whole injection chain dies inside processing — the exact shape
+      // decides whether the browser must patch sender construction (Lilo
+      // does) or look elsewhere for the failure.
+      var senderShape = { senderType: typeof sender };
+      try {
+        senderShape.senderKeys = sender ? Object.keys(sender).sort() : null;
+        senderShape.frameId = sender ? sender.frameId : undefined;
+        senderShape.tabType = sender ? typeof sender.tab : "no-sender";
+        senderShape.tabKeys = sender && sender.tab ? Object.keys(sender.tab).sort() : null;
+        senderShape.tabId = sender && sender.tab ? sender.tab.id : undefined;
+        senderShape.tabUrl = sender && sender.tab ? sender.tab.url : undefined;
+        senderShape.url = sender ? sender.url : undefined;
+      } catch (shapeError) {
+        senderShape.shapeError = String(shapeError);
+      }
+      sendResponse(senderShape);
+      // M9 scripting primitive measurement: the exact call shape Bitwarden's
+      // autofill chain funnels into — files-based executeScript targeting
+      // the frame the message came from. The outcome decides whether the
+      // measured triggerAutofillScriptInjection failure is WebKit's
+      // scripting implementation or something above it.
+      if (sender && sender.tab && typeof sender.tab.id === "number") {
+        try {
+          var target = { tabId: sender.tab.id };
+          if (typeof sender.frameId === "number") target.frameIds = [sender.frameId];
+          chrome.scripting.executeScript({ target: target, files: ["probe-inject.js"] }, function (results) {
+            var lastError = chrome.runtime.lastError ? String(chrome.runtime.lastError.message || chrome.runtime.lastError) : null;
+            mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+              kind: "scripting-result",
+              lastError: lastError,
+              resultType: typeof results,
+              resultCount: results && results.length,
+              firstResult: results && results[0] ? { frameId: results[0].frameId, resultType: typeof results[0].result, errorType: typeof results[0].error } : null,
+            });
+          });
+        } catch (error) {
+          mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "scripting-threw", error: String(error) });
+        }
+        // The API surface Bitwarden's injection chain reads, measured exactly
+        // where failure would hide: the ExecutionWorld enum (Bitwarden reads
+        // .ISOLATED off it — absent means a TypeError before any injection),
+        // the enum values, and the webNavigation/webRequest surface the
+        // wider autofill flow touches.
+        try {
+          var scriptingApi = chrome.scripting || null;
+          mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+            kind: "scripting-surface",
+            executionWorldType: scriptingApi ? typeof scriptingApi.ExecutionWorld : "no-scripting",
+            executionWorldKeys: scriptingApi && scriptingApi.ExecutionWorld ? Object.keys(scriptingApi.ExecutionWorld) : null,
+            isolatedValue: scriptingApi && scriptingApi.ExecutionWorld ? scriptingApi.ExecutionWorld.ISOLATED : undefined,
+            webNavigationType: typeof chrome.webNavigation,
+            webNavigationKeys: chrome.webNavigation ? Object.keys(chrome.webNavigation).sort() : null,
+            webRequestType: typeof chrome.webRequest,
+            privacyType: typeof chrome.privacy,
+          });
+        } catch (error) {
+          mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "surface-threw", error: String(error) });
+        }
+        // Bitwarden's exact call variant: injectImmediately plus the world
+        // parameter — measured separately so a partial-implementation
+        // rejection isolates the offending field.
+        try {
+          chrome.scripting.executeScript({
+            target: target,
+            files: ["probe-inject.js"],
+            injectImmediately: true,
+            world: (chrome.scripting.ExecutionWorld && chrome.scripting.ExecutionWorld.ISOLATED) || "ISOLATED",
+          }, function (results) {
+            var lastError = chrome.runtime.lastError ? String(chrome.runtime.lastError.message || chrome.runtime.lastError) : null;
+            mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+              kind: "scripting-bitwarden-variant",
+              lastError: lastError,
+              resultCount: results && results.length,
+            });
+          });
+        } catch (error) {
+          mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "bitwarden-variant-threw", error: String(error) });
+        }
+      } else {
+        mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "scripting-skipped-no-tab" });
+      }
+      return false;
+    }
     if (message && message.type === "mybro-probe-echo") {
       workerHandledMessages += 1;
       // synchronous sendResponse — the roundtrip timing measures WebKit's

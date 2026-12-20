@@ -85,3 +85,22 @@ try {
 } catch (error) {
   mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "content-poke-threw", error: String(error) });
 }
+
+// M9 sender-shape measurement: ask the worker what sender it sees for this
+// content script's native sendMessage, then beacon the answer verbatim.
+// The response rides the native response path — its arrival is itself
+// evidence that content-to-worker native messaging completes.
+(function () {
+  try {
+    chrome.runtime.sendMessage({ type: "mybro-probe-sender-shape" }, function (response) {
+      var lastError = chrome.runtime.lastError ? String(chrome.runtime.lastError.message || chrome.runtime.lastError) : null;
+      mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+        kind: "sender-shape",
+        response: response || null,
+        lastError: lastError,
+      });
+    });
+  } catch (error) {
+    mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "sender-shape-threw", error: String(error) });
+  }
+})();

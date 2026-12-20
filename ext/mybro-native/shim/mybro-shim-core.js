@@ -740,6 +740,34 @@
       Object.defineProperty(runtimeView, 'connect', { value: implementation, configurable: true, writable: true, enumerable: true });
       Object.defineProperty(runtimeView, 'onConnect', { value: onConnectEvent, configurable: true, writable: true, enumerable: true });
       Object.defineProperty(runtimeView, '__mybroShimRuntime', { value: true, configurable: true });
+      // chrome.scripting exists natively but WebKit omits the documented
+      // ExecutionWorld enum (measured: typeof undefined in a chrome-route
+      // worker on macOS 27). Bitwarden reads `.ISOLATED` off it while
+      // building every injection call, so the absence kills the call with
+      // a TypeError before WebKit ever sees it — the measured
+      // triggerAutofillScriptInjection processing failure. The enum is a
+      // pair of constants; the patch prefers defining it on the native
+      // object (identity preserved) and falls back to a prototype layer
+      // when the native object resists extension.
+      const executionWorldEnum = Object.freeze({ ISOLATED: 'ISOLATED', MAIN: 'MAIN' });
+      let scriptingFallbackView = null;
+      const scriptingViewOf = function (nativeScripting) {
+        if (!nativeScripting || typeof nativeScripting !== 'object') return nativeScripting;
+        if (nativeScripting.ExecutionWorld) return nativeScripting;
+        try {
+          Object.defineProperty(nativeScripting, 'ExecutionWorld', {
+            value: executionWorldEnum, configurable: true, writable: true, enumerable: true,
+          });
+          if (nativeScripting.ExecutionWorld) return nativeScripting;
+        } catch (_) { /* fall through to the prototype layer */ }
+        if (!scriptingFallbackView) {
+          scriptingFallbackView = Object.create(nativeScripting, {
+            ExecutionWorld: { value: executionWorldEnum, configurable: true, writable: true, enumerable: true },
+          });
+        }
+        return scriptingFallbackView;
+      };
+
       const chromeProxy = new Proxy(nativeChrome, {
         // Feature detection with `in` must agree with the get trap below:
         // `"notifications" in chrome` never triggers a proxy's get, so
@@ -769,6 +797,9 @@
           }
           if (prop === 'idle' && (nativeValue === undefined || nativeValue === null)) {
             return idleNamespace;
+          }
+          if (prop === 'scripting') {
+            return scriptingViewOf(nativeValue);
           }
           return nativeValue;
         },
