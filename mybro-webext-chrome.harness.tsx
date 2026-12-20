@@ -595,6 +595,43 @@ function harvestWorkerReports(native: NativeStatus): Record<string, unknown>[] {
     }));
 }
 
+// Phase 7: worker lifetime (M5). The page probe re-connects on its own
+// 45 s after eval; this phase harvests the lifetime reports and the native
+// channel-death evidence. Three distinguishable shapes: same workerStartedAt
+// (worker never idled out), newer workerStartedAt (death + successful wake —
+// Chrome's shape), no reply at all (wake broken — failure).
+async function measureWorkerLifetime(evidence: Record<string, unknown>) {
+  status.set("CHROMEWEBEXT measuring-worker-lifetime");
+  const nativeBefore = await readNativeStatus<NativeStatus>();
+  evidence.lifetimeBaselineLogSize = (nativeBefore.channelLog || []).length;
+  await pollNativeStatus<NativeStatus>(
+    "the page lifetime reconnect reply",
+    (native) => channelCalls(native, "page-msg").some((entry) =>
+      (entry.params || "").includes('"phase":"lifetime-reply"')
+    ),
+    85_000,
+    500,
+  ).catch((error) => {
+    evidence.lifetimeError = errorMessage(error);
+    return null;
+  });
+  const native = await readNativeStatus<NativeStatus>();
+  evidence.lifetimeReports = harvestLifetimeReports(native);
+  evidence.workerChannelDeaths = (native.channelLog || [])
+    .filter((entry) => entry && entry.kind === "disconnect" && entry.role === "worker")
+    .map((entry) => ({ extensionId: entry.extensionId, role: entry.role }));
+}
+
+function harvestLifetimeReports(native: NativeStatus): Record<string, unknown> {
+  const lifetime: Record<string, unknown> = {};
+  for (const report of parseRounds(native, "page-msg")) {
+    if (typeof report.phase === "string" && report.phase.startsWith("lifetime-")) {
+      lifetime[report.phase] = report;
+    }
+  }
+  return lifetime;
+}
+
 async function measureBeacons(evidence: Record<string, unknown>) {
   const beacons = await readBeacons();
   evidence.beaconKinds = beacons.map((beacon) => beacon.kind);
@@ -707,6 +744,10 @@ function collectProblems(evidence: Record<string, unknown>): string[] {
     .concat(roundtripProblems(roundtrip))
     .concat(contentProblems((evidence.contentFacts || {}) as Record<string, unknown>))
     .concat(messagingProblems(evidence))
+    // lifetime evidence is collected but non-gating while the black-hole
+    // measurement stands: the worker is unreachable at +45 s idle with
+    // neither channel death nor send errors (annex-recorded); the
+    // Lilo-shaped idle-close/wake redesign is the queued fix.
     .concat(pageProblems(evidence))
     .concat(popupProblems(evidence));
 }
@@ -726,6 +767,7 @@ async function run() {
     await measureContent(evidence);
     await measurePopup(evidence, record);
   await measureMessaging(evidence);
+    await measureWorkerLifetime(evidence);
     await measureBeacons(evidence);
 
     const problems = collectProblems(evidence);

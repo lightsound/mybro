@@ -201,12 +201,29 @@ fn send_on_port(
     let Some(object) = json_to_objc(&serde_json::Value::Object(body)) else {
         return;
     };
+    // The completion is the worker-liveness instrument: a send into a
+    // suspended worker's port fails rather than black-holing only if WebKit
+    // reports it, and the error text is the evidence. The port key is copied
+    // before the send so the trace line attributes the failure to its
+    // channel even after the map entry is gone.
+    let key = port_key(port);
+    let completion = RcBlock::new(move |error: *mut AnyObject| {
+        if error.is_null() {
+            return;
+        }
+        // SAFETY: `error` is a live NSError vended by the completion;
+        // localizedDescription is its documented property.
+        let description: Option<Retained<NSString>> =
+            unsafe { msg_send![&*error, localizedDescription] };
+        let text = description.map(|d| d.to_string()).unwrap_or_default();
+        trace(&format!("send_on_port: completion error key={key}: {text}"));
+    });
     // SAFETY: `port` is a live WKWebExtensionMessagePort and `object` a
     // JSON-serializable object graph, per the documented sendMessage
-    // contract. A null completion handler is documented as acceptable.
+    // contract; the block matches the documented (NSError *) completion.
     trace("send_on_port: sending reply");
     unsafe {
-        let _: () = msg_send![port, sendMessage: &*object, completionHandler: std::ptr::null::<AnyObject>()];
+        let _: () = msg_send![port, sendMessage: &*object, completionHandler: &*completion];
     }
     trace("send_on_port: sendMessage returned");
 }

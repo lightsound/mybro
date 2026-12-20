@@ -10,7 +10,9 @@ type HarnessApp = {
 
 async function waitForHarnessLine(app: HarnessApp): Promise<string> {
   let line: string | undefined;
-  for (let step = 0; step < 600 && !line; step += 1) {
+  // 150 s: the worker-lifetime phase waits for the probe's own 45 s
+  // idle timer plus wake margin, on top of the earlier phases.
+  for (let step = 0; step < 1500 && !line; step += 1) {
     line = app.texts().find((text) => text.startsWith("CHROMEWEBEXT PASS") || text.startsWith("CHROMEWEBEXT FAIL") || text.startsWith("CHROMEWEBEXT SKIP"));
     if (!line) await app.wait(100);
   }

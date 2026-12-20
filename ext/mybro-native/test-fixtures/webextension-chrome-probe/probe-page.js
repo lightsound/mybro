@@ -148,6 +148,35 @@ function mybroProbeMessaging(kind) {
         disconnectedInWindow: !!state.disconnectAt,
       });
     }, 3500);
+    // Worker-lifetime measurement, self-driven so no harness navigation is
+    // needed: 45 s after eval (past Chrome's 30 s idle stop), connect a
+    // second port. Its replies echo workerStartedAt — same value means the
+    // worker never died, a newer value proves death-and-wake, no replies
+    // means the wake path broke. The first port's disconnect report is
+    // independent evidence of teardown propagation.
+    setTimeout(function () {
+      report({ phase: "lifetime-probe-start", firstDisconnected: !!state.disconnectAt });
+      let second;
+      try {
+        second = runtime.connect({ name: "probe-port-" + kind + "-lifetime" });
+      } catch (error) {
+        report({ phase: "lifetime-connect", threw: String(error) });
+        return;
+      }
+      report({ phase: "lifetime-connect", returned: typeof second });
+      second.onMessage.addListener(function (msg) {
+        report({ phase: "lifetime-reply", replyTo: msg.replyTo, workerStartedAt: msg.workerStartedAt });
+      });
+      second.onDisconnect.addListener(function () {
+        report({ phase: "lifetime-disconnected" });
+      });
+      try {
+        second.postMessage({ n: 1 });
+        report({ phase: "lifetime-posted", ok: true });
+      } catch (error) {
+        report({ phase: "lifetime-posted", threw: String(error) });
+      }
+    }, 45000);
   } catch (error) {
     report({ phase: "port-connect", threw: String(error) });
   }

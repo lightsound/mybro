@@ -209,6 +209,10 @@ try {
     if (!port || typeof port.name !== "string" || port.name.indexOf("probe-port") !== 0) return;
     const counts = {};
     mybroWorkerMsgReport({ kind: "worker-onconnect", portName: port.name });
+    // Independent transport: the echo channel is exactly what a broken
+    // delivery path would silence, so the connect arrival also beacons —
+    // its absence then isolates the break to before the listener.
+    mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "worker-onconnect-seen", portName: port.name });
     port.onMessage.addListener(function (msg) {
       workerHandledMessages += 1;
       const n = msg && typeof msg.n === "number" ? msg.n : -1;
