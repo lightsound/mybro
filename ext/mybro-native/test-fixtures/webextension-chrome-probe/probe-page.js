@@ -156,6 +156,53 @@ function mybroProbeMessaging(kind) {
     // independent evidence of teardown propagation.
     setTimeout(function () {
       report({ phase: "lifetime-probe-start", firstDisconnected: !!state.disconnectAt });
+      // The sendMessage wake measurement rides first, strictly before the
+      // port probe: the port connect is a proven wake, so a message sent
+      // after it could never distinguish native wake from delivery to an
+      // already-running worker. Three shapes matter: a response whose
+      // workerStartedAt is fresh proves wake-and-restart (Chrome's shape),
+      // an immediate error is WebKit's refusal, silence inside the timeout
+      // is the black hole.
+      const msgStartedAt = Date.now();
+      let msgSettled = false;
+      const msgTimeout = setTimeout(function () {
+        if (msgSettled) return;
+        msgSettled = true;
+        report({ phase: "lifetime-msg", outcome: "silent-12s" });
+        startPortProbe();
+      }, 12000);
+      try {
+        const msgResult = runtime.sendMessage({ type: "mybro-probe-echo", from: kind + "-lifetime" });
+        Promise.resolve(msgResult).then(function (response) {
+          if (msgSettled) return;
+          msgSettled = true;
+          clearTimeout(msgTimeout);
+          report({
+            phase: "lifetime-msg",
+            outcome: "response",
+            latencyMs: Date.now() - msgStartedAt,
+            workerStartedAt: response && response.workerStartedAt,
+            pong: !!(response && response.pong),
+          });
+          startPortProbe();
+        }, function (error) {
+          if (msgSettled) return;
+          msgSettled = true;
+          clearTimeout(msgTimeout);
+          report({ phase: "lifetime-msg", outcome: "rejected", error: String(error), latencyMs: Date.now() - msgStartedAt });
+          startPortProbe();
+        });
+      } catch (error) {
+        if (!msgSettled) {
+          msgSettled = true;
+          clearTimeout(msgTimeout);
+          report({ phase: "lifetime-msg", outcome: "threw", error: String(error) });
+          startPortProbe();
+        }
+      }
+      report({ phase: "lifetime-msg-sent" });
+    }, 45000);
+    function startPortProbe() {
       let second;
       try {
         second = runtime.connect({ name: "probe-port-" + kind + "-lifetime" });
@@ -176,7 +223,7 @@ function mybroProbeMessaging(kind) {
       } catch (error) {
         report({ phase: "lifetime-posted", threw: String(error) });
       }
-    }, 45000);
+    }
   } catch (error) {
     report({ phase: "port-connect", threw: String(error) });
   }

@@ -617,17 +617,24 @@ async function measureWorkerLifetime(evidence: Record<string, unknown>) {
   });
   const native = await readNativeStatus<NativeStatus>();
   evidence.lifetimeReports = harvestLifetimeReports(native);
-  const lifetimeReports = evidence.lifetimeReports as Record<string, Record<string, unknown>>;
-  const lifetimeReply = lifetimeReports["lifetime-reply"] || null;
-  console.log("CHROMEWEBEXT LIFETIME " + JSON.stringify({
-    phases: Object.keys(lifetimeReports).sort(),
-    replyArrived: !!lifetimeReply,
-    replyWorkerStartedAt: lifetimeReply ? lifetimeReply.workerStartedAt : null,
-    firstDisconnected: (lifetimeReports["lifetime-probe-start"] || {}).firstDisconnected ?? null,
-  }));
+  printLifetimeSummary(evidence.lifetimeReports as Record<string, Record<string, unknown>>);
   evidence.workerChannelDeaths = (native.channelLog || [])
     .filter((entry) => entry && entry.kind === "disconnect" && entry.role === "worker")
     .map((entry) => ({ extensionId: entry.extensionId, role: entry.role }));
+}
+
+function printLifetimeSummary(reports: Record<string, Record<string, unknown>>) {
+  const reply = reports["lifetime-reply"] || null;
+  const msg = reports["lifetime-msg"] || null;
+  console.log("CHROMEWEBEXT LIFETIME " + JSON.stringify({
+    phases: Object.keys(reports).sort(),
+    replyArrived: !!reply,
+    replyWorkerStartedAt: reply ? reply.workerStartedAt : null,
+    firstDisconnected: (reports["lifetime-probe-start"] || {}).firstDisconnected ?? null,
+    msgOutcome: msg ? msg.outcome : null,
+    msgLatencyMs: msg ? msg.latencyMs : null,
+    msgWorkerStartedAt: msg ? msg.workerStartedAt : null,
+  }));
 }
 
 function harvestLifetimeReports(native: NativeStatus): Record<string, unknown> {
@@ -770,11 +777,25 @@ function lifetimeProblems(evidence: Record<string, unknown>): string[] {
       ? [] // the phase never ran — an earlier failure already gates
       : ["worker lifetime: no lifetime reports reached the channel log"];
   }
-  const reply = reports["lifetime-reply"];
-  if (!reply) {
+  if (!reports["lifetime-reply"]) {
     problems.push("worker lifetime: the +45 s reconnect never answered — the wake path is broken");
   }
-  return problems;
+  return problems.concat(messageWakeProblems(reports));
+}
+
+// Native sendMessage needs no broker wake: WebKit's own messaging knows
+// the worker lifecycle, measured — a message to the dead worker answers
+// from a fresh instance inside hundreds of ms. Silence or rejection here
+// means the native path regressed, which no shim work can repair.
+function messageWakeProblems(reports: Record<string, Record<string, unknown>>): string[] {
+  const msg = reports["lifetime-msg"];
+  if (!msg) {
+    return ["worker lifetime: the sendMessage wake measurement never reported"];
+  }
+  if (msg.outcome !== "response") {
+    return [`worker lifetime: sendMessage to the stopped worker — ${String(msg.outcome)} instead of a response`];
+  }
+  return [];
 }
 
 async function run() {
