@@ -571,6 +571,12 @@
         });
       },
       onClicked: notificationsOnClicked,
+      // Buttons are dropped at the platform boundary (M7's documented
+      // constraint), but Chrome's namespace carries the event whatever the
+      // platform delivers — extensions like Bitwarden subscribe
+      // unconditionally, and a missing event object turns their feature
+      // detection toward unsupported-browser fallbacks. Inert, never fires.
+      onButtonClicked: shimEvent(),
     };
     api.addEventListener('notifications', 'onClicked', function (id) {
       enqueueOrRun(function () {
@@ -735,6 +741,20 @@
       Object.defineProperty(runtimeView, 'onConnect', { value: onConnectEvent, configurable: true, writable: true, enumerable: true });
       Object.defineProperty(runtimeView, '__mybroShimRuntime', { value: true, configurable: true });
       const chromeProxy = new Proxy(nativeChrome, {
+        // Feature detection with `in` must agree with the get trap below:
+        // `"notifications" in chrome` never triggers a proxy's get, so
+        // without this trap Bitwarden's detection reads the native object,
+        // finds nothing, and instantiates its unsupported-browser fallback
+        // service — measured in the M9 round-1 census as the context error
+        // "Notification clicked is not supported". Membership answers what
+        // the extension will actually receive on access.
+        has: function (target, prop) {
+          if (prop === 'offscreen' || prop === 'notifications' || prop === 'idle') {
+            const nativeValue = Reflect.get(target, prop, target);
+            if (nativeValue === undefined || nativeValue === null) return true;
+          }
+          return Reflect.has(target, prop);
+        },
         get: function (target, prop) {
           if (prop === 'runtime') return runtimeView;
           if (prop === '__mybroChromeProxy') return true;

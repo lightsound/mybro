@@ -2,11 +2,63 @@
 // native-status polling, the seeded single-window tab layout and the
 // status/details shell. A harness file keeps only what is unique to its
 // measurement; new harnesses build on this kit instead of copying it.
-import { Text, View, type JSX } from "nsh";
+import { mount, Text, View, type JSX } from "nsh";
+import { Window } from "nsh/desktop";
 import * as MyBroNative from "mybro-native";
+import { setExtensionConsentPresenter, type ConsentPlan } from "./src/extensions";
+import { ViewportPanel } from "./src/panels/viewport";
+import { webRefs } from "./src/webrefs";
 import { panelKey, spaces, tabs, type TabEntity } from "./src/state";
 import { activateTab } from "./src/store";
 import { ensureMainBrowserWindow } from "./src/windows";
+
+// The record shape every extension harness reads back from `list()`, and
+// the channel-log entry shape the census helpers group. Keeping them here
+// is the anti-copying rule for harnesses: each new measurement harness
+// imports rather than duplicating.
+export type ExtensionRecordLike = {
+  id: string;
+  version: string;
+  enabled: boolean;
+  loadError?: string | null;
+  route?: string;
+  chromeId?: string | null;
+};
+
+export type ChannelLogEntry = {
+  kind?: string;
+  extensionId?: string | null;
+  namespace?: string;
+  method?: string;
+  role?: string | null;
+  params?: string;
+};
+
+// The native status shape every channel-census harness reads: phase and
+// detail come from the fixture, the log is the observability backbone.
+// Harness-specific extras ride the index signature.
+export type NativeChannelStatus = {
+  phase?: string;
+  detail?: string;
+  loadedIds?: string[];
+  channelLog?: ChannelLogEntry[];
+  chromeProbeCrx?: string | null;
+  contextErrorCensus?: Record<string, unknown>;
+  [key: string]: unknown;
+};
+
+// The surface of the native Extensions module the harnesses script. Shared
+// so a harness file never re-declares it.
+export type ExtensionsModule = {
+  testStatus(): Promise<string>;
+  list(): Promise<ExtensionRecordLike[]>;
+  actionStates(): Promise<string>;
+  performAction(id: string, x: number, y: number, width: number, height: number): Promise<void>;
+  testOrderWindowFront(): Promise<void>;
+  testNotificationPress?(centerId: string): Promise<boolean>;
+  testDeliveredNotifications?(): Promise<string>;
+  testIdleEmit?(extensionId: string, state: string): Promise<boolean>;
+};
 
 type ExtensionsLike = {
   testStatus(): Promise<string>;
@@ -160,4 +212,54 @@ export function HarnessShell(props: {
       </If>
     </View>
   );
+}
+
+// Scripts the extension consent presenter to accept everything while
+// collecting the plans as evidence: the consent request itself is prime
+// measurement — exactly what the extension asks the user for.
+export function scriptedConsent(collect: ConsentPlan[]) {
+  setExtensionConsentPresenter(async (plan) => {
+    collect.push(plan);
+    return true;
+  });
+}
+
+// The mount boilerplate every single-tab measurement harness shares: seed
+// the one-window tab model, reveal the webview surface once seeded, start
+// the measurement the first time the tab's webview exists, and mount the
+// window. `renderExtra` lets a harness add its own surface below the tab
+// viewport (the chrome harness's extension-page webview).
+export function mountTabHarness(options: {
+  tabId: string;
+  title: string;
+  status: { (): string };
+  details: { (): string };
+  visible: { (): boolean };
+  setVisible: (value: boolean) => void;
+  run: () => Promise<void>;
+  renderExtra?: () => JSX.Element;
+}) {
+  const harnessWindow = seedHarnessWindow([options.tabId]);
+  setTimeout(() => options.setVisible(true), 250);
+
+  let started = false;
+  function maybeStart() {
+    if (started) return;
+    if (!webRefs.has(options.tabId)) return;
+    started = true;
+    setTimeout(() => void options.run(), 100);
+  }
+
+  setInterval(maybeStart, 200);
+
+  mount(() => (
+    <Window id="main" title={options.title} defaultSize={{ width: 720, height: 480 }}>
+      <HarnessShell status={options.status} details={options.details} visible={options.visible}>
+        <View style={{ flex: 1 }}>
+          <ViewportPanel tabId={options.tabId} window={harnessWindow} />
+        </View>
+        {options.renderExtra ? options.renderExtra() : null}
+      </HarnessShell>
+    </Window>
+  ));
 }

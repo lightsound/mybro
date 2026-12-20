@@ -555,6 +555,49 @@ fn probe_beacon_lines() -> serde_json::Value {
     )
 }
 
+/// Per-extension error census, the primary M9 observability: WebKit
+/// collects every background-eval failure and API misuse on the context's
+/// documented `errors` array, and a real extension's first death is almost
+/// always written there rather than anywhere the channel log can see.
+fn loaded_error_census() -> serde_json::Value {
+    EXTENSION_RUNTIME.with(|slot| {
+        let borrowed = slot.borrow();
+        let mut out = serde_json::Map::new();
+        if let Some(runtime) = borrowed.as_ref() {
+            for (id, loaded) in runtime.loaded.iter() {
+                unsafe {
+                    // SAFETY: the context is live; errors is its documented
+                    // readonly NSArray property. The census reads the array's
+                    // own description rather than messaging each element:
+                    // description exists on every NSObject (a verified send
+                    // that cannot trap on an unexpected element class), and
+                    // the string carries each element's own description —
+                    // everything a diagnostic needs in two sends total.
+                    let errors: Option<Retained<AnyObject>> = msg_send![&*loaded.context, errors];
+                    let mut entry = serde_json::Map::new();
+                    if let Some(errors) = errors {
+                        let count: usize = msg_send![&*errors, count];
+                        entry.insert("count".to_owned(), serde_json::Value::from(count));
+                        if count > 0 {
+                            let description: Option<Retained<NSString>> =
+                                msg_send![&*errors, description];
+                            if let Some(description) = description {
+                                let text = description.to_string();
+                                entry.insert(
+                                    "descriptions".to_owned(),
+                                    serde_json::Value::String(text.chars().take(2000).collect()),
+                                );
+                            }
+                        }
+                    }
+                    out.insert(id.clone(), serde_json::Value::Object(entry));
+                }
+            }
+        }
+        serde_json::Value::Object(out)
+    })
+}
+
 fn status_json() -> String {
     let available = web_extension_available();
     EXTENSION_RUNTIME.with(|slot| {
@@ -624,6 +667,7 @@ fn status_json() -> String {
             // measurement regardless of what the user did before the run.
             "idleSeconds": idle::machine_idle_seconds(),
             "screenLocked": idle::machine_screen_locked(),
+            "contextErrorCensus": loaded_error_census(),
         })
         .to_string()
     })

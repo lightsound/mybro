@@ -1,0 +1,314 @@
+// M9 evidence harness: installs the real store Bitwarden through the
+// production chrome route and measures what actually happens. Round 1 is
+// pure census — install evidence, worker startup, the channel-traffic
+// census of what its code really touches, context errors, content
+// injection at a login form, popup behavior. The verdict states the
+// measurement completed; gaps are evidence lines, not failures yet.
+import { signal } from "nsh";
+import * as MyBroNative from "mybro-native";
+import {
+  installPackageFromPathFlow,
+  type ConsentPlan,
+} from "./src/extensions";
+import { webRefs } from "./src/webrefs";
+import {
+  assert,
+  captureNativeDebug,
+  errorMessage,
+  mountTabHarness,
+  pollNativeStatus,
+  readNativeStatus,
+  scriptedConsent,
+  sleep,
+  type ChannelLogEntry,
+  type ExtensionRecordLike,
+  type ExtensionsModule,
+  type NativeChannelStatus,
+} from "./harness-kit";
+
+
+
+type NativeStatus = NativeChannelStatus;
+
+
+const Extensions = (MyBroNative as unknown as { Extensions?: ExtensionsModule }).Extensions;
+
+const TEST_PAGE = "http://127.0.0.1:18083/login-probe";
+const TAB_ID = "bitwarden-probe-tab";
+
+const status = signal("BITWARDEN booting");
+const details = signal("");
+const webviewsVisible = signal(false);
+
+// Counts channel-log entries grouped by a key derived from each entry —
+// the census shape every phase reports. One parameterized counter rather
+// than a function per grouping.
+function countChannelEntries(
+  entries: ChannelLogEntry[] | undefined,
+  keyOf: (entry: ChannelLogEntry) => string | null,
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const entry of entries || []) {
+    const key = keyOf(entry);
+    if (key === null) continue;
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  return counts;
+}
+
+function censusChannel(native: NativeStatus): Record<string, number> {
+  return countChannelEntries(native.channelLog, (entry) =>
+    entry.kind === "call" ? `${entry.role || "?"}:${entry.namespace || "?"}.${entry.method || "?"}` : null,
+  );
+}
+
+function channelKinds(native: NativeStatus): Record<string, number> {
+  return countChannelEntries(native.channelLog, (entry) => `${entry.role || "?"}:${entry.kind || "?"}`);
+}
+
+// Phase 1: install through the production chrome route, scripted consent.
+// The consent plan itself is prime evidence — exactly what the real
+// extension asks the user for.
+async function installBitwarden(evidence: Record<string, unknown>): Promise<ExtensionRecordLike | null> {
+  status.set("BITWARDEN waiting-fixture");
+  const configured = await readNativeStatus<NativeStatus>();
+  if (!("phase" in configured)) {
+    status.set("BITWARDEN SKIP: fixture environment is not configured");
+    return null;
+  }
+  const crxPath = configured.chromeProbeCrx as string | null;
+  assert(crxPath, "MYBRO_CHROME_PROBE_CRX is not exported");
+
+  const consentPlans: ConsentPlan[] = [];
+  scriptedConsent(consentPlans);
+  status.set("BITWARDEN installing");
+  try {
+    await installPackageFromPathFlow(crxPath);
+  } catch (error) {
+    evidence.installError = errorMessage(error);
+    status.set("BITWARDEN FAIL: install threw — see evidence");
+    return null;
+  }
+  evidence.consent = consentPlans.map((plan) => ({
+    kind: plan.kind,
+    name: plan.name,
+    requiredPermissions: plan.requiredPermissions,
+    optionalPermissions: (plan as { optionalPermissions?: unknown }).optionalPermissions,
+  }));
+
+  const records = await Extensions!.list();
+  evidence.recordCount = records.length;
+  const record = records.find((entry) => (entry.version || "").startsWith("2026")) || records[0];
+  if (!record) {
+    evidence.installError = "no bitwarden record after install";
+    return null;
+  }
+  evidence.record = {
+    id: record.id,
+    route: record.route,
+    chromeId: record.chromeId,
+    version: record.version,
+    loadError: record.loadError || null,
+  };
+  status.set("BITWARDEN waiting-load");
+  const loaded = await pollNativeStatus<NativeStatus>(
+    "the bitwarden context load",
+    (native) => (native.loadedIds || []).includes(record.id),
+    20_000,
+  ).then(() => true).catch(() => false);
+  evidence.contextLoaded = loaded;
+  return record;
+}
+
+// Phase 2: worker startup census. The worker proving itself means a
+// handshake in the channel log; everything it then says across the shim
+// channel is the real-usage census. Thirty seconds of observation because
+// Bitwarden's startup is heavy: storage migrations, crypto init, alarm
+// re-registration.
+async function measureWorkerStartup(evidence: Record<string, unknown>, record: ExtensionRecordLike) {
+  status.set("BITWARDEN observing-worker");
+  const start = Date.now();
+  const sawHandshake = await pollNativeStatus<NativeStatus>(
+    "the bitwarden worker channel handshake",
+    (native) => (native.channelLog || []).some(
+      (entry) => entry.kind === "handshake" && entry.role === "worker" && entry.extensionId === record.id,
+    ),
+    30_000,
+    300,
+  ).then(() => true).catch(() => false);
+  evidence.workerHandshake = sawHandshake;
+  evidence.workerHandshakeLatencyMs = sawHandshake ? Date.now() - start : null;
+
+  // Keep watching for the remainder of the observation window whatever the
+  // handshake did: late traffic is census data either way.
+  status.set("BITWARDEN census-window");
+  const remainder = Math.max(0, 30_000 - (Date.now() - start));
+  await sleep(remainder);
+
+  const native = await readNativeStatus<NativeStatus>();
+  evidence.census = censusChannel(native);
+  evidence.channelKinds = channelKinds(native);
+  evidence.contextErrors = (native.contextErrorCensus || {})[record.id] || null;
+  evidence.totalChannelEntries = (native.channelLog || []).length;
+}
+
+// Phase 3: content injection at the login form. Bitwarden's content scripts
+// drive the autofill UI; whether they inject and what they then do is the
+// visible-payoff measurement. Evidence is channel traffic the injection
+// produces plus whatever census entries name content-script roles.
+async function measureContentInjection(evidence: Record<string, unknown>, record: ExtensionRecordLike) {
+  status.set("BITWARDEN navigating-login");
+  const web = webRefs.get(TAB_ID);
+  if (!web) {
+    evidence.contentError = "the probe tab webview is missing";
+    return;
+  }
+  const before = (await readNativeStatus<NativeStatus>()).channelLog?.length || 0;
+  web.load({ src: TEST_PAGE });
+  await sleep(8_000);
+  const native = await readNativeStatus<NativeStatus>();
+  const after = (native.channelLog || []).slice(before);
+  evidence.contentTraffic = censusChannel({ channelLog: after });
+  evidence.contentHandshake = after.some(
+    (entry) => entry.kind === "handshake" && (entry.role === "page" || entry.role === "content"),
+  );
+  evidence.contentErrors = (native.contextErrorCensus || {})[record.id] || null;
+}
+
+// Phase 4: the action popup — Bitwarden's primary surface. Opens it through
+// the production action path and measures everything the opening produces:
+// presentation state, the popup's own channel traffic (the popup is where
+// crypto WASM and worker round-trips first become real), new context
+// errors.
+async function measurePopup(evidence: Record<string, unknown>, record: ExtensionRecordLike) {
+  status.set("BITWARDEN measuring-popup");
+  try {
+    const states = JSON.parse(await Extensions!.actionStates()) as Record<string, {
+      label?: string;
+      presentsPopup?: boolean;
+      popoverAvailable?: boolean;
+    }>;
+    evidence.actionState = states[record.id] || null;
+  } catch (error) {
+    evidence.actionError = errorMessage(error);
+    return;
+  }
+
+  const before = (await readNativeStatus<NativeStatus>()).channelLog?.length || 0;
+  status.set("BITWARDEN opening-popup");
+  try {
+    await Extensions!.performAction(record.id, 700, 40, 32, 32);
+  } catch (error) {
+    evidence.popupOpenError = errorMessage(error);
+    return;
+  }
+  // The popup's bootstrap is heavy — Angular, crypto WASM, a worker
+  // round-trip for vault state. Ten seconds is the measured-shape guess;
+  // the evidence line says how far it got.
+  await sleep(10_000);
+
+  const native = await readNativeStatus<NativeStatus>();
+  const after = (native.channelLog || []).slice(before);
+  evidence.popupTraffic = censusChannel({ channelLog: after });
+  evidence.popupHandshake = after.some(
+    (entry) => entry.kind === "handshake" && entry.role === "page" && entry.extensionId === record.id,
+  );
+  evidence.popupErrors = (native.contextErrorCensus || {})[record.id] || null;
+  try {
+    const statesAfter = JSON.parse(await Extensions!.actionStates()) as Record<string, {
+      popoverShown?: boolean | null;
+      popoverContentSize?: [number, number] | null;
+    }>;
+    evidence.actionStateAfter = statesAfter[record.id] || null;
+  } catch (error) {
+    evidence.actionAfterError = errorMessage(error);
+  }
+}
+
+function collectProblems(evidence: Record<string, unknown>): string[] {
+  const problems: string[] = [];
+  // Round 1 gates only the measurement's own integrity: the install path
+  // must complete so the census means anything. Behavioral gaps are
+  // evidence lines this round, not failures.
+  if (evidence.installError) problems.push(`install: ${evidence.installError}`);
+  if (evidence.contextLoaded !== true) problems.push("the bitwarden context never loaded");
+  return problems;
+}
+
+// The census report is pure data: one helper reads evidence keys, one loop
+// prints — branches never concentrate in a single function.
+function reportEvidence(evidence: Record<string, unknown>) {
+  const v = (key: string) => evidence[key] ?? null;
+  const lines: Array<[string, unknown]> = [
+    ["INSTALL", {
+      consent: v("consent"),
+      record: v("record"),
+      contextLoaded: v("contextLoaded"),
+    }],
+    ["WORKER", {
+      handshake: v("workerHandshake"),
+      latencyMs: v("workerHandshakeLatencyMs"),
+      contextErrors: v("contextErrors"),
+      totalChannelEntries: v("totalChannelEntries"),
+    }],
+    ["CENSUS", evidence.census ?? {}],
+    ["KINDS", evidence.channelKinds ?? {}],
+    ["CONTENT", {
+      handshake: v("contentHandshake"),
+      traffic: v("contentTraffic"),
+      errors: v("contentErrors"),
+    }],
+    ["POPUP", {
+      actionState: v("actionState"),
+      error: v("actionError"),
+      openError: v("popupOpenError"),
+      handshake: v("popupHandshake"),
+      traffic: v("popupTraffic"),
+      errors: v("popupErrors"),
+      actionStateAfter: v("actionStateAfter"),
+    }],
+  ];
+  if (evidence.harnessError) {
+    lines.push(["HARNESSERROR", { error: v("harnessError"), debug: v("nativeDebug") }]);
+  }
+  for (const [name, body] of lines) {
+    console.log(`BITWARDEN ${name} ${JSON.stringify(body)}`);
+  }
+}
+
+async function run() {
+  const evidence: Record<string, unknown> = {};
+  try {
+    const record = await installBitwarden(evidence);
+    if (record) {
+      await measureWorkerStartup(evidence, record);
+      await measureContentInjection(evidence, record);
+      await measurePopup(evidence, record);
+    }
+  } catch (error) {
+    evidence.harnessError = errorMessage(error);
+    try {
+      evidence.nativeDebug = await captureNativeDebug();
+    } catch { /* capture is best-effort */ }
+  }
+
+  reportEvidence(evidence);
+  const problems = collectProblems(evidence);
+  if (problems.length === 0) {
+    status.set("BITWARDEN PASS");
+    details.set("measurement complete");
+  } else {
+    status.set(`BITWARDEN FAIL: ${problems[0]}`);
+    details.set(problems.join("\n"));
+  }
+}
+
+mountTabHarness({
+  tabId: TAB_ID,
+  title: "mybro bitwarden M9 harness",
+  status: () => status(),
+  details: () => details(),
+  visible: () => webviewsVisible(),
+  setVisible: (value) => webviewsVisible.set(value),
+  run,
+});

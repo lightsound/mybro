@@ -230,6 +230,15 @@ fn read_plain_file(path: &Path, before: &fs::Metadata, limit: u64, root: &Path) 
 /// same rules as any archive. Hidden entries are left out; a link, a file
 /// that changes while it is read or anything over the limits is refused.
 pub fn zip_folder(root: &Path) -> Result<Vec<u8>> {
+    zip_folder_capped(root, MAX_WRITTEN)
+}
+
+/// `zip_folder` with the byte cap the caller's route actually enforces at
+/// extraction: the chrome route accepts archives far larger than the scoped
+/// route's 64 MB (its own cap is 256 MB), so harness packing of real-world
+/// chrome packages must not hold the scoped cap. Nothing is weakened — the
+/// extraction the package later goes through re-validates everything.
+pub fn zip_folder_capped(root: &Path, max_written: u64) -> Result<Vec<u8>> {
     let canonical = fs::canonicalize(root).map_err(|e| e.to_string())?;
     fn add(
         zip: &mut ZipWriter<Cursor<Vec<u8>>>,
@@ -238,6 +247,7 @@ pub fn zip_folder(root: &Path) -> Result<Vec<u8>> {
         depth: usize,
         count: &mut usize,
         bytes: &mut u64,
+        max_written: u64,
     ) -> Result<()> {
         if depth > MAX_DEPTH {
             return refuse("the folder is nested too deeply");
@@ -257,9 +267,9 @@ pub fn zip_folder(root: &Path) -> Result<Vec<u8>> {
                 return refuse("the folder has too many files");
             }
             if kind.is_dir() {
-                add(zip, root, &path, depth + 1, count, bytes)?;
+                add(zip, root, &path, depth + 1, count, bytes, max_written)?;
             } else if kind.is_file() {
-                let data = read_plain_file(&path, &kind, MAX_WRITTEN.saturating_sub(*bytes), root)?;
+                let data = read_plain_file(&path, &kind, max_written.saturating_sub(*bytes), root)?;
                 *bytes += data.len() as u64;
                 let parts: Option<Vec<&str>> = path
                     .strip_prefix(root)
@@ -284,7 +294,15 @@ pub fn zip_folder(root: &Path) -> Result<Vec<u8>> {
         Ok(())
     }
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    add(&mut zip, &canonical, &canonical, 0, &mut 0, &mut 0)?;
+    add(
+        &mut zip,
+        &canonical,
+        &canonical,
+        0,
+        &mut 0,
+        &mut 0,
+        max_written,
+    )?;
     Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
 }
 

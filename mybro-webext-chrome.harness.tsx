@@ -25,16 +25,10 @@ import {
   readNativeStatus,
   seedHarnessWindow,
   sleep,
+  type ChannelLogEntry,
+  type ExtensionRecordLike,
+  type NativeChannelStatus,
 } from "./harness-kit";
-
-type ExtensionRecordLike = {
-  id: string;
-  version: string;
-  enabled: boolean;
-  loadError?: string | null;
-  route?: string;
-  chromeId?: string | null;
-};
 
 // The fixture status carries the machine's real idle clock; the harness
 // compares queryState against it rather than assuming input history.
@@ -43,24 +37,9 @@ type NativeIdleStatus = {
   screenLocked?: boolean;
 };
 
-type ChannelLogEntry = {
-  kind?: string;
-  extensionId?: string | null;
-  namespace?: string;
-  method?: string;
-  role?: string | null;
-  params?: string;
-};
-
-type NativeStatus = {
-  phase?: string;
-  detail?: string;
-  loadedIds?: string[];
-  channelLog?: ChannelLogEntry[];
-  chromeProbeCrx?: string | null;
+type NativeStatus = NativeChannelStatus & {
   chromeProbeBeaconLog?: string | null;
   probeBeacons?: string[] | null;
-  [key: string]: unknown;
 };
 
 type ActionState = {

@@ -19,7 +19,11 @@ mod extensions;
 #[cfg(target_os = "macos")]
 pub use crx::pack_crx;
 #[cfg(target_os = "macos")]
+pub use ext_package::validate_tree_chrome as validate_tree_chrome_for_harness;
+#[cfg(target_os = "macos")]
 pub use ext_package::zip_folder as zip_folder_for_harness;
+#[cfg(target_os = "macos")]
+pub use ext_package::zip_folder_capped as zip_folder_capped_for_harness;
 #[cfg(target_os = "macos")]
 mod thumbnails;
 #[cfg(target_os = "macos")]

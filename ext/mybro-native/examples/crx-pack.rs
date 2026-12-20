@@ -8,8 +8,8 @@ use std::process::exit;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() != 3 {
-        eprintln!("usage: crx-pack <extension-dir> <output.crx>");
+    if args.len() != 3 && args.len() != 4 {
+        eprintln!("usage: crx-pack <extension-dir> <output.crx> [max-written-mb]");
         exit(2);
     }
     let source = Path::new(&args[1]);
@@ -17,7 +17,17 @@ fn main() {
         eprintln!("{}: no manifest.json", source.display());
         exit(1);
     }
-    let zip = match mybro_native::zip_folder_for_harness(source) {
+    let zip = match args.get(3) {
+        // The chrome route's own extraction cap is 256 MB; the argument
+        // exists for real-world packages like Bitwarden that exceed the
+        // scoped route's 64 MB while staying well inside it.
+        Some(mb) => {
+            let mb: u64 = mb.parse().expect("max-written-mb must be a number");
+            mybro_native::zip_folder_capped_for_harness(source, mb << 20)
+        }
+        None => mybro_native::zip_folder_for_harness(source),
+    };
+    let zip = match zip {
         Ok(zip) => zip,
         Err(error) => {
             eprintln!("zip failed: {error}");
