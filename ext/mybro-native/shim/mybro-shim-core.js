@@ -490,31 +490,60 @@
     onConnectEvent.addListener = function (fn) {
       baseAddListener(fn);
       reportListeners();
+      dispatchBufferedEvents();
     };
     onConnectEvent.removeListener = function (fn) {
       baseRemoveListener(fn);
       reportListeners();
     };
 
+    // A worker started FOR a connect must dispatch it as Chrome does: after
+    // the worker's own scripts evaluate, because the listeners only exist
+    // then. The broker's flush can arrive during shim eval — before the
+    // vendor worker even started — so in a worker these events buffer until
+    // the wrapper reports vendor eval completion (__mybroWorkerReady) or the
+    // first onConnect listener registers, whichever comes first. Pages
+    // dispatch immediately: their listeners exist before any connect can
+    // target them, and a module worker without the wrapper still flushes at
+    // its first listener.
+    const eventBuffer = [];
+    let eventsOpen = !isWorker;
+    const dispatchBufferedEvents = function () {
+      if (eventsOpen) return;
+      eventsOpen = true;
+      while (eventBuffer.length) eventBuffer.shift()();
+    };
+    if (isWorker) globalThis.__mybroWorkerReady = dispatchBufferedEvents;
+    const enqueueOrRun = function (fn) {
+      if (eventsOpen) fn();
+      else eventBuffer.push(fn);
+    };
+
     // Broker-pushed events: a new incoming port, a message on one of this
     // context's port ends, a far-end teardown.
     api.addEventListener('runtime', 'onConnect', function (info) {
       if (!info || typeof info.portId !== 'string') return;
-      const port = createPort(typeof info.name === 'string' ? info.name : '', info.portId, info.sender || undefined);
-      portsById.set(info.portId, port);
-      onConnectEvent._fire([port], null);
+      enqueueOrRun(function () {
+        const port = createPort(typeof info.name === 'string' ? info.name : '', info.portId, info.sender || undefined);
+        portsById.set(info.portId, port);
+        onConnectEvent._fire([port], null);
+      });
     });
     api.addEventListener('runtime', 'portMessage', function (info) {
       if (!info || typeof info.portId !== 'string') return;
-      const port = portsById.get(info.portId);
-      if (!port || port._dead) return;
-      port.onMessage._fire([info.message, port], port);
+      enqueueOrRun(function () {
+        const port = portsById.get(info.portId);
+        if (!port || port._dead) return;
+        port.onMessage._fire([info.message, port], port);
+      });
     });
     api.addEventListener('runtime', 'portDisconnect', function (info) {
       if (!info || typeof info.portId !== 'string') return;
-      const port = portsById.get(info.portId);
-      if (!port) return;
-      fireDisconnect(port, null);
+      enqueueOrRun(function () {
+        const port = portsById.get(info.portId);
+        if (!port) return;
+        fireDisconnect(port, null);
+      });
     });
 
     if (!installLocalPorts()) {

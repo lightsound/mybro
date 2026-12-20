@@ -716,9 +716,14 @@ async function run() {
   try {
     const record = await installProbe(evidence);
     if (!record) return;
+    // The extension page measures first on purpose: its eval-time connect is
+    // the first-run worker-wake measurement — no content script has poked
+    // anything yet, so the broker can only satisfy it by waking a worker
+    // that never ran (and never reported listeners). Every later phase then
+    // runs against the already-awake worker.
+    await measureExtensionPage(evidence, record);
     await measureWorker(evidence);
     await measureContent(evidence);
-    await measureExtensionPage(evidence, record);
     await measurePopup(evidence, record);
   await measureMessaging(evidence);
     await measureBeacons(evidence);

@@ -190,6 +190,26 @@ pub(super) fn load_background_content(extension_id: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// Whether the loaded extension declares background content, answered by
+/// WebKit's own extension object. The broker's connect wake predicate needs
+/// it: a worker that never ran has reported no listeners, and treating the
+/// missing report as authoritative would refuse every first-run connect —
+/// Lilo's measured answer is the same shape (an unreported worker hears
+/// every port) but only when background content exists to hear it.
+pub(super) fn has_background_content(extension_id: &str) -> bool {
+    EXTENSION_RUNTIME
+        .with(|slot| {
+            let borrowed = slot.borrow();
+            let runtime = borrowed.as_ref()?;
+            let loaded = runtime.loaded.get(extension_id)?;
+            // SAFETY: the extension is a live WKWebExtension owned by the
+            // runtime; hasBackgroundContent is its documented readonly property.
+            let has: bool = unsafe { msg_send![&*loaded.extension, hasBackgroundContent] };
+            Some(has)
+        })
+        .unwrap_or(false)
+}
+
 struct LoadedExtension {
     /// The record this context was loaded for; kept so diagnostics can tell
     /// which package generation a live context belongs to.

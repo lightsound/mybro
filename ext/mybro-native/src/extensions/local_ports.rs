@@ -194,12 +194,18 @@ pub(super) fn connect(
         .map(|(key, _, _)| *key)
         .collect();
 
+    // A worker that never ran has reported nothing: the missing report is
+    // not authoritative, so the wake decision treats it as listening (Lilo's
+    // measured shape — an unreported worker hears every port and declines
+    // what it does not take) but only when background content exists at
+    // all. Once a report exists it is authoritative either way.
+    let worker_report = WORKER_LISTENERS.with(|slot| slot.borrow().get(extension_id).cloned());
+    let worker_expected = match worker_report {
+        Some(events) => events.contains("runtime.onConnect"),
+        None => super::has_background_content(extension_id),
+    };
     let worker_wakes = live_worker_key(extension_id).is_none()
-        && WORKER_LISTENERS.with(|slot| {
-            slot.borrow()
-                .get(extension_id)
-                .is_some_and(|events| events.contains("runtime.onConnect"))
-        })
+        && worker_expected
         && super::load_background_content(extension_id);
 
     if receivers.is_empty() && !worker_wakes {
