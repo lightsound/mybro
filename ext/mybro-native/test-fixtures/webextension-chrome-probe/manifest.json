@@ -4,7 +4,10 @@
   "version": "1.0",
   "description": "measures the mybro shim injection and magic channel for the chrome-compat spike; not a product extension",
   "permissions": [
-    "storage"
+    "storage",
+    "offscreen",
+    "clipboardWrite",
+    "clipboardRead"
   ],
   "host_permissions": [
     "http://127.0.0.1/*"

@@ -94,6 +94,20 @@ pub(super) fn contexts_json(extension_id: &str) -> serde_json::Value {
             contexts.push(make_context("POPUP", Some(url), extension_id, -1, -1));
         }
 
+        // OFFSCREEN_DOCUMENT: real live state — the browser owns the surface
+        // end to end (WebKit knows no offscreen namespace), so the entry is
+        // exactly the document the registry holds, present and vanishing
+        // with it. No documentId, matching the deliberate absence everywhere.
+        if let Some(url) = super::offscreen::document_present(extension_id) {
+            contexts.push(make_context(
+                "OFFSCREEN_DOCUMENT",
+                Some(url),
+                extension_id,
+                -1,
+                -1,
+            ));
+        }
+
         // TAB: browser tabs currently showing this extension's pages. The
         // tabId is the registry order index — stable within a session but
         // not Chrome's identity model, which is M5 scope.

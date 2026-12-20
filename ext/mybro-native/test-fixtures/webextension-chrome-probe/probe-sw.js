@@ -237,3 +237,76 @@ try {
 } catch (error) {
   mybroWorkerMsgReport({ kind: "worker-onconnect-registration-threw", error: String(error) });
 }
+
+// Offscreen measurement (M6): presence, creation, messaging, clipboard write
+// through the document, getContexts entry, close. +6 s keeps it clear of the
+// initial connect measurements and far ahead of the idle close; its traffic
+// is ordinary channel activity the idle timer already accounts for.
+function mybroProbeOffscreen() {
+  const shim = globalThis.__mybroShimCore;
+  const runtime = typeof chrome !== "undefined" ? chrome.runtime : null;
+  const report = function (step, obj) {
+    if (!shim || typeof shim.call !== "function") return;
+    obj = obj || {};
+    obj.kind = "worker-offscreen";
+    obj.step = step;
+    shim.call("mybro", "echo", obj).catch(function () { /* absence is the measurement */ });
+  };
+  const offscreen = typeof chrome !== "undefined" ? chrome.offscreen : null;
+  report("presence", { type: typeof offscreen, createType: offscreen ? typeof offscreen.createDocument : null });
+  if (!offscreen || typeof offscreen.createDocument !== "function") return;
+  const created = { t: Date.now() };
+  Promise.resolve()
+    .then(function () { return offscreen.hasDocument ? offscreen.hasDocument() : "no-method"; })
+    .then(function (has) {
+      created.hasBefore = has;
+      return offscreen.createDocument({
+        url: "probe-offscreen.html",
+        reasons: ["CLIPBOARD", "LOCAL_STORAGE"],
+        justification: "mybro probe measurement",
+      }).then(
+        function () { return { create: "resolved" }; },
+        function (error) { return { create: "rejected:" + String(error && error.message || error) }; }
+      );
+    })
+    .then(function (createResult) {
+      report("create", { hasBefore: created.hasBefore, outcome: createResult.create });
+      return runtime.sendMessage({ type: "mybro-offscreen-ping" }).then(
+        function (response) {
+          report("ping", { pong: !!(response && response.pong), from: response && response.from || null });
+        },
+        function (error) {
+          report("ping", { error: String(error && error.message || error) });
+        }
+      );
+    })
+    .then(function () {
+      return runtime.sendMessage({ type: "mybro-offscreen-ping", op: "clipboard-write" }).then(
+        function (response) {
+          report("clipboard", { outcome: response && response.clipboard || "no-clipboard-field" });
+        },
+        function (error) {
+          report("clipboard", { outcome: "message-rejected:" + String(error && error.message || error) });
+        }
+      );
+    })
+    .then(function () {
+      if (typeof runtime.getContexts !== "function") {
+        report("contexts", { error: "no-getContexts" });
+        return;
+      }
+      return runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] }).then(function (contexts) {
+        report("contexts", { count: contexts.length, types: contexts.map(function (c) { return c.contextType; }) });
+      });
+    })
+    .then(function () {
+      return offscreen.closeDocument().then(
+        function () { report("close", { outcome: "resolved" }); },
+        function (error) { report("close", { outcome: "rejected:" + String(error && error.message || error) }); }
+      );
+    })
+    .catch(function (error) {
+      report("sequence-threw", { error: String(error && error.message || error) });
+    });
+}
+setTimeout(mybroProbeOffscreen, 6000);

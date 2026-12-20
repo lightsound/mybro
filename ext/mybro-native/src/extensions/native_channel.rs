@@ -303,76 +303,91 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
     });
     let (result, error) = match channel_info {
         None => (None, Some("the channel is not registered".to_owned())),
-        Some((extension_id, role)) => match (namespace, method) {
-            ("mybro", "echo") => (
-                Some(serde_json::json!({
-                    "echo": params,
-                    "extensionId": extension_id,
-                    "role": role,
-                    "native": "mybro",
-                })),
-                None,
-            ),
-            ("runtime", "getContexts") => (
-                Some(super::runtime_survey::contexts_json(&extension_id)),
-                None,
-            ),
-            ("runtime", "reportListeners") => {
-                let events = params
-                    .get("events")
-                    .and_then(|events| events.as_array())
-                    .map(|events| {
-                        events
-                            .iter()
-                            .filter_map(|event| event.as_str().map(str::to_owned))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                super::local_ports::report_listeners(key, &extension_id, role.as_deref(), &events);
-                (Some(serde_json::json!({ "ok": true })), None)
+        Some((extension_id, role)) => {
+            if namespace == "offscreen" {
+                // The offscreen surface owns its replies end to end because
+                // createDocument answers at navigation completion, long past
+                // this dispatch; the module's sync methods ride the same
+                // reply path so exactly one shape exists.
+                super::offscreen::dispatch(key, &extension_id, method, &params, id);
+                return;
             }
-            ("runtime", "connect") => {
-                let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
-                let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let sender_url = params.get("senderUrl").and_then(|v| v.as_str());
-                (
-                    Some(super::local_ports::connect(
+            match (namespace, method) {
+                ("mybro", "echo") => (
+                    Some(serde_json::json!({
+                        "echo": params,
+                        "extensionId": extension_id,
+                        "role": role,
+                        "native": "mybro",
+                    })),
+                    None,
+                ),
+                ("runtime", "getContexts") => (
+                    Some(super::runtime_survey::contexts_json(&extension_id)),
+                    None,
+                ),
+                ("runtime", "reportListeners") => {
+                    let events = params
+                        .get("events")
+                        .and_then(|events| events.as_array())
+                        .map(|events| {
+                            events
+                                .iter()
+                                .filter_map(|event| event.as_str().map(str::to_owned))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    super::local_ports::report_listeners(
                         key,
                         &extension_id,
-                        port_id,
-                        name,
-                        sender_url,
-                    )),
+                        role.as_deref(),
+                        &events,
+                    );
+                    (Some(serde_json::json!({ "ok": true })), None)
+                }
+                ("runtime", "connect") => {
+                    let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let sender_url = params.get("senderUrl").and_then(|v| v.as_str());
+                    (
+                        Some(super::local_ports::connect(
+                            key,
+                            &extension_id,
+                            port_id,
+                            name,
+                            sender_url,
+                        )),
+                        None,
+                    )
+                }
+                ("runtime", "portMessage") => {
+                    let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
+                    let message = params
+                        .get("message")
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
+                    super::local_ports::port_message(key, &extension_id, port_id, &message);
+                    (Some(serde_json::json!({ "ok": true })), None)
+                }
+                ("runtime", "portDisconnect") => {
+                    let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
+                    super::local_ports::port_disconnect(port_id, key);
+                    (Some(serde_json::json!({ "ok": true })), None)
+                }
+                ("runtime", "workerIdle") => {
+                    // The reporting context's own channel closes regardless of
+                    // role: only a worker ever sends this, and a page sending it
+                    // closes nothing but its own channel — self-inflicted and
+                    // indistinguishable from the page disconnecting itself.
+                    close_channel(key);
+                    (Some(serde_json::json!({ "ok": true })), None)
+                }
+                _ => (
                     None,
-                )
+                    Some(format!("{namespace}.{method} is not implemented")),
+                ),
             }
-            ("runtime", "portMessage") => {
-                let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
-                let message = params
-                    .get("message")
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null);
-                super::local_ports::port_message(key, &extension_id, port_id, &message);
-                (Some(serde_json::json!({ "ok": true })), None)
-            }
-            ("runtime", "portDisconnect") => {
-                let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
-                super::local_ports::port_disconnect(port_id, key);
-                (Some(serde_json::json!({ "ok": true })), None)
-            }
-            ("runtime", "workerIdle") => {
-                // The reporting context's own channel closes regardless of
-                // role: only a worker ever sends this, and a page sending it
-                // closes nothing but its own channel — self-inflicted and
-                // indistinguishable from the page disconnecting itself.
-                close_channel(key);
-                (Some(serde_json::json!({ "ok": true })), None)
-            }
-            _ => (
-                None,
-                Some(format!("{namespace}.{method} is not implemented")),
-            ),
-        },
+        }
     };
 
     let target = CHANNELS.with(|slot| {
@@ -402,6 +417,37 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                 "error".to_owned(),
                 serde_json::Value::String("internal channel error".to_owned()),
             );
+        }
+    }
+    send_on_port(&port, tag, body);
+}
+
+/// Answers one api.call whose reply was deferred past dispatch — currently
+/// offscreen.createDocument, which resolves at navigation completion. The
+/// body takes the exact shape the shim's reply branch reads. A channel that
+/// died meanwhile simply is not replied to, matching the shim's timeout.
+pub(super) fn reply_on_channel(key: usize, id: f64, outcome: Result<serde_json::Value, String>) {
+    let target = CHANNELS.with(|slot| {
+        slot.borrow()
+            .get(&key)
+            .map(|state| (state.port.clone(), state.tag))
+    });
+    let Some((port, tag)) = target else {
+        return;
+    };
+    let mut body = serde_json::Map::new();
+    body.insert(
+        "reply".to_owned(),
+        serde_json::Number::from_f64(id)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+    );
+    match outcome {
+        Ok(result) => {
+            body.insert("result".to_owned(), result);
+        }
+        Err(message) => {
+            body.insert("error".to_owned(), serde_json::Value::String(message));
         }
     }
     send_on_port(&port, tag, body);

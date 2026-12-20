@@ -435,6 +435,39 @@
       api.call('runtime', 'reportListeners', { events: events }).catch(function () {});
     }
 
+    // chrome.offscreen: WebKit knows no such namespace at all (probe-measured),
+    // so the shim owns the whole surface and the browser hosts the document.
+    // Dual promise/callback shape matches Chrome; the native side answers
+    // createDocument at navigation completion, so a message sent in .then
+    // reaches the document.
+    function offscreenCall(method, params, callback, map) {
+      const queried = api.call('offscreen', method, params || {}).then(function (result) {
+        return map ? map(result) : undefined;
+      });
+      if (typeof callback === 'function') {
+        queried.then(function (value) { callback(value); }, function () { callback(); });
+        return undefined;
+      }
+      return queried;
+    }
+    const offscreenNamespace = {
+      createDocument: function (parameters, callback) {
+        return offscreenCall('createDocument', {
+          url: parameters && parameters.url,
+          reasons: parameters && parameters.reasons,
+          justification: parameters && parameters.justification,
+        }, callback);
+      },
+      closeDocument: function (callback) {
+        return offscreenCall('closeDocument', {}, callback);
+      },
+      hasDocument: function (callback) {
+        return offscreenCall('hasDocument', {}, callback, function (result) {
+          return !!(result && result.present);
+        });
+      },
+    };
+
     // The broker keys listener state per channel, so a fresh channel knows
     // nothing until the first change re-reports — report at every open.
     // reportListeners rides api.call, which is what opened the channel; the
@@ -533,7 +566,13 @@
         get: function (target, prop) {
           if (prop === 'runtime') return runtimeView;
           if (prop === '__mybroChromeProxy') return true;
-          return Reflect.get(target, prop, target);
+          const nativeValue = Reflect.get(target, prop, target);
+          // Native wins where it exists, matching the rule every augmentation
+          // in this file follows; the shim's offscreen fills a total absence.
+          if (prop === 'offscreen' && (nativeValue === undefined || nativeValue === null)) {
+            return offscreenNamespace;
+          }
+          return nativeValue;
         },
       });
       try { globalThis.chrome = chromeProxy; } catch (_) { /* verified below */ }

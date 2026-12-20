@@ -647,6 +647,86 @@ function harvestLifetimeReports(native: NativeStatus): Record<string, unknown> {
   return lifetime;
 }
 
+// Phase 8: offscreen documents (M6). Passive harvest of the worker probe's
+// echo-reported measurement sequence (presence → create → ping → clipboard →
+// contexts → close) and the document's own beacons; the probe fires at +6 s
+// after worker eval, long done by the time the harness reaches here. Every
+// step's outcome is printed even when absent — silence is the measurement.
+async function measureOffscreen(evidence: Record<string, unknown>) {
+  status.set("CHROMEWEBEXT measuring-offscreen");
+  const native = await readNativeStatus<NativeStatus>();
+  const steps: Record<string, Record<string, unknown>> = {};
+  for (const report of parseRounds(native, "worker-offscreen")) {
+    if (typeof report.step === "string") steps[report.step] = report;
+  }
+  evidence.offscreenSteps = steps;
+  const beacons = await readBeacons();
+  evidence.offscreenBeacons = beacons
+    .filter((beacon) => typeof beacon.kind === "string" && beacon.kind.startsWith("offscreen"))
+    .map((beacon) => beacon);
+  console.log("CHROMEWEBEXT OFFSCREEN " + JSON.stringify(offscreenSummary(steps, evidence.offscreenBeacons as unknown[])));
+}
+
+function offscreenSummary(steps: Record<string, Record<string, unknown>>, beacons: unknown[]): Record<string, unknown> {
+  return {
+    steps: Object.keys(steps).sort(),
+    create: (steps.create || {}).outcome ?? null,
+    ping: steps.ping || null,
+    clipboard: steps.clipboard || null,
+    contexts: steps.contexts || null,
+    close: steps.close || null,
+    beaconKinds: beacons.map((beacon) => (beacon as Record<string, unknown>).kind),
+  };
+}
+
+// Gating shape (M6f), every step backed by the run-2 measurement: creation
+// resolves at navigation completion (the shape a right-after message depends
+// on), runtime.sendMessage reaches the hidden document and its response comes
+// back (the worker-side pong is authoritative; the document's own beacons of
+// those steps die with their in-flight fetches when the probe closes it),
+// the clipboard write Bitwarden exists for resolves, getContexts names the
+// document, and close resolves.
+function offscreenProblems(evidence: Record<string, unknown>): string[] {
+  const steps = (evidence.offscreenSteps || {}) as Record<string, Record<string, unknown>>;
+  if (Object.keys(steps).length === 0) {
+    return ["offscreen: the worker measurement sequence never reported — namespace absent or sequence broke"];
+  }
+  return [
+    offscreenPresenceProblem(steps.presence || {}),
+    offscreenResolutionProblem("createDocument", steps.create || {}),
+    offscreenPingProblem(steps.ping || {}),
+    offscreenClipboardProblem(steps.clipboard || {}),
+    offscreenContextsProblem(steps.contexts || {}),
+    offscreenResolutionProblem("closeDocument", steps.close || {}),
+  ].filter((problem): problem is string => problem !== null);
+}
+
+function offscreenPresenceProblem(presence: Record<string, unknown>): string | null {
+  if (presence.createType === "function") return null;
+  return `offscreen: chrome.offscreen.createDocument is ${String(presence.createType)}, not a function`;
+}
+
+function offscreenResolutionProblem(label: string, step: Record<string, unknown>): string | null {
+  if (step.outcome === "resolved") return null;
+  return `offscreen: ${label} did not resolve: ${String(step.outcome ?? "never reported")}`;
+}
+
+function offscreenPingProblem(ping: Record<string, unknown>): string | null {
+  if (ping.pong === true && ping.from === "offscreen") return null;
+  return `offscreen: sendMessage roundtrip failed: ${JSON.stringify(ping)}`;
+}
+
+function offscreenClipboardProblem(clipboard: Record<string, unknown>): string | null {
+  if (clipboard.outcome === "writeText-resolved") return null;
+  return `offscreen: clipboard write did not resolve: ${String(clipboard.outcome ?? "never reported")}`;
+}
+
+function offscreenContextsProblem(contexts: Record<string, unknown>): string | null {
+  const types = (contexts.types || []) as unknown[];
+  if (types.includes("OFFSCREEN_DOCUMENT")) return null;
+  return `offscreen: getContexts misses the document: ${JSON.stringify(contexts)}`;
+}
+
 async function measureBeacons(evidence: Record<string, unknown>) {
   const beacons = await readBeacons();
   evidence.beaconKinds = beacons.map((beacon) => beacon.kind);
@@ -760,6 +840,7 @@ function collectProblems(evidence: Record<string, unknown>): string[] {
     .concat(contentProblems((evidence.contentFacts || {}) as Record<string, unknown>))
     .concat(messagingProblems(evidence))
     .concat(lifetimeProblems(evidence))
+    .concat(offscreenProblems(evidence))
     .concat(pageProblems(evidence))
     .concat(popupProblems(evidence));
 }
@@ -814,6 +895,7 @@ async function run() {
     await measurePopup(evidence, record);
   await measureMessaging(evidence);
     await measureWorkerLifetime(evidence);
+    await measureOffscreen(evidence);
     await measureBeacons(evidence);
 
     const problems = collectProblems(evidence);

@@ -35,6 +35,7 @@ mod local_ports;
 mod mutation_denial;
 mod native_channel;
 mod objc_collections;
+mod offscreen;
 mod pending_load;
 mod random_uuid;
 mod runtime_bootstrap;
