@@ -617,6 +617,14 @@ async function measureWorkerLifetime(evidence: Record<string, unknown>) {
   });
   const native = await readNativeStatus<NativeStatus>();
   evidence.lifetimeReports = harvestLifetimeReports(native);
+  const lifetimeReports = evidence.lifetimeReports as Record<string, Record<string, unknown>>;
+  const lifetimeReply = lifetimeReports["lifetime-reply"] || null;
+  console.log("CHROMEWEBEXT LIFETIME " + JSON.stringify({
+    phases: Object.keys(lifetimeReports).sort(),
+    replyArrived: !!lifetimeReply,
+    replyWorkerStartedAt: lifetimeReply ? lifetimeReply.workerStartedAt : null,
+    firstDisconnected: (lifetimeReports["lifetime-probe-start"] || {}).firstDisconnected ?? null,
+  }));
   evidence.workerChannelDeaths = (native.channelLog || [])
     .filter((entry) => entry && entry.kind === "disconnect" && entry.role === "worker")
     .map((entry) => ({ extensionId: entry.extensionId, role: entry.role }));
@@ -744,12 +752,29 @@ function collectProblems(evidence: Record<string, unknown>): string[] {
     .concat(roundtripProblems(roundtrip))
     .concat(contentProblems((evidence.contentFacts || {}) as Record<string, unknown>))
     .concat(messagingProblems(evidence))
-    // lifetime evidence is collected but non-gating while the black-hole
-    // measurement stands: the worker is unreachable at +45 s idle with
-    // neither channel death nor send errors (annex-recorded); the
-    // Lilo-shaped idle-close/wake redesign is the queued fix.
+    .concat(lifetimeProblems(evidence))
     .concat(pageProblems(evidence))
     .concat(popupProblems(evidence));
+}
+
+// The worker idle-closes at 20 s of silence (shim-reported, broker-closed)
+// and the +45 s reconnect must therefore wake a fresh worker that answers —
+// Chrome's shape. The black-hole measurement this replaces is annex-recorded:
+// without the close the channel outlived the worker and sends black-holed
+// with neither errors nor listener fires.
+function lifetimeProblems(evidence: Record<string, unknown>): string[] {
+  const reports = (evidence.lifetimeReports || {}) as Record<string, Record<string, unknown>>;
+  const problems: string[] = [];
+  if (Object.keys(reports).length === 0) {
+    return evidence.lifetimeError
+      ? [] // the phase never ran — an earlier failure already gates
+      : ["worker lifetime: no lifetime reports reached the channel log"];
+  }
+  const reply = reports["lifetime-reply"];
+  if (!reply) {
+    problems.push("worker lifetime: the +45 s reconnect never answered — the wake path is broken");
+  }
+  return problems;
 }
 
 async function run() {

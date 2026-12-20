@@ -110,6 +110,43 @@
   const pending = new Map();
   const eventListeners = new Map(); // "namespace.event" -> Set<fn>
 
+  // Worker idle lifecycle, Lilo's measured shape: below Chrome's 30 s so a
+  // worker WebKit started unloads at WebKit's first idle check as in Chrome.
+  // The close is the broker's only trustworthy death signal on this WebKit,
+  // where the channel otherwise outlives the worker and sends black-hole
+  // without error (harness-measured). Activity keys on channel traffic —
+  // every brokered message, reply and connect rides it; native-only API use
+  // does not reset the timer yet (an approximation, annex-recorded).
+  const IDLE_MS = 20000;
+  let lastActivity = 0;
+  let idleTimer = null;
+  // Hooks the local-port layer registers: fresh channels re-report listener
+  // state, idle closes tear brokered port objects down locally.
+  const channelOpenHooks = [];
+  const channelIdleHooks = [];
+
+  function checkIdle() {
+    const now = Date.now();
+    const wait = lastActivity + IDLE_MS - now;
+    if (wait > 0 || pending.size > 0) {
+      idleTimer = setTimeout(checkIdle, wait > 0 ? wait : IDLE_MS / 4);
+      return;
+    }
+    idleTimer = null;
+    const closing = port;
+    if (closing) {
+      // Fire-and-forget by construction: no pending entry, because the close
+      // answers nothing and the reply would land on a dying port anyway.
+      try {
+        closing.postMessage({ id: (nextId += 1), namespace: 'runtime', method: 'workerIdle', params: {} });
+      } catch (_) { /* a resistant port closes all the same */ }
+    }
+    port = null;
+    for (let i = 0; i < channelIdleHooks.length; i++) {
+      try { channelIdleHooks[i](); } catch (_) { /* hook faults stay local */ }
+    }
+  }
+
   function dispatchEvent(envelope) {
     if (!envelope || typeof envelope.namespace !== 'string' ||
         typeof envelope.event !== 'string') return;
@@ -124,6 +161,7 @@
 
   function handleMessage(message) {
     if (!message || message.mybroChannel !== tag) return;
+    lastActivity = Date.now();
     if (typeof message.reply === 'number') {
       const call = pending.get(message.reply);
       if (!call) return;
@@ -174,6 +212,13 @@
     opened.onDisconnect.addListener(handleDisconnect);
     port = opened;
     opened.postMessage({ role: isWorker ? 'worker' : 'page', tag: tag });
+    if (isWorker) {
+      lastActivity = Date.now();
+      if (!idleTimer) idleTimer = setTimeout(checkIdle, IDLE_MS);
+    }
+    for (let i = 0; i < channelOpenHooks.length; i++) {
+      try { channelOpenHooks[i](); } catch (_) { /* hook faults stay local */ }
+    }
     return opened;
   }
   api.connect = connect;
@@ -191,6 +236,7 @@
       }, timeoutMs || TIMEOUT_MS);
       pending.set(id, { timer: timer, resolve: resolve, reject: reject });
       channel.postMessage({ id: id, namespace: namespace, method: method, params: params || {} });
+      lastActivity = Date.now();
     });
   };
 
@@ -388,6 +434,23 @@
       if (onConnectEvent._listeners.size > 0) events.push('runtime.onConnect');
       api.call('runtime', 'reportListeners', { events: events }).catch(function () {});
     }
+
+    // The broker keys listener state per channel, so a fresh channel knows
+    // nothing until the first change re-reports — report at every open.
+    // reportListeners rides api.call, which is what opened the channel; the
+    // handshake's FIFO ordering ahead of it is the channel's guarantee.
+    channelOpenHooks.push(reportListeners);
+
+    // An idle close is the worker stopping as far as the broker is concerned:
+    // its port ends are torn down broker-side, and the local objects go dead
+    // the same way — silently, because Chrome fires no worker-side disconnect
+    // for a stopped worker (there is no worker to fire it in). A worker that
+    // WebKit then keeps alive anyway holds dead objects, matching what a
+    // restarted worker would see.
+    channelIdleHooks.push(function () {
+      portsById.forEach(function (port) { port._dead = true; });
+      portsById.clear();
+    });
 
     function installLocalPorts() {
       const runtime = globalThis.chrome && chrome.runtime;

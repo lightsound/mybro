@@ -360,6 +360,14 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                 super::local_ports::port_disconnect(port_id, key);
                 (Some(serde_json::json!({ "ok": true })), None)
             }
+            ("runtime", "workerIdle") => {
+                // The reporting context's own channel closes regardless of
+                // role: only a worker ever sends this, and a page sending it
+                // closes nothing but its own channel — self-inflicted and
+                // indistinguishable from the page disconnecting itself.
+                close_channel(key);
+                (Some(serde_json::json!({ "ok": true })), None)
+            }
             _ => (
                 None,
                 Some(format!("{namespace}.{method} is not implemented")),
@@ -409,6 +417,25 @@ fn handle_port_message(key: usize, message: *mut AnyObject) {
         return;
     };
     dispatch_message(key, &json);
+}
+
+/// Closes one channel at its own context's request: the shim's worker
+/// reports idle after IDLE_MS of silence (Lilo's measured shape — closing
+/// below Chrome's 30 s lets WebKit's first idle check unload the worker as
+/// Chrome would). The close is what lets the broker treat the worker as
+/// stopped on this WebKit, where the channel otherwise outlives the worker
+/// and sends to it black-hole without error (harness-measured). detach is
+/// idempotent, so a disconnect handler firing for the self-initiated close
+/// is a harmless no-op.
+fn close_channel(key: usize) {
+    let port = CHANNELS.with(|slot| slot.borrow().get(&key).map(|state| state.port.clone()));
+    if let Some(port) = port {
+        trace(&format!("close_channel key={key}"));
+        // SAFETY: documented disconnect on a live WKWebExtensionMessagePort;
+        // terminating it is exactly what the idle report asks for.
+        let _: () = unsafe { msg_send![&*port, disconnect] };
+    }
+    detach_channel(key);
 }
 
 fn detach_channel(key: usize) {
