@@ -223,6 +223,25 @@
   }
   api.connect = connect;
 
+  // The browser's revive signal, Lilo's measured shape: events queued for
+  // this worker while its channel was idle-closed make the browser post a
+  // broadcast on the background origin. The zombie worker's process is still
+  // alive at that point, so the broadcast reaches it and the worker simply
+  // reopens its channel — the handshake then flushes the very events that
+  // caused the nudge, in order, and the worker keeps its in-memory state
+  // instead of paying a cold restart. The kill-and-reload path behind it in
+  // the browser covers the case where the process is already gone.
+  if (isWorker && typeof BroadcastChannel === 'function') {
+    try {
+      const reconnect = new BroadcastChannel('mybro-reconnect');
+      reconnect.onmessage = function () {
+        if (!port) {
+          try { connect(); } catch (_) { /* the browser's fallback covers a refused nudge */ }
+        }
+      };
+    } catch (_) { /* no BroadcastChannel — the browser falls back to restarting */ }
+  }
+
   api.call = function (namespace, method, params, timeoutMs) {
     const channel = connect();
     if (!channel) {
@@ -390,6 +409,26 @@
     let nextPort = 1;
     const onConnectEvent = shimEvent();
 
+    // The worker event buffer: broker-pushed events can arrive mid-eval —
+    // the handshake completes and flushes while the vendor file is still
+    // running — and a listener that does not exist yet is a dropped event.
+    // Everything fanout-shaped therefore funnels through enqueueOrRun,
+    // which holds events until the worker wrapper marks eval done (or the
+    // first listener registration, whichever is earlier); pages never
+    // buffer because their listeners register before any push can arrive.
+    const eventBuffer = [];
+    let eventsOpen = !isWorker;
+    const dispatchBufferedEvents = function () {
+      if (eventsOpen) return;
+      eventsOpen = true;
+      while (eventBuffer.length) eventBuffer.shift()();
+    };
+    if (isWorker) globalThis.__mybroWorkerReady = dispatchBufferedEvents;
+    const enqueueOrRun = function (fn) {
+      if (eventsOpen) fn();
+      else eventBuffer.push(fn);
+    };
+
     function fireDisconnect(port, lastErrorMessage) {
       if (!portsById.has(port._portId)) {
         // Already torn down locally; a second disconnect is a no-op.
@@ -432,6 +471,8 @@
     function reportListeners() {
       const events = [];
       if (onConnectEvent._listeners.size > 0) events.push('runtime.onConnect');
+      if (notificationsOnClicked._listeners.size > 0) events.push('notifications.onClicked');
+      if (idleOnStateChanged._listeners.size > 0) events.push('idle.onStateChanged');
       api.call('runtime', 'reportListeners', { events: events }).catch(function () {});
     }
 
@@ -466,6 +507,137 @@
           return !!(result && result.present);
         });
       },
+    };
+
+    // chrome.notifications: another namespace WebKit lacks entirely. Same
+    // dual-shape rule as offscreen; presses arrive as broker-pushed events
+    // and fan out through a shim event, and listener presence is reported so
+    // the broker's wake gating knows the worker listens — the worker is
+    // near-certainly dead when a user presses, and Chrome wakes for it.
+    const notificationsOnClicked = shimEvent();
+    function notificationsCall(method, params, callback, map) {
+      const queried = api.call('notifications', method, params || {}).then(function (result) {
+        return map ? map(result) : undefined;
+      });
+      if (typeof callback === 'function') {
+        queried.then(function (value) { callback(value); }, function () { callback(); });
+        return undefined;
+      }
+      return queried;
+    }
+    const notificationsNamespace = {
+      // Chrome's create is overloaded: (options, callback?) or
+      // (id, options, callback?). A string first argument is the id shape.
+      create: function (first, second, third) {
+        let id;
+        let options;
+        let callback;
+        if (typeof first === 'string') {
+          id = first;
+          options = second;
+          callback = third;
+        } else {
+          options = first;
+          callback = second;
+        }
+        return notificationsCall('create', {
+          notificationId: id,
+          options: options || {},
+        }, callback, function (result) {
+          return result && result.notificationId;
+        });
+      },
+      update: function (id, options, callback) {
+        return notificationsCall('update', {
+          notificationId: id,
+          options: options || {},
+        }, callback, function (result) {
+          return !!(result && result.updated);
+        });
+      },
+      clear: function (id, callback) {
+        return notificationsCall('clear', { notificationId: id }, callback, function (result) {
+          return !!(result && result.wasCleared);
+        });
+      },
+      getAll: function (callback) {
+        return notificationsCall('getAll', {}, callback, function (result) {
+          return result || {};
+        });
+      },
+      getPermissionLevel: function (callback) {
+        return notificationsCall('getPermissionLevel', {}, callback, function (result) {
+          return (result && result.level) || 'granted';
+        });
+      },
+      onClicked: notificationsOnClicked,
+    };
+    api.addEventListener('notifications', 'onClicked', function (id) {
+      enqueueOrRun(function () {
+        notificationsOnClicked._fire([id], null);
+      });
+    });
+    // Listener changes re-report: the broker gates the press's wake on the
+    // reported set, and a listener added after the channel opened otherwise
+    // never reaches it.
+    const clickedAdd = notificationsOnClicked.addListener;
+    const clickedRemove = notificationsOnClicked.removeListener;
+    notificationsOnClicked.addListener = function (fn) {
+      clickedAdd(fn);
+      reportListeners();
+    };
+    notificationsOnClicked.removeListener = function (fn) {
+      clickedRemove(fn);
+      reportListeners();
+    };
+
+    // chrome.idle: detection is browser-owned (IOKit), the shim owns the
+    // surface. Listening arms detection — Chrome fires onStateChanged for a
+    // listener whether or not the interval was ever set — so registration
+    // tells the native side to watch, and the listener report gates the
+    // broker's wake for transitions (the worker is essentially always dead
+    // when the user goes idle).
+    const idleOnStateChanged = shimEvent();
+    function idleCall(method, params, callback, map) {
+      const queried = api.call('idle', method, params || {}).then(function (result) {
+        return map ? map(result) : undefined;
+      });
+      if (typeof callback === 'function') {
+        queried.then(function (value) { callback(value); }, function () { callback(); });
+        return undefined;
+      }
+      return queried;
+    }
+    const idleNamespace = {
+      queryState: function (detectionIntervalInSeconds, callback) {
+        return idleCall('queryState', {
+          detectionIntervalInSeconds: detectionIntervalInSeconds,
+        }, callback, function (result) {
+          return result && result.state;
+        });
+      },
+      setDetectionInterval: function (intervalInSeconds) {
+        idleCall('setDetectionInterval', { intervalInSeconds: intervalInSeconds }).catch(function () {});
+      },
+      onStateChanged: idleOnStateChanged,
+    };
+    api.addEventListener('idle', 'onStateChanged', function (state) {
+      enqueueOrRun(function () {
+        idleOnStateChanged._fire([state], null);
+      });
+    });
+    const idleAdd = idleOnStateChanged.addListener;
+    const idleRemove = idleOnStateChanged.removeListener;
+    idleOnStateChanged.addListener = function (fn) {
+      idleAdd(fn);
+      if (idleOnStateChanged._listeners.size === 1) {
+        api.call('idle', 'watch', {}).catch(function () {});
+      }
+      reportListeners();
+    };
+    idleOnStateChanged.removeListener = function (fn) {
+      idleRemove(fn);
+      reportListeners();
     };
 
     // The broker keys listener state per channel, so a fresh channel knows
@@ -572,6 +744,12 @@
           if (prop === 'offscreen' && (nativeValue === undefined || nativeValue === null)) {
             return offscreenNamespace;
           }
+          if (prop === 'notifications' && (nativeValue === undefined || nativeValue === null)) {
+            return notificationsNamespace;
+          }
+          if (prop === 'idle' && (nativeValue === undefined || nativeValue === null)) {
+            return idleNamespace;
+          }
           return nativeValue;
         },
       });
@@ -608,19 +786,6 @@
     // dispatch immediately: their listeners exist before any connect can
     // target them, and a module worker without the wrapper still flushes at
     // its first listener.
-    const eventBuffer = [];
-    let eventsOpen = !isWorker;
-    const dispatchBufferedEvents = function () {
-      if (eventsOpen) return;
-      eventsOpen = true;
-      while (eventBuffer.length) eventBuffer.shift()();
-    };
-    if (isWorker) globalThis.__mybroWorkerReady = dispatchBufferedEvents;
-    const enqueueOrRun = function (fn) {
-      if (eventsOpen) fn();
-      else eventBuffer.push(fn);
-    };
-
     // Broker-pushed events: a new incoming port, a message on one of this
     // context's port ends, a far-end teardown.
     api.addEventListener('runtime', 'onConnect', function (info) {

@@ -382,6 +382,18 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                     close_channel(key);
                     (Some(serde_json::json!({ "ok": true })), None)
                 }
+                _ if namespace == "idle" => {
+                    match super::idle::dispatch(&extension_id, method, &params) {
+                        Ok(value) => (Some(value), None),
+                        Err(error) => (None, Some(error)),
+                    }
+                }
+                _ if namespace == "notifications" => {
+                    match super::notifications::dispatch(&extension_id, method, &params) {
+                        Ok(value) => (Some(value), None),
+                        Err(error) => (None, Some(error)),
+                    }
+                }
                 _ => (
                     None,
                     Some(format!("{namespace}.{method} is not implemented")),

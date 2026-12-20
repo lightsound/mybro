@@ -43,6 +43,9 @@ thread_local! {
     /// when the worker's channel handshakes. Ordering is the whole point —
     /// a single ordered queue is the only correct shape.
     static PENDING_WORKER_EVENTS: RefCell<HashMap<String, Vec<serde_json::Value>>> = RefCell::new(HashMap::new());
+    /// Extensions whose wake retry chain is running: one chain each, so a
+    /// second push while one supervises never multiplies timers.
+    static WAKE_RETRIES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
 fn log_port(event: &str) {
@@ -71,6 +74,129 @@ pub(super) fn report_listeners(
 
 fn channel_listening(key: usize, event: &str) -> bool {
     native_channel::channel_has_listener(key, event)
+}
+
+/// Pushes a namespace event to the extension's worker in Chrome's event-wake
+/// shape: a live listening worker is sent it straight, a dead one that ever
+/// reported the listener is woken through the same load+queue machinery port
+/// events use (the report persists per extension exactly for this), and one
+/// that never reported is not woken — Chrome does not wake for listeners
+/// that do not exist. `event` is the dotted `namespace.event` the shim's
+/// dispatch keys on; `args` is the positional array its listeners spread.
+/// False when nothing live or wakeable took it, so the caller can tell a
+/// delivered press from one nobody heard.
+pub(super) fn push_worker_event(extension_id: &str, event: &str, args: serde_json::Value) -> bool {
+    let Some((namespace, name)) = event.split_once('.') else {
+        return false;
+    };
+    let envelope = serde_json::json!({
+        "namespace": namespace,
+        "event": name,
+        "args": args,
+    });
+    if let Some(key) = live_worker_key(extension_id) {
+        if channel_listening(key, event) {
+            return send_envelope(key, envelope);
+        }
+        log_port(&format!(
+            "push_worker_event {event}: live worker not listening"
+        ));
+        return false;
+    }
+    let reported = WORKER_LISTENERS.with(|slot| {
+        slot.borrow()
+            .get(extension_id)
+            .is_some_and(|events| events.contains(event))
+    });
+    if !reported {
+        log_port(&format!("push_worker_event {event}: never reported"));
+        return false;
+    }
+    if super::load_background_content(extension_id) {
+        // Lilo's measured wake sequence, replacing the harness-falsified
+        // retry chain: the nudge revives a zombie through its own surviving
+        // process (memory kept), the load starts a truly dead worker, and
+        // exactly one verification later kills the process in place if
+        // neither reached it. Rapid retries measured strictly harmful —
+        // every loadBackgroundContent on a running background restarts
+        // WebKit's idle-unload countdown (Lilo's documented behavior), so a
+        // poked zombie never dies: run 4 of the M7 harness retried thirty
+        // times in thirty seconds with not one handshake.
+        super::nudge_worker(extension_id);
+        enqueue_worker_event(extension_id, envelope);
+        supervise_wake(extension_id);
+        log_port(&format!("push_worker_event {event}: nudged+load queued"));
+        return true;
+    }
+    log_port(&format!("push_worker_event {event}: load unavailable"));
+    false
+}
+
+/// The zombie-window bridge, harness-measured in run 2 of the M7 harness:
+/// the idle-close protocol makes the worker's death observable, but WebKit
+/// keeps the worker object alive briefly after the channel closes, and
+/// loadBackgroundContent on a worker WebKit still considers running is a
+/// no-op — a press landing 145 ms after the close never started anything.
+/// The reaper finishes within seconds (the M5 lifetime wake at +12 s
+/// always worked), so the wake retries while the queue holds unflushed
+/// events: the handshake emptying the queue is exactly the condition that
+/// stops the chain, and a queue flushed for any other reason (the
+/// extension unloading) ends it the same way. One chain per extension —
+/// the in-flight flag is the difference between supervision and a timer
+/// multiplication bug.
+/// One verification per wake, Lilo's ensureResponsive shape scaled to the
+/// push path: the nudge reconnects inside ~100 ms when the zombie lives, so
+/// 2.5 s of silence means neither it nor the load reached a worker, and the
+/// process is wedged in the state WebKit keeps reporting as loaded. Killing
+/// the background content process is the one signal that makes WebKit drop
+/// it — then the final load starts fresh, in the same context, with session
+/// storage surviving. No third chance: a worker that still does not connect
+/// keeps its events queued for the next wake, and the harness records the
+/// boundary rather than the browser pretending. The in-flight set keeps one
+/// verification per extension no matter how many events queue behind it.
+fn supervise_wake(extension_id: &str) {
+    let inserted = WAKE_RETRIES.with(|slot| slot.borrow_mut().insert(extension_id.to_owned()));
+    if !inserted {
+        return;
+    }
+    let extension_id = extension_id.to_owned();
+    let _ = dispatch2::DispatchQueue::main().after(
+        dispatch2::DispatchTime::NOW.time(2_500_000_000),
+        move || {
+            WAKE_RETRIES.with(|slot| {
+                slot.borrow_mut().remove(&extension_id);
+            });
+            if live_worker_key(&extension_id).is_some() {
+                log_port(&format!(
+                    "supervise_wake {extension_id}: worker connected, no kill"
+                ));
+                return;
+            }
+            let still_queued = PENDING_WORKER_EVENTS.with(|slot| {
+                slot.borrow()
+                    .get(&extension_id)
+                    .is_some_and(|events| !events.is_empty())
+            });
+            if !still_queued {
+                return;
+            }
+            // Lilo's loadStartedAt guard, translated: a load genuinely in
+            // flight is a booting worker, and killing it mid-evaluation
+            // segfaults the process — the verification exists only for the
+            // wedged zombie, whose load answered inside milliseconds.
+            if super::background_load_in_flight(&extension_id) {
+                log_port(&format!(
+                    "supervise_wake {extension_id}: load in flight, no kill"
+                ));
+                return;
+            }
+            let killed = super::kill_background_process(&extension_id);
+            log_port(&format!(
+                "supervise_wake {extension_id}: kill={killed}, reloading"
+            ));
+            super::load_background_content(&extension_id);
+        },
+    );
 }
 
 fn enqueue_worker_event(extension_id: &str, envelope: serde_json::Value) {
@@ -220,6 +346,12 @@ pub(super) fn connect(
         }
     }
     if worker_wakes {
+        // The same zombie window the push path measures applies to connects:
+        // a popup opening seconds after the worker's idle close otherwise
+        // wedges exactly the way run 4 measured. Nudge first — a revived
+        // worker keeps its memory, which for a connecting user interface is
+        // the difference between the vault still unlocked and a cold start.
+        super::nudge_worker(extension_id);
         enqueue_worker_event(extension_id, envelope);
         PENDING_WORKER_PORTS.with(|slot| {
             slot.borrow_mut()
@@ -227,6 +359,7 @@ pub(super) fn connect(
                 .or_default()
                 .push(port_id.to_owned());
         });
+        supervise_wake(extension_id);
     }
     let delivered_count = delivered.len();
     PORTS.with(|slot| {

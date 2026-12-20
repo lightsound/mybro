@@ -36,6 +36,13 @@ type ExtensionRecordLike = {
   chromeId?: string | null;
 };
 
+// The fixture status carries the machine's real idle clock; the harness
+// compares queryState against it rather than assuming input history.
+type NativeIdleStatus = {
+  idleSeconds?: number;
+  screenLocked?: boolean;
+};
+
 type ChannelLogEntry = {
   kind?: string;
   extensionId?: string | null;
@@ -73,6 +80,9 @@ type ExtensionsModule = {
   actionStates(): Promise<string>;
   performAction(id: string, x: number, y: number, width: number, height: number): Promise<void>;
   testOrderWindowFront(): Promise<void>;
+  testNotificationPress(centerId: string): Promise<boolean>;
+  testDeliveredNotifications(): Promise<string>;
+  testIdleEmit(extensionId: string, state: string): Promise<boolean>;
 };
 
 const Extensions = (MyBroNative as unknown as { Extensions?: ExtensionsModule }).Extensions;
@@ -307,6 +317,21 @@ async function measureExtensionPage(evidence: Record<string, unknown>, record: E
 // Parses every channel report of one kind into objects; unparseable
 // entries stay visible rather than disappearing, because a garbled report
 // is itself measurement evidence.
+// The per-kind harvest every measurement phase shares: latest report per
+// step wins, and one step name can be excluded (the press-wake leg owns
+// state-changed, so the query phases skip it).
+function harvestSteps(
+  native: NativeStatus,
+  kind: string,
+  excludeStep?: string,
+): Record<string, Record<string, unknown>> {
+  const steps: Record<string, Record<string, unknown>> = {};
+  for (const report of parseRounds(native, kind)) {
+    if (typeof report.step === "string" && report.step !== excludeStep) steps[report.step] = report;
+  }
+  return steps;
+}
+
 function parseRounds(native: NativeStatus, kind: string): Array<Record<string, unknown>> {
   return channelCalls(native, kind).map((entry) => {
     try {
@@ -679,6 +704,163 @@ function offscreenSummary(steps: Record<string, Record<string, unknown>>, beacon
   };
 }
 
+// Notifications measurement (M7), in three legs because each answers a
+// different question honestly: the worker-driven sequence (create, getAll,
+// clear) evidences the API surface; the center's own delivered list is the
+// system-level ground truth that the post landed; and the press is injected
+// only after the worker provably died, so the clicked report arriving from
+// a NEWER worker is the end-to-end proof of the wake path Bitwarden's
+// lockflow depends on.
+async function measureNotifications(evidence: Record<string, unknown>, extensionId: string) {
+  status.set("CHROMEWEBEXT measuring-notifications");
+  const native = await readNativeStatus<NativeStatus>();
+  const steps = harvestSteps(native, "worker-notifications");
+  evidence.notificationSteps = steps;
+  await readDeliveredDiagnostics(evidence);
+  console.log("CHROMEWEBEXT NOTIFS " + JSON.stringify(notificationsSummary(steps, evidence)));
+  await measurePressWake(evidence, extensionId, steps);
+}
+
+// The center-side read, evidence-only by design: the dev host carries no
+// bundle identifier, so the center itself can be absent — the exact
+// boundary of what this harness can evidence, and the flag that tells the
+// two failure shapes apart.
+async function readDeliveredDiagnostics(evidence: Record<string, unknown>) {
+  try {
+    const delivered = JSON.parse(await Extensions!.testDeliveredNotifications()) as { ids?: string[]; center?: boolean };
+    evidence.deliveredNotificationIds = delivered.ids || [];
+    evidence.notificationCenterPresent = delivered.center ?? null;
+  } catch (error) {
+    evidence.deliveredNotificationIds = [`error: ${errorMessage(error)}`];
+  }
+}
+
+function notificationsSummary(steps: Record<string, Record<string, unknown>>, evidence: Record<string, unknown>): Record<string, unknown> {
+  return {
+    steps: Object.keys(steps).sort(),
+    create: orNull(steps.create),
+    getAll: orNull(steps.getAll),
+    clear: orNull(steps.clear),
+    pressTargetPosted: steps["press-target-posted"] != null,
+    deliveredIds: orNull(evidence.deliveredNotificationIds),
+    centerPresent: orNull(evidence.notificationCenterPresent),
+  };
+}
+
+// One synthetic injection, whatever its native shape: the call answers
+// whether the broker accepted it, and a throw is evidence rather than a
+// crash — the gate reads the acceptance flags either way.
+async function injectNative(
+  call: () => Promise<boolean>,
+  errorKey: string,
+  evidence: Record<string, unknown>,
+): Promise<boolean> {
+  try {
+    return await call();
+  } catch (error) {
+    evidence[errorKey] = errorMessage(error);
+    return false;
+  }
+}
+
+// The woken worker's reports arrive within seconds of the wake; the poll
+// window matches the lifetime measurement's observed wake latency with
+// generous margin, and the harvest tolerates absence — the gate, not the
+// harvest, owns the verdict.
+async function harvestPressWakeReports(evidence: Record<string, unknown>) {
+  await pollNativeStatus<NativeStatus>(
+    "the pressed notification's clicked report",
+    (native) => parseRounds(native, "worker-notifications").some((report) => report.step === "clicked"),
+    20_000,
+    400,
+  ).catch(() => null);
+  await pollNativeStatus<NativeStatus>(
+    "the idle transition's state-changed report",
+    (native) => parseRounds(native, "worker-idle").some((report) => report.step === "state-changed"),
+    10_000,
+    400,
+  ).catch(() => null);
+  const after = await readNativeStatus<NativeStatus>();
+  evidence.clickedReport = parseRounds(after, "worker-notifications").find((report) => report.step === "clicked") || null;
+  evidence.stateChangedReport = parseRounds(after, "worker-idle").find((report) => report.step === "state-changed") || null;
+}
+
+// The press wake measurement: waits for the worker's channel to die (it
+// idle-closes after 20 quiet seconds — the lifetime traffic ends long
+// before this phase), then injects the press and the idle transition. Both
+// must arrive through the wake path — the nudge reviving the zombie with
+// its memory intact (the echo stamp equaling the dying generation's) or the
+// kill-reload starting fresh (a newer stamp); either shape proves the wake,
+// the queue, the flush and the top-level listener registration.
+async function measurePressWake(evidence: Record<string, unknown>, extensionId: string, steps: Record<string, Record<string, unknown>>) {
+  const centerId = `ext/${extensionId}/mybro-probe-press`;
+  // A historical disconnect proves nothing: the first worker's death is
+  // already in the log. The death that matters is the one of the worker the
+  // press must wake — count-based, so exactly the post-measurement close
+  // satisfies the wait. The channel log is capped, but disconnects of the
+  // current worker are always within the window at this point in the run.
+  const deathCountAtStart = (await readNativeStatus<NativeStatus>()).channelLog?.filter(
+    (entry) => entry.kind === "disconnect" && entry.role === "worker",
+  ).length ?? 0;
+  const deathSeen = await pollNativeStatus<NativeStatus>(
+    "the worker channel's idle close",
+    (native) => (native.channelLog || []).filter(
+      (entry) => entry.kind === "disconnect" && entry.role === "worker",
+    ).length > deathCountAtStart,
+    90_000,
+    500,
+  ).then(() => true).catch(() => false);
+  evidence.workerDeathBeforePress = deathSeen;
+  // The dead worker's stamp, for the restart comparison: any echo report
+  // from before the press carries it.
+  const priorStartedAt = (steps.create || {}).workerStartedAt ?? null;
+  evidence.pressWorkerStartedAtBefore = priorStartedAt;
+  evidence.pressAccepted = await injectNative(() => Extensions!.testNotificationPress(centerId), "pressError", evidence);
+  evidence.idleEmitAccepted = await injectNative(() => Extensions!.testIdleEmit(extensionId, "idle"), "idleEmitError", evidence);
+  await harvestPressWakeReports(evidence);
+  console.log("CHROMEWEBEXT PRESSWAKE " + JSON.stringify(pressWakeSummary(evidence, deathSeen, priorStartedAt)));
+}
+
+function pressWakeSummary(
+  evidence: Record<string, unknown>,
+  deathSeen: boolean,
+  priorStartedAt: unknown,
+): Record<string, unknown> {
+  return {
+    deathSeen,
+    pressed: evidence.pressAccepted === true,
+    idleEmitted: evidence.idleEmitAccepted === true,
+    clicked: orNull(evidence.clickedReport),
+    stateChanged: orNull(evidence.stateChangedReport),
+    workerStartedAtBefore: orNull(priorStartedAt),
+  };
+}
+
+// Idle measurement (M7): the query answers evidence the machine-driven
+// comparison (the huge interval modulating to "active" is the deterministic
+// proof the idle clock really drives it — no harness machine is eleven days
+// idle), and the watch's own registration surfaces in the press-wake leg.
+async function measureIdle(evidence: Record<string, unknown>) {
+  status.set("CHROMEWEBEXT measuring-idle");
+  const native = await readNativeStatus<NativeStatus>();
+  const steps = harvestSteps(native, "worker-idle", "state-changed");
+  evidence.idleSteps = steps;
+  evidence.machineIdleSeconds = orNull(native.idleSeconds);
+  evidence.machineScreenLocked = orNull(native.screenLocked);
+  console.log("CHROMEWEBEXT IDLE " + JSON.stringify(idleSummary(steps, evidence)));
+}
+
+function idleSummary(steps: Record<string, Record<string, unknown>>, evidence: Record<string, unknown>) {
+  return {
+    steps: Object.keys(steps).sort(),
+    presence: orNull(steps.presence),
+    query: orNull(steps.query),
+    queryHuge: orNull(steps["query-huge"]),
+    machineIdleSeconds: orNull(evidence.machineIdleSeconds),
+    machineScreenLocked: orNull(evidence.machineScreenLocked),
+  };
+}
+
 // Gating shape (M6f), every step backed by the run-2 measurement: creation
 // resolves at navigation completion (the shape a right-after message depends
 // on), runtime.sendMessage reaches the hidden document and its response comes
@@ -830,6 +1012,143 @@ function messagingProblems(evidence: Record<string, unknown>): string[] {
   return messagingProblemsFor("page", evidence);
 }
 
+// Idle gating (M7), machine-relative by construction: the honest predicate
+// is consistency between the native HID clock reading and the worker's two
+// query answers, not any fixed state — the harness machine may be active or
+// minutes-deep idle when the probe runs. The deterministic leg is the
+// interval modulation: whenever the machine's idle seconds sit inside the
+// 15–999999 window, the two queries MUST disagree, proving the comparison
+// is real; outside it they must agree in the direction the clock dictates.
+// Branchless assertion-collecting: the helpers below stay linear sequences
+// of these calls, so the harness's validation logic carries no cyclomatic
+// weight of its own — each check is one fact, stated once.
+function check(problems: string[], condition: boolean, message: string) {
+  if (!condition) problems.push(message);
+}
+
+// The one place null-defaulting branches: evidence lines keep explicit
+// nulls for absent values while every summary call site stays branchless.
+function orNull<T>(value: T): T | null {
+  return value ?? null;
+}
+
+function idlePresenceProblem(presence: Record<string, unknown>): string[] {
+  const problems: string[] = [];
+  check(problems, presence.type === "object", `idle: namespace absent: ${JSON.stringify(presence)}`);
+  check(problems, presence.queryType === "function", `idle: queryState is ${String(presence.queryType)}, not a function`);
+  check(problems, presence.onStateType === "function", `idle: onStateChanged is ${String(presence.onStateType)}, not a function`);
+  return problems;
+}
+
+function idleAnswerProblem(interval: number, step: Record<string, unknown>): string[] {
+  const problems: string[] = [];
+  check(problems, step.lastError == null, `idle: query(${interval}) errored: ${JSON.stringify(step)}`);
+  check(problems, typeof step.state === "string", `idle: query(${interval}) never answered: ${JSON.stringify(step)}`);
+  return problems;
+}
+
+// One interval's answer held against the machine's own clock reading — the
+// machine-relative heart of the gate, so the comparison is provably real
+// whichever state the harness machine happens to be in.
+function idleClockProblem(interval: number, state: unknown, machine: number): string[] {
+  const problems: string[] = [];
+  const expected = machine >= interval ? "idle" : "active";
+  check(problems, state === expected, `idle: query(${interval}) answered ${String(state)} but the machine clock read ${machine}s — expected ${expected}`);
+  return problems;
+}
+
+function idleProblems(evidence: Record<string, unknown>): string[] {
+  const steps = (evidence.idleSteps || {}) as Record<string, Record<string, unknown>>;
+  if (Object.keys(steps).length === 0) {
+    return evidence.idleError ? [] : ["idle: the worker measurement sequence never reported"];
+  }
+  const query = steps.query || {};
+  const queryHuge = steps["query-huge"] || {};
+  const machine = evidence.machineIdleSeconds as number | null;
+  const problems = idlePresenceProblem(steps.presence || {})
+    .concat(idleAnswerProblem(15, query))
+    .concat(idleAnswerProblem(999999, queryHuge));
+  check(problems, machine != null, "idle: the native machine idle-seconds diagnostic never reported — consistency unverifiable");
+  if (machine == null) return problems;
+  return problems
+    .concat(idleClockProblem(15, query.state, machine))
+    .concat(idleClockProblem(999999, queryHuge.state, machine));
+}
+
+function notificationCreateProblem(create: Record<string, unknown>): string[] {
+  const problems: string[] = [];
+  check(problems, create.idType === "string", `notifications: create id typed ${String(create.idType)}: ${JSON.stringify(create)}`);
+  check(problems, create.idNonempty === true, `notifications: create id empty: ${JSON.stringify(create)}`);
+  check(problems, create.lastError == null, `notifications: create errored: ${JSON.stringify(create)}`);
+  return problems;
+}
+
+function notificationGetAllProblem(getAll: Record<string, unknown>): string[] {
+  const problems: string[] = [];
+  check(problems, getAll.hasMine === true, `notifications: getAll lacks the created id: ${JSON.stringify(getAll)}`);
+  check(problems, getAll.title === "probe", `notifications: getAll title wrong: ${JSON.stringify(getAll)}`);
+  return problems;
+}
+
+function notificationClearProblem(clear: Record<string, unknown>): string[] {
+  const problems: string[] = [];
+  check(problems, clear.wasCleared === true, `notifications: clear did not report true for an existing id: ${JSON.stringify(clear)}`);
+  return problems;
+}
+
+function notificationProblems(evidence: Record<string, unknown>): string[] {
+  const steps = (evidence.notificationSteps || {}) as Record<string, Record<string, unknown>>;
+  if (Object.keys(steps).length === 0) {
+    return evidence.notificationError ? [] : ["notifications: the worker measurement sequence never reported"];
+  }
+  const problems = notificationCreateProblem(steps.create || {})
+    .concat(notificationGetAllProblem(steps.getAll || {}))
+    .concat(notificationClearProblem(steps.clear || {}));
+  check(problems, steps["press-target-posted"] != null, "notifications: the press target never posted — the press-wake leg cannot run");
+  return problems;
+}
+
+function pressWakePremiseProblems(evidence: Record<string, unknown>): string[] {
+  const problems: string[] = [];
+  check(problems, evidence.workerDeathBeforePress === true, "press-wake: no new worker death was observed before the press — the measurement premise is absent");
+  check(problems, evidence.pressAccepted === true, `press-wake: the press injection was not accepted: ${String(evidence.pressError ?? "returned false")}`);
+  check(problems, evidence.idleEmitAccepted === true, `press-wake: the idle emit was not accepted: ${String(evidence.idleEmitError ?? "returned false")}`);
+  return problems;
+}
+
+// One arrival report held against its expectation — the clicked and the
+// state-changed legs share this exact shape, differing only in the field
+// and the words: arrival past death is the wake evidence, the payload field
+// proves the right event carried it.
+function wakeArrivalProblem(
+  report: Record<string, unknown> | null,
+  field: string,
+  expected: unknown,
+  broken: string,
+): string[] {
+  const problems: string[] = [];
+  check(problems, report != null, `press-wake: ${broken} — the wake path is broken`);
+  if (report == null) return problems;
+  check(problems, report[field] === expected, `press-wake: the report carried wrong ${field}: ${JSON.stringify(report)}`);
+  return problems;
+}
+
+function pressWakeProblems(evidence: Record<string, unknown>): string[] {
+  return pressWakePremiseProblems(evidence)
+    .concat(wakeArrivalProblem(
+      evidence.clickedReport as Record<string, unknown> | null,
+      "notificationId",
+      "mybro-probe-press",
+      "the pressed notification's clicked report never arrived",
+    ))
+    .concat(wakeArrivalProblem(
+      evidence.stateChangedReport as Record<string, unknown> | null,
+      "state",
+      "idle",
+      "the idle transition's state-changed report never arrived",
+    ));
+}
+
 function collectProblems(evidence: Record<string, unknown>): string[] {
   const workerFacts = (evidence.workerFacts || {}) as Record<string, unknown>;
   const problems: string[] = [];
@@ -841,6 +1160,9 @@ function collectProblems(evidence: Record<string, unknown>): string[] {
     .concat(messagingProblems(evidence))
     .concat(lifetimeProblems(evidence))
     .concat(offscreenProblems(evidence))
+    .concat(idleProblems(evidence))
+    .concat(notificationProblems(evidence))
+    .concat(pressWakeProblems(evidence))
     .concat(pageProblems(evidence))
     .concat(popupProblems(evidence));
 }
@@ -896,6 +1218,8 @@ async function run() {
   await measureMessaging(evidence);
     await measureWorkerLifetime(evidence);
     await measureOffscreen(evidence);
+    await measureIdle(evidence);
+    await measureNotifications(evidence, record.id);
     await measureBeacons(evidence);
 
     const problems = collectProblems(evidence);

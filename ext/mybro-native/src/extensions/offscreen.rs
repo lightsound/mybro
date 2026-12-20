@@ -162,7 +162,7 @@ fn error_description(error: &AnyObject) -> String {
 /// exactly as Lilo does: WebKit drops unknown permissions at grant time, but
 /// the manifest representation keeps them, and the browser-owned clipboard
 /// gate needs the declaration rather than the enforceable subset.
-fn manifest_has_permission(extension: &AnyObject, permission: &str) -> bool {
+pub(super) fn manifest_has_permission(extension: &AnyObject, permission: &str) -> bool {
     unsafe {
         // SAFETY: extension is a live WKWebExtension; manifest is its
         // documented NSDictionary representation.

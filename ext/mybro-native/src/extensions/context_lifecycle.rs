@@ -116,6 +116,8 @@ fn unload_extension_in_runtime(runtime: &mut ExtensionRuntime, id: &str) -> Resu
     let context = loaded.context.clone();
     close_context_tab_state(&context, &runtime.registry);
     super::offscreen::close_for_extension(id);
+    super::notifications::clear_for_extension(id);
+    super::idle::clear_for_extension(id);
     if let Err(error) = runtime.controller.unload_context(&context) {
         sync_context_tab_state(&context, &runtime.window, &runtime.registry);
         return Err(error);

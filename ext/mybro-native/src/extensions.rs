@@ -27,6 +27,7 @@ mod data_dir;
 mod diagnostics;
 mod fixture;
 mod grants;
+mod idle;
 mod inspect;
 mod inspection_parse;
 mod install;
@@ -34,6 +35,7 @@ mod load_pipeline;
 mod local_ports;
 mod mutation_denial;
 mod native_channel;
+mod notifications;
 mod objc_collections;
 mod offscreen;
 mod pending_load;
@@ -87,6 +89,7 @@ use objc2::{
     ClassType, DefinedClass, MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject,
     runtime::AnyProtocol, sel,
 };
+use objc2_foundation::NSString;
 use serde_json::json;
 
 use crate::extension_store::{self, ExtensionRecord, InspectedExtension, Inspection};
@@ -155,7 +158,45 @@ impl FixtureState {
 /// on. Returns whether the wake was even attempted — a missing context or a
 /// WebKit without the selector degrades to no-wake, and the caller answers
 /// as though no receiver existed rather than pretending.
+thread_local! {
+    /// Per-extension background-load state, Lilo's loadStartedAt guard:
+    /// unloading or killing a background mid-evaluation segfaults the worker
+    /// process, so nothing may touch it while a load is genuinely in flight.
+    /// The completion timestamp is the wedge signal — a zombie's load
+    /// completion returns inside milliseconds because the call was a no-op,
+    /// while a real boot holds it open.
+    static BACKGROUND_LOADS: std::cell::RefCell<std::collections::HashMap<String, BackgroundLoad>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// One load's lifecycle: when it started, and when WebKit's completion
+/// answered (if it ever did — a hung worker's never does, Lilo-measured).
+pub(super) struct BackgroundLoad {
+    pub(super) started: std::time::Instant,
+    pub(super) completed: bool,
+}
+
+/// Whether a load is genuinely in flight — begun and neither completed nor
+/// older than Lilo's measured 10 s abandonment bound.
+pub(super) fn background_load_in_flight(extension_id: &str) -> bool {
+    BACKGROUND_LOADS.with(|slot| {
+        slot.borrow().get(extension_id).is_some_and(|load| {
+            !load.completed && load.started.elapsed() < std::time::Duration::from_secs(10)
+        })
+    })
+}
+
 pub(super) fn load_background_content(extension_id: &str) -> bool {
+    BACKGROUND_LOADS.with(|slot| {
+        slot.borrow_mut().insert(
+            extension_id.to_owned(),
+            BackgroundLoad {
+                started: std::time::Instant::now(),
+                completed: false,
+            },
+        );
+    });
+    let completion_extension = extension_id.to_owned();
     EXTENSION_RUNTIME.with(|slot| {
         let borrowed = slot.borrow();
         let runtime = borrowed.as_ref()?;
@@ -175,11 +216,25 @@ pub(super) fn load_background_content(extension_id: &str) -> bool {
                 }
             }
         }
-        let completion = RcBlock::new(move |_error: *mut AnyObject| {
-            // The completion's error is diagnostic-only here: the wake is
-            // fire-and-forget because the broker already queued the events
-            // behind it — a failed wake simply never flushes them, which is
-            // the same external shape as the worker never listening.
+        let completion = RcBlock::new(move |error: *mut AnyObject| {
+            // The completion answers the question the whole wake design
+            // stands on, so it is measured rather than assumed: a nil error
+            // is WebKit accepting the start, anything else is the exact
+            // refusal shape — including the frozen-but-undead window the
+            // idle-close protocol creates. The completion flag doubles as
+            // the boot-progress signal the kill verification consults.
+            // SAFETY: an error of the call or nil; localizedDescription is
+            // NSError's documented property.
+            let description = unsafe { error.as_ref() }.map(|error| {
+                let text: Retained<NSString> = unsafe { msg_send![error, localizedDescription] };
+                text.to_string()
+            });
+            BACKGROUND_LOADS.with(|slot| {
+                if let Some(load) = slot.borrow_mut().get_mut(&completion_extension) {
+                    load.completed = true;
+                }
+            });
+            trace(&format!("load_background_content completion error={description:?}"));
         });
         // SAFETY: as above; the block matches the documented (NSError *)
         // completion signature.
@@ -207,6 +262,99 @@ pub(super) fn has_background_content(extension_id: &str) -> bool {
             // runtime; hasBackgroundContent is its documented readonly property.
             let has: bool = unsafe { msg_send![&*loaded.extension, hasBackgroundContent] };
             Some(has)
+        })
+        .unwrap_or(false)
+}
+
+/// The hidden webview WebKit keeps for the extension's background content,
+/// through Lilo's measured private selector. Present exactly while the
+/// background process lives — a truly dead worker has neither — so it is
+/// also the zombie test: no view means no nudge target and nothing to kill.
+pub(super) fn background_webview(extension_id: &str) -> Option<Retained<AnyObject>> {
+    EXTENSION_RUNTIME.with(|slot| {
+        let borrowed = slot.borrow();
+        let runtime = borrowed.as_ref()?;
+        let loaded = runtime.loaded.get(extension_id)?;
+        unsafe {
+            // SAFETY: the context is live; _backgroundWebView is Lilo's
+            // production-measured private accessor, responds-guarded here.
+            // Unlike the copy-rule webViewConfiguration this is a plain
+            // accessor — the webview arrives +0, so it is retained first and
+            // only then wrapped, keeping the Retained drop balanced.
+            let responds: bool =
+                msg_send![&*loaded.context, respondsToSelector: sel!(_backgroundWebView)];
+            if !responds {
+                return None;
+            }
+            let raw: *mut AnyObject = msg_send![&*loaded.context, _backgroundWebView];
+            // SAFETY: the pointer is the live autoreleased webview or null;
+            // retain_autoreleased balances exactly the ownership the
+            // accessor declines to hand over.
+            Retained::retain_autoreleased(raw)
+        }
+    })
+}
+
+/// The revive nudge, Lilo's measured shape: a same-origin broadcast the
+/// zombie worker's still-alive process receives, causing the shim's
+/// reconnect listener to reopen the channel — the wake that preserves the
+/// worker's memory. A no-op without the background view, which is correct:
+/// a truly dead worker cannot hear anything and the load behind this starts
+/// it fresh instead.
+pub(super) fn nudge_worker(extension_id: &str) {
+    let Some(view) = background_webview(extension_id) else {
+        return;
+    };
+    let source = NSString::from_str("new BroadcastChannel('mybro-reconnect').postMessage(0)");
+    unsafe {
+        // SAFETY: evaluateJavaScript is documented WKWebView API; a nil
+        // completion is permitted. The view is the background's own, so the
+        // script runs on the extension origin the worker shares.
+        let _: () = msg_send![&*view, evaluateJavaScript: &*source completionHandler: std::ptr::null::<AnyObject>()];
+    }
+    trace(&format!("nudge_worker {extension_id}"));
+}
+
+/// The in-place restart, Lilo's measured primitive: kill the background
+/// webview's content process — the one signal that makes WebKit drop the
+/// zombie — so the load behind it starts a fresh worker in the SAME
+/// context, session storage surviving. False without the view or the SPI,
+/// which degrades to relying on the plain load alone.
+pub(super) fn kill_background_process(extension_id: &str) -> bool {
+    let Some(view) = background_webview(extension_id) else {
+        return false;
+    };
+    unsafe {
+        // SAFETY: _killWebContentProcessAndResetState is Lilo's
+        // production-measured WKWebView SPI for exactly this recovery,
+        // responds-guarded here.
+        let responds: bool =
+            msg_send![&*view, respondsToSelector: sel!(_killWebContentProcessAndResetState)];
+        if !responds {
+            return false;
+        }
+        let _: () = msg_send![&*view, _killWebContentProcessAndResetState];
+    }
+    trace(&format!("kill_background_process {extension_id}"));
+    true
+}
+
+/// Whether the loaded extension's own manifest declares the permission —
+/// the browser-owned namespaces (notifications, idle) enforce what WebKit
+/// cannot record, because WebKit drops permissions it does not know from its
+/// grant record at parse time while the manifest representation keeps them.
+/// Fail-closed on any missing piece: an extension whose object cannot be
+/// reached does not hold anything.
+pub(super) fn manifest_declares_permission(extension_id: &str, permission: &str) -> bool {
+    EXTENSION_RUNTIME
+        .with(|slot| {
+            let borrowed = slot.borrow();
+            let runtime = borrowed.as_ref()?;
+            let loaded = runtime.loaded.get(extension_id)?;
+            Some(offscreen::manifest_has_permission(
+                &loaded.extension,
+                permission,
+            ))
         })
         .unwrap_or(false)
 }
@@ -344,6 +492,10 @@ pub(crate) fn test_fixture_configured() -> bool {
 /// The fixture environment keeps its M1 isolated controller/store exactly;
 /// without it this is real product surface rather than a test hook.
 pub(crate) fn initialize_from_environment() {
+    // The foreign-notification handler goes in before anything can post:
+    // it is what a press of an extension notification ever reaches, and a
+    // press that started the app only finds a handler registered this early.
+    notifications::install_press_handler();
     // Force service initialization here, not at first use: the persistent
     // controller identifier must exist before any webview configuration is
     // created because WKWebViewConfiguration.webExtensionController is fixed
@@ -466,6 +618,12 @@ fn status_json() -> String {
             "store": store_diagnostics(),
             "channelLog": native_channel::channel_log_json(),
             "probeBeacons": probe_beacon_lines(),
+            // The machine's real idle clock, so the harness compares
+            // queryState's answer against ground truth rather than guessing
+            // at the machine's input history — a deterministic real
+            // measurement regardless of what the user did before the run.
+            "idleSeconds": idle::machine_idle_seconds(),
+            "screenLocked": idle::machine_screen_locked(),
         })
         .to_string()
     })
@@ -725,5 +883,40 @@ impl Extensions {
             );
         }
         run_on_main(|| Ok(status_json()))
+    }
+
+    /// Fixture-only harness hook: injects a press exactly as the foreign
+    /// notification handler receives one, so the harness measures the whole
+    /// routing leg (registry lookup, worker wake, onClicked dispatch) without
+    /// physically clicking a banner — the one leg it does not measure is the
+    /// center's own delivery to the delegate, which the platform owns.
+    pub async fn test_notification_press(center_id: String) -> Result<bool, String> {
+        if !test_fixture_configured() {
+            return Err("test_notification_press requires the test fixture".to_owned());
+        }
+        run_on_main(move || Ok(notifications::inject_test_press(&center_id)))
+    }
+
+    /// Fixture-only harness hook: emits an idle state change through the
+    /// exact path a real transition takes (push_worker_event, wake, queue,
+    /// flush). Synthetic only in its trigger — the state machine's own
+    /// transition logic is unit-tested and the machine's real readings are
+    /// measured through queryState against idleSeconds — so every leg of the
+    /// security-critical path carries real evidence.
+    pub async fn test_idle_emit(extension_id: String, state: String) -> Result<bool, String> {
+        if !test_fixture_configured() {
+            return Err("test_idle_emit requires the test fixture".to_owned());
+        }
+        run_on_main(move || Ok(idle::emit_test_transition(&extension_id, &state)))
+    }
+
+    /// Fixture-only harness hook: the identifiers the notification center
+    /// actually holds delivered right now — the ground truth of whether a
+    /// post landed in the system, independent of the browser's own registry.
+    pub async fn test_delivered_notifications() -> Result<String, String> {
+        if !test_fixture_configured() {
+            return Err("test_delivered_notifications requires the test fixture".to_owned());
+        }
+        notifications::delivered_ids().await
     }
 }

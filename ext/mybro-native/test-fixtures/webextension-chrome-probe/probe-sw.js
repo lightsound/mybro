@@ -238,6 +238,40 @@ try {
   mybroWorkerMsgReport({ kind: "worker-onconnect-registration-threw", error: String(error) });
 }
 
+// Event listeners register at top level, the shape real extensions and
+// Chrome's wake dispatch assume: events arriving at a restarted worker are
+// dispatched right after its eval, before any timed measurement runs. The
+// reports ride the same echo channel as the timed sequences.
+(function mybroProbeListeners() {
+  const shim = globalThis.__mybroShimCore;
+  const report = function (kind, step, obj) {
+    if (!shim || typeof shim.call !== "function") return;
+    obj = obj || {};
+    obj.kind = kind;
+    obj.step = step;
+    // the restart detector, same role as in the port measurements: a press
+    // or transition answered by a worker younger than the wake is the proof
+    obj.workerStartedAt = workerStartedAt;
+    shim.call("mybro", "echo", obj).catch(function () { /* absence is the measurement */ });
+  };
+  try {
+    const notifications = typeof chrome !== "undefined" ? chrome.notifications : null;
+    if (notifications && notifications.onClicked && typeof notifications.onClicked.addListener === "function") {
+      notifications.onClicked.addListener(function (notificationId) {
+        report("worker-notifications", "clicked", { notificationId: notificationId });
+      });
+    }
+  } catch (error) { /* registration failure surfaces in the presence reports */ }
+  try {
+    const idle = typeof chrome !== "undefined" ? chrome.idle : null;
+    if (idle && idle.onStateChanged && typeof idle.onStateChanged.addListener === "function") {
+      idle.onStateChanged.addListener(function (state) {
+        report("worker-idle", "state-changed", { state: state });
+      });
+    }
+  } catch (error) { /* same */ }
+})();
+
 // Offscreen measurement (M6): presence, creation, messaging, clipboard write
 // through the document, getContexts entry, close. +6 s keeps it clear of the
 // initial connect measurements and far ahead of the idle close; its traffic
@@ -310,3 +344,116 @@ function mybroProbeOffscreen() {
     });
 }
 setTimeout(mybroProbeOffscreen, 6000);
+
+// Notifications measurement (M7): presence, create (assigned id), getAll
+// shape, clear, then one persistent notification whose press the harness
+// injects through the native intake — the onClicked listener's own report
+// is the round-trip evidence. Buttons are declared on the persistent one so
+// their degradation is measured rather than assumed.
+function mybroProbeNotifications() {
+  const shim = globalThis.__mybroShimCore;
+  const report = function (step, obj) {
+    if (!shim || typeof shim.call !== "function") return;
+    obj = obj || {};
+    obj.kind = "worker-notifications";
+    obj.step = step;
+    obj.workerStartedAt = workerStartedAt;
+    shim.call("mybro", "echo", obj).catch(function () { /* absence is the measurement */ });
+  };
+  const notifications = typeof chrome !== "undefined" ? chrome.notifications : null;
+  report("presence", {
+    type: typeof notifications,
+    createType: notifications ? typeof notifications.create : null,
+    onClickedType: notifications && notifications.onClicked ? typeof notifications.onClicked.addListener : "absent",
+  });
+  if (!notifications || typeof notifications.create !== "function") return;
+  const state = {};
+  Promise.resolve()
+    .then(function () {
+      return new Promise(function (resolve) {
+        notifications.create({ type: "basic", title: "probe", message: "probe message" }, function (id) {
+          resolve({ id: id, lastError: chrome.runtime.lastError ? chrome.runtime.lastError.message : null });
+        });
+      });
+    })
+    .then(function (created) {
+      state.id = created.id;
+      report("create", { idType: typeof created.id, idNonempty: typeof created.id === "string" && created.id.length > 0, lastError: created.lastError });
+      return new Promise(function (resolve) {
+        notifications.getAll(function (all) { resolve(all); });
+      });
+    })
+    .then(function (all) {
+      const mine = all && state.id ? all[state.id] : null;
+      report("getAll", {
+        count: all ? Object.keys(all).length : -1,
+        hasMine: !!mine,
+        title: mine ? mine.title : null,
+        message: mine ? mine.message : null,
+      });
+      return new Promise(function (resolve) {
+        notifications.clear(state.id, function (wasCleared) { resolve(wasCleared); });
+      });
+    })
+    .then(function (wasCleared) {
+      report("clear", { wasCleared: wasCleared });
+      // The persistent notification the harness presses: fixed id so the
+      // harness knows exactly what to inject.
+      return new Promise(function (resolve) {
+        notifications.create("mybro-probe-press", {
+          type: "basic",
+          title: "probe press target",
+          message: "press me",
+          buttons: [{ title: "probe button" }],
+        }, function () { resolve(); });
+      });
+    })
+    .then(function () {
+      report("press-target-posted", {});
+    })
+    .catch(function (error) {
+      report("sequence-threw", { error: String(error && error.message || error) });
+    });
+}
+setTimeout(mybroProbeNotifications, 8000);
+
+// Idle measurement (M7): presence, interval clamping, queryState, and the
+// onStateChanged listener whose own fires report through the echo channel.
+// The harness machine is input-free, so a 15 s threshold genuinely flips
+// during the run when nobody touches the machine — the transition is real
+// evidence, not a simulation.
+function mybroProbeIdle() {
+  const shim = globalThis.__mybroShimCore;
+  const report = function (step, obj) {
+    if (!shim || typeof shim.call !== "function") return;
+    obj = obj || {};
+    obj.kind = "worker-idle";
+    obj.step = step;
+    obj.at = Date.now();
+    obj.workerStartedAt = workerStartedAt;
+    shim.call("mybro", "echo", obj).catch(function () { /* absence is the measurement */ });
+  };
+  const idle = typeof chrome !== "undefined" ? chrome.idle : null;
+  report("presence", {
+    type: typeof idle,
+    queryType: idle ? typeof idle.queryState : null,
+    onStateType: idle && idle.onStateChanged ? typeof idle.onStateChanged.addListener : "absent",
+  });
+  if (!idle || typeof idle.queryState !== "function") return;
+  try {
+    if (typeof idle.setDetectionInterval === "function") idle.setDetectionInterval(15);
+    idle.queryState(15, function (state) {
+      report("query", { state: state, interval: 15, lastError: chrome.runtime.lastError ? chrome.runtime.lastError.message : null });
+    });
+    // The interval genuinely modulating the answer is the deterministic
+    // proof the machine's idle clock drives the comparison: no harness
+    // machine is ever eleven days idle, so a correct implementation answers
+    // "active" here unless the screen is locked.
+    idle.queryState(999999, function (state) {
+      report("query-huge", { state: state, interval: 999999, lastError: chrome.runtime.lastError ? chrome.runtime.lastError.message : null });
+    });
+  } catch (error) {
+    report("sequence-threw", { error: String(error && error.message || error) });
+  }
+}
+setTimeout(mybroProbeIdle, 10000);
