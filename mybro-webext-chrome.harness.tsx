@@ -62,6 +62,7 @@ type ExtensionsModule = {
   testNotificationPress(centerId: string): Promise<boolean>;
   testDeliveredNotifications(): Promise<string>;
   testIdleEmit(extensionId: string, state: string): Promise<boolean>;
+  testWedgeWorker(extensionId: string): Promise<boolean>;
 };
 
 const Extensions = (MyBroNative as unknown as { Extensions?: ExtensionsModule }).Extensions;
@@ -388,6 +389,43 @@ async function measureWorkerContexts(evidence: Record<string, unknown>) {
   evidence.workerContextsPopupSeen = rounds.some((round) => round.popupPresent === true);
 }
 
+// Reads the live action state for one extension, and if the popover is no
+// longer shown re-presents it once before surveying again. The echo chain
+// can span a zombie recovery, and the fixed4 run measured what that does to
+// a single late survey: the recovery kill reloads the popup webview, the
+// first popover closes underneath a healthy measurement, and a survey taken
+// seconds later no longer says anything about whether presentation works.
+// The user-facing operation — clicking the action — is repeatable, so a
+// closed popover is re-presented and surveyed promptly; the oracle still
+// demands a live isShown read, never a remembered one.
+async function surveyPopoverShown(
+  extensionId: string,
+  evidence: Record<string, unknown>,
+): Promise<{ state: ActionState; unparseable: string | null }> {
+  const readOnce = async () => {
+    const raw = await Extensions!.actionStates();
+    try {
+      const parsed = JSON.parse(raw) as Record<string, ActionState>;
+      return { state: parsed[extensionId] || {}, unparseable: null as string | null };
+    } catch {
+      return { state: {} as ActionState, unparseable: raw.slice(0, 200) };
+    }
+  };
+  let result = await readOnce();
+  if (result.state.popoverShown === true) return result;
+  evidence.popoverReclosedBeforeSurvey = true;
+  await Extensions!.performAction(extensionId, 700, 40, 32, 32);
+  // Presentation completes asynchronously in the delegate, so the survey
+  // polls the live action state briefly rather than reading once inside
+  // the presentation race.
+  const deadline = Date.now() + 4_000;
+  while (result.state.popoverShown !== true && Date.now() < deadline) {
+    await sleep(200);
+    result = await readOnce();
+  }
+  return result;
+}
+
 // Phase 5: the action popup. WebKit builds the popup webview internally
 // with the correct per-context configuration, so unlike the tab-hosted page
 // this measurement does not wait on the configuration swap: performing the
@@ -440,13 +478,9 @@ async function measurePopup(evidence: Record<string, unknown>, record: Extension
   // preloads and its JS runs even when the popover never presents, so only
   // a fresh post-perform survey saying the popover is shown proves the
   // visual path.
-  const afterRaw = await Extensions!.actionStates();
-  try {
-    const after = JSON.parse(afterRaw) as Record<string, ActionState>;
-    evidence.popupActionStateAfter = after[record.id] || {};
-  } catch {
-    evidence.actionStatesAfterUnparseable = afterRaw.slice(0, 200);
-  }
+  const after = await surveyPopoverShown(record.id, evidence);
+  evidence.popupActionStateAfter = after.state;
+  if (after.unparseable) evidence.actionStatesAfterUnparseable = after.unparseable;
 
   // Auto-sizing evidence is advisory: the delayed probe report measures
   // what the popover negotiated after presentation, and its absence itself
@@ -875,13 +909,12 @@ async function harvestPressWakeReports(evidence: Record<string, unknown>) {
   evidence.stateChangedReport = parseRounds(after, "worker-idle").find((report) => report.step === "state-changed") || null;
 }
 
-// The press wake measurement: waits for the worker's channel to die (it
-// idle-closes after 20 quiet seconds — the lifetime traffic ends long
-// before this phase), then injects the press and the idle transition. Both
-// must arrive through the wake path — the nudge reviving the zombie with
-// its memory intact (the echo stamp equaling the dying generation's) or the
-// kill-reload starting fresh (a newer stamp); either shape proves the wake,
-// the queue, the flush and the top-level listener registration.
+// The press-wake measurement creates the zombie premise deterministically
+// after all content/offscreen measurements have finished: a fixture-only
+// control wedges the worker event loop while its channel stays open, the
+// press becomes demand traffic after the freshness window, and the reports
+// must arrive from the replacement generation. This measures the recovery
+// ladder itself rather than depending on WebKit reproducing its race on cue.
 function countWorkerLifecycleEntries(native: NativeStatus, kind: string): number {
   return (native.channelLog || []).filter(
     (entry) => entry.kind === kind && entry.role === "worker",
@@ -890,25 +923,42 @@ function countWorkerLifecycleEntries(native: NativeStatus, kind: string): number
 
 async function measurePressWake(evidence: Record<string, unknown>, extensionId: string, steps: Record<string, Record<string, unknown>>) {
   const centerId = `ext/${extensionId}/mybro-probe-press`;
-  // A historical disconnect proves nothing: the first worker's death is
-  // already in the log. The death that matters is the one of the worker the
-  // press must wake — count-based, so exactly the post-measurement close
-  // satisfies the wait. The channel log is capped, but disconnects of the
-  // current worker are always within the window at this point in the run.
   const statusAtStart = await readNativeStatus<NativeStatus>();
-  const deathCountAtStart = countWorkerLifecycleEntries(statusAtStart, "disconnect");
   const handshakeCountAtStart = countWorkerLifecycleEntries(statusAtStart, "handshake");
-  const deathSeen = await pollNativeStatus<NativeStatus>(
-    "the worker channel's idle close",
-    (native) => countWorkerLifecycleEntries(native, "disconnect") > deathCountAtStart,
-    90_000,
-    500,
-  ).then(() => true).catch(() => false);
-  evidence.workerDeathBeforePress = deathSeen;
+  const wedgeCountAtStart = channelCalls(statusAtStart, "worker-wedge-started").length;
   // The dead worker's stamp, for the restart comparison: any echo report
   // from before the press carries it.
   const priorStartedAt = (steps.create || {}).workerStartedAt ?? null;
   evidence.pressWorkerStartedAtBefore = priorStartedAt;
+
+  // Create the measured zombie shape deterministically: the fixture-only
+  // control event wedges the worker event loop while its channel remains
+  // open. Waiting past the broker's two-second freshness window then makes
+  // the notification press a true demand probe. This replaces the previous
+  // ninety-second wait for an incidental idle close, which could never
+  // distinguish recovery evidence from timing luck — and became impossible
+  // to interpret once the deferred-launch correction let healthy workers
+  // stay alive.
+  evidence.workerWedgeAccepted = await injectNative(
+    () => Extensions!.testWedgeWorker!(extensionId),
+    "wedgeError",
+    evidence,
+  );
+  evidence.workerWedgeStarted = await pollNativeStatus<NativeStatus>(
+    "the probe worker's wedge-start echo",
+    (native) => channelCalls(native, "worker-wedge-started").length > wedgeCountAtStart,
+    8_000,
+    200,
+  ).then(() => true).catch(() => false);
+  // WORKER_FRESHNESS is two seconds. The wedge echo is itself inbound worker
+  // activity, so pressing only after this silence forces the notification
+  // event down the demand-ping/zombie ladder rather than the fresh-channel
+  // fast path.
+  await sleep(2_400);
+
+  const deathCountAtStart = countWorkerLifecycleEntries(statusAtStart, "disconnect");
+  const deathSeen = countWorkerLifecycleEntries(await readNativeStatus<NativeStatus>(), "disconnect") > deathCountAtStart;
+  evidence.workerDeathBeforePress = deathSeen;
   evidence.pressAccepted = await injectNative(() => Extensions!.testNotificationPress(centerId), "pressError", evidence);
   evidence.idleEmitAccepted = await injectNative(() => Extensions!.testIdleEmit(extensionId, "idle"), "idleEmitError", evidence);
   await harvestPressWakeReports(evidence);
@@ -929,6 +979,8 @@ function pressWakeSummary(
 ): Record<string, unknown> {
   return {
     deathSeen,
+    wedgeAccepted: evidence.workerWedgeAccepted === true,
+    wedgeStarted: evidence.workerWedgeStarted === true,
     pressed: evidence.pressAccepted === true,
     idleEmitted: evidence.idleEmitAccepted === true,
     workerRecoveryObserved: evidence.workerRecoveryObserved === true,
@@ -949,6 +1001,15 @@ async function measureIdle(evidence: Record<string, unknown>) {
   const native = await readNativeStatus<NativeStatus>();
   const steps = harvestSteps(native, "worker-idle", "state-changed");
   evidence.idleSteps = steps;
+  evidence.idleQueryMeasurements = (native.channelLog || [])
+    .filter((entry) => entry.kind === "idle-query")
+    .map((entry) => ({
+      interval: entry.interval,
+      state: entry.state,
+      idleSeconds: entry.idleSeconds,
+      screenLocked: entry.screenLocked,
+      atMs: entry.atMs,
+    }));
   evidence.machineIdleSeconds = orNull(native.idleSeconds);
   evidence.machineScreenLocked = orNull(native.screenLocked);
   console.log("CHROMEWEBEXT IDLE " + JSON.stringify(idleSummary(steps, evidence)));
@@ -1151,13 +1212,45 @@ function idleAnswerProblem(interval: number, step: Record<string, unknown>): str
   return problems;
 }
 
-// One interval's answer held against the machine's own clock reading — the
-// machine-relative heart of the gate, so the comparison is provably real
-// whichever state the harness machine happens to be in.
-function idleClockProblem(interval: number, state: unknown, machine: number): string[] {
+// Finds the browser-owned measurement emitted inside the exact native query
+// whose public answer the worker reported. The worker report is harvested
+// minutes later, so a harvest-time machine clock cannot validate it; the
+// same-moment native measurement can. Two seconds is only clock-correlation
+// tolerance across the channel, not semantic slack in the idle threshold.
+function idleMeasurementFor(
+  measurements: Array<Record<string, unknown>>,
+  step: Record<string, unknown>,
+  interval: number,
+): Record<string, unknown> | null {
+  let best: Record<string, unknown> | null = null;
+  let bestDelta = Number.POSITIVE_INFINITY;
+  for (const measurement of measurements) {
+    if (measurement.interval !== interval || typeof measurement.atMs !== "number" || typeof step.at !== "number") continue;
+    const delta = Math.abs(measurement.atMs - step.at);
+    if (delta < bestDelta) {
+      best = measurement;
+      bestDelta = delta;
+    }
+  }
+  return bestDelta <= 2_000 ? best : null;
+}
+
+// One interval's answer held against the machine inputs read inside that
+// same query — the machine-relative heart of the gate, so the comparison is
+// provably real whichever state the harness machine happens to be in.
+function idleClockProblem(
+  interval: number,
+  step: Record<string, unknown>,
+  measurement: Record<string, unknown> | null,
+): string[] {
   const problems: string[] = [];
-  const expected = machine >= interval ? "idle" : "active";
-  check(problems, state === expected, `idle: query(${interval}) answered ${String(state)} but the machine clock read ${machine}s — expected ${expected}`);
+  check(problems, measurement != null, `idle: query(${interval}) has no same-moment native measurement — consistency unverifiable`);
+  if (!measurement) return problems;
+  const idle = measurement.idleSeconds;
+  const locked = measurement.screenLocked === true;
+  const expected = locked ? "locked" : (typeof idle === "number" && idle >= interval ? "idle" : "active");
+  check(problems, measurement.state === expected, `idle: query(${interval}) native answer ${String(measurement.state)} but the same-moment clock read ${String(idle)}s locked=${locked} — expected ${expected}`);
+  check(problems, step.state === measurement.state, `idle: query(${interval}) worker saw ${String(step.state)} while native answered ${String(measurement.state)}`);
   return problems;
 }
 
@@ -1168,15 +1261,15 @@ function idleProblems(evidence: Record<string, unknown>): string[] {
   }
   const query = steps.query || {};
   const queryHuge = steps["query-huge"] || {};
+  const measurements = (evidence.idleQueryMeasurements || []) as Array<Record<string, unknown>>;
   const machine = evidence.machineIdleSeconds as number | null;
   const problems = idlePresenceProblem(steps.presence || {})
     .concat(idleAnswerProblem(15, query))
     .concat(idleAnswerProblem(999999, queryHuge));
-  check(problems, machine != null, "idle: the native machine idle-seconds diagnostic never reported — consistency unverifiable");
-  if (machine == null) return problems;
+  check(problems, machine != null, "idle: the native machine idle-seconds diagnostic never reported");
   return problems
-    .concat(idleClockProblem(15, query.state, machine))
-    .concat(idleClockProblem(999999, queryHuge.state, machine));
+    .concat(idleClockProblem(15, query, idleMeasurementFor(measurements, query, 15)))
+    .concat(idleClockProblem(999999, queryHuge, idleMeasurementFor(measurements, queryHuge, 999999)));
 }
 
 function notificationCreateProblem(create: Record<string, unknown>): string[] {
@@ -1214,15 +1307,14 @@ function notificationProblems(evidence: Record<string, unknown>): string[] {
 
 function pressWakePremiseProblems(evidence: Record<string, unknown>): string[] {
   const problems: string[] = [];
-  // The ordinary premise is an idle-close disconnect before injection. The
-  // zombie shape cannot satisfy it by definition: the channel stays open while
-  // the process is already unresponsive, so the first observable lifecycle
-  // transition is the recovery handshake AFTER the press. That shape still has
-  // to prove a new worker channel generation; accepting the reports without it
-  // would let delivery to an already-live worker masquerade as wake evidence.
-  const premiseObserved = evidence.workerDeathBeforePress === true
-    || evidence.workerRecoveryObserved === true;
-  check(problems, premiseObserved, "press-wake: neither a pre-press idle close nor a post-press worker recovery generation was observed — the measurement premise is absent");
+  // The premise is now exact rather than incidental: the fixture wedge echo
+  // proves the worker consumed the control and entered the busy loop with
+  // its channel still open, and the post-press handshake proves the demand
+  // ladder replaced that unresponsive generation. Without both, the clicked
+  // reports say nothing about zombie recovery.
+  check(problems, evidence.workerWedgeAccepted === true, `press-wake: the wedge control was not accepted: ${String(evidence.wedgeError ?? "returned false")}`);
+  check(problems, evidence.workerWedgeStarted === true, "press-wake: the worker never confirmed the wedge — the zombie premise is absent");
+  check(problems, evidence.workerRecoveryObserved === true, "press-wake: no post-press worker recovery generation was observed — the zombie ladder did not run");
   check(problems, evidence.pressAccepted === true, `press-wake: the press injection was not accepted: ${String(evidence.pressError ?? "returned false")}`);
   check(problems, evidence.idleEmitAccepted === true, `press-wake: the idle emit was not accepted: ${String(evidence.idleEmitError ?? "returned false")}`);
   return problems;
@@ -1372,6 +1464,7 @@ async function run() {
     evidence.problems = problems;
     const finalNative = await readNativeStatus<NativeStatus>();
     evidence.channelLogSize = (finalNative.channelLog || []).length;
+    evidence.deferredLaunchPrepare = (finalNative as { deferredLaunchPrepare?: unknown }).deferredLaunchPrepare ?? null;
     evidence.webnavEvents = distillWebnavEvents(finalNative.channelLog || []);
     // The webExtensionController association of every registered tab decides
     // whether WebKit can generate webNavigation events for it at all (the

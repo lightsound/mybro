@@ -99,6 +99,29 @@ try {
 facts.echoChain = mybroProbeEchoChain("worker", facts);
 mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "worker-beacon", facts: facts });
 
+// Fixture-only zombie control. The browser-owned test hook sends this event
+// through the same worker transport as production events; the probe then
+// wedges its event loop synchronously, reproducing the measured zombie shape
+// (channel open, event loop dead) on demand instead of depending on a race
+// in the operating system. The echo is posted before the wedge as proof the
+// command was consumed. Finite duration is only a cleanup backstop — the
+// recovery ladder is expected to kill the process long before it ends.
+try {
+  const shim = globalThis.__mybroShimCore;
+  if (shim && typeof shim.addEventListener === "function") {
+    shim.addEventListener("mybro", "testWedge", function () {
+      try {
+        shim.call("mybro", "echo", {
+          kind: "worker-wedge-started",
+          workerStartedAt: workerStartedAt,
+        }).catch(function () {});
+      } catch (_) { /* the wedge is the measurement even if echo fails */ }
+      const wedgeEnd = Date.now() + 45000;
+      while (Date.now() < wedgeEnd) { /* intentionally busy: the zombie shape */ }
+    });
+  }
+} catch (_) { /* fixture control absence leaves the natural measurements intact */ }
+
 // The raw channel test, independent of the shim client: does a bare
 // connectNative port connect, stay open, and carry a message? onDisconnect
 // firing is the visible failure signal; lastError carries WebKit's reason.
@@ -553,6 +576,22 @@ function mybroProbeOffscreen() {
     .then(function () { return offscreen.hasDocument ? offscreen.hasDocument() : "no-method"; })
     .then(function (has) {
       created.hasBefore = has;
+      // A generation zombified between create and close leaks the document
+      // (the browser hosts it, so worker death does not close it), and
+      // Chrome's single-document rule then correctly rejects every later
+      // generation's create. Closing first keeps each generation's
+      // measurement self-contained without masking the leak: hasBefore is
+      // reported either way.
+      if (has === true) {
+        return offscreen.closeDocument().then(
+          function () { return "closed" },
+          function (error) { return "close-rejected:" + String(error && error.message || error); }
+        );
+      }
+      return "absent";
+    })
+    .then(function (preClose) {
+      created.preClose = preClose;
       return offscreen.createDocument({
         url: "probe-offscreen.html",
         reasons: ["CLIPBOARD", "LOCAL_STORAGE"],
@@ -563,7 +602,7 @@ function mybroProbeOffscreen() {
       );
     })
     .then(function (createResult) {
-      report("create", { hasBefore: created.hasBefore, outcome: createResult.create });
+      report("create", { hasBefore: created.hasBefore, preClose: created.preClose, outcome: createResult.create });
       return runtime.sendMessage({ type: "mybro-offscreen-ping" }).then(
         function (response) {
           report("ping", { pong: !!(response && response.pong), from: response && response.from || null });

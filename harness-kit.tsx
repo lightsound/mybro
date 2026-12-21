@@ -32,6 +32,11 @@ export type ChannelLogEntry = {
   method?: string;
   role?: string | null;
   params?: string;
+  interval?: number;
+  state?: string;
+  idleSeconds?: number;
+  screenLocked?: boolean;
+  atMs?: number;
 };
 
 // The native status shape every channel-census harness reads: phase and
@@ -58,6 +63,7 @@ export type ExtensionsModule = {
   testNotificationPress?(centerId: string): Promise<boolean>;
   testDeliveredNotifications?(): Promise<string>;
   testIdleEmit?(extensionId: string, state: string): Promise<boolean>;
+  testWedgeWorker?(extensionId: string): Promise<boolean>;
 };
 
 type ExtensionsLike = {

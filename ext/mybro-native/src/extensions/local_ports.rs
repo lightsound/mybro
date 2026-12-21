@@ -7,9 +7,11 @@
 //! and cross-process channel-id collisions (gap 89). The broker implements
 //! Chrome's star topology directly: the opener's messages fan out to every
 //! receiving end, a receiver's messages go to the opener only, and a port
-//! dies when its opener or its last receiver goes. Content-script ports are
-//! out of scope: no magic channel exists there (connectNative is correctly
-//! absent, matching Chrome), so they stay native exactly as Lilo leaves them.
+//! dies when its opener or its last receiver goes. Content-script ports cannot
+//! join this channel directly (connectNative is correctly absent there,
+//! matching Chrome); the shim therefore bridges them over one native
+//! transport port into the same logical port semantics, while the broker
+//! continues to own browser-channel transport and worker recovery.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -24,6 +26,18 @@ use super::native_channel;
 const WORKER_FRESHNESS: Duration = Duration::from_millis(2_000);
 const WORKER_PING_DEADLINE_NS: i64 = 2_000_000_000;
 const ZOMBIE_SUPERVISE_NS: i64 = 2_500_000_000;
+const POST_KILL_VIEW_POLL_NS: i64 = 50_000_000;
+const POST_KILL_VIEW_TIMEOUT: Duration = Duration::from_millis(2_000);
+/// Lilo's production 10 s background-load abandonment bound plus one second of
+/// channel-arrival margin. A correct replacement worker handshakes inside
+/// milliseconds once WebKit finishes evaluation; when the macOS-27.2 process
+/// race evaluates it without extension bindings there is never a completion
+/// or handshake, so waiting past the boot boundary proves nothing further.
+const POST_KILL_VERIFY_NS: i64 = 11_000_000_000;
+/// The full context reload closes every extension client and drops worker
+/// session state. It is a last-resort escape from a platform process race,
+/// not a restart loop: one attempt per extension per minute at most.
+const FULL_RECOVERY_COOLDOWN: Duration = Duration::from_secs(60);
 
 struct LocalPort {
     /// The opener's channel key; the port dies with it.
@@ -79,6 +93,10 @@ thread_local! {
     /// generation merely because it arrived while the old probe was pending.
     static WORKER_RESPONSIVENESS: RefCell<HashMap<usize, WorkerResponsiveness>> = RefCell::new(HashMap::new());
     static WORKER_PING_COUNTER: RefCell<u64> = const { RefCell::new(0) };
+    /// Last full-context recovery reload per extension. The reload is the
+    /// destructive last resort recorded at POST_KILL_VERIFY_NS, so this
+    /// cooldown is part of the safety contract rather than a retry policy.
+    static LAST_FULL_RECOVERY_RELOAD: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::new());
 }
 
 fn log_port(event: &str) {
@@ -284,7 +302,7 @@ fn worker_ping_deadline(extension_id: &str, key: usize, token: &str) {
     // Revival first, always: a suspended-but-alive worker can still hold
     // decrypted vault state, and the broadcast reconnect preserves it. The
     // load/kill restart is reserved for silence after this nudge.
-    super::nudge_worker(extension_id);
+    super::nudge_worker(extension_id, "revive");
     supervise_zombie_wake(extension_id, key);
 }
 
@@ -371,13 +389,49 @@ pub(super) fn push_worker_event(extension_id: &str, event: &str, args: serde_jso
         // WebKit's idle-unload countdown (Lilo's documented behavior), so a
         // poked zombie never dies: run 4 of the M7 harness retried thirty
         // times in thirty seconds with not one handshake.
-        super::nudge_worker(extension_id);
+        super::nudge_worker(extension_id, "wake");
         enqueue_worker_event(extension_id, envelope);
         supervise_wake(extension_id);
         log_port(&format!("push_worker_event {event}: nudged+load queued"));
         return true;
     }
     log_port(&format!("push_worker_event {event}: load unavailable"));
+    false
+}
+
+/// Fixture-only unchecked variant of push_worker_event. Production pushes
+/// are listener-gated so unrelated extensions are never woken for events they
+/// cannot consume; the probe's wedge control is browser-owned test equipment
+/// whose listener is registered through the shim's generic event surface,
+/// which the extension-facing listener census deliberately does not claim.
+/// Delivery still uses the same ordered queue/probe/recovery path.
+pub(super) fn push_worker_event_for_fixture(
+    extension_id: &str,
+    event: &str,
+    args: serde_json::Value,
+) -> bool {
+    let Some((namespace, name)) = event.split_once('.') else {
+        return false;
+    };
+    let envelope = serde_json::json!({
+        "namespace": namespace,
+        "event": name,
+        "args": args,
+    });
+    if let Some(key) = live_worker_key(extension_id) {
+        return send_or_queue_worker_event(
+            extension_id,
+            key,
+            envelope,
+            &format!("fixture push_worker_event {event}"),
+        );
+    }
+    if super::load_background_content(extension_id) {
+        super::nudge_worker(extension_id, "wake");
+        enqueue_worker_event(extension_id, envelope);
+        supervise_wake(extension_id);
+        return true;
+    }
     false
 }
 
@@ -460,9 +514,17 @@ fn supervise_wake_outcome(extension_id: &str, zombie_key: Option<usize>) {
     // segfaults the process — the verification exists only for the
     // wedged zombie, whose load answered inside milliseconds.
     if super::background_load_in_flight(extension_id) {
+        // The guard defers the kill; it must not abandon it. A booting load
+        // either handshakes — completing its entry — or expires inside ten
+        // seconds, so the rescheduled verification is bounded either way.
         log_port(&format!(
-            "supervise_wake {extension_id}: load in flight, no kill"
+            "supervise_wake {extension_id}: load in flight, verification deferred"
         ));
+        let retry_token = match zombie_key {
+            Some(key) => format!("zombie:{extension_id}:{key}"),
+            None => extension_id.to_owned(),
+        };
+        schedule_supervision(retry_token, extension_id, zombie_key);
         return;
     }
     if let Some(key) = zombie_key {
@@ -482,7 +544,164 @@ fn supervise_wake_outcome(extension_id: &str, zombie_key: Option<usize>) {
         "zombieKey": zombie_key,
         "kill": killed,
     }));
+    if killed {
+        schedule_post_kill_load(extension_id, zombie_key, Instant::now());
+    } else {
+        // No live background view means WebKit has already torn the zombie
+        // page down, so the load is not racing its termination callback.
+        super::load_background_content(extension_id);
+        schedule_post_kill_verification(extension_id, zombie_key, Instant::now());
+    }
+}
+
+/// WebKit drops a killed background webview only when its process-termination
+/// delegate runs. `loadBackgroundContent` called before that moment queues its
+/// completion but `loadBackgroundWebViewIfNeeded` returns because the old
+/// webview object still exists, leaving the queued completion hung forever.
+/// The reload therefore waits for the private background-view accessor to go
+/// nil — the same object lifetime WebKit's own load gate consults — bounded so
+/// a failed termination cannot become an unbounded timer chain.
+fn schedule_post_kill_load(extension_id: &str, zombie_key: Option<usize>, started: Instant) {
+    let extension_id = extension_id.to_owned();
+    let _ = dispatch2::DispatchQueue::main().after(
+        dispatch2::DispatchTime::NOW.time(POST_KILL_VIEW_POLL_NS),
+        move || post_kill_load_step(&extension_id, zombie_key, started),
+    );
+}
+
+fn post_kill_load_step(extension_id: &str, zombie_key: Option<usize>, started: Instant) {
+    let current_worker = live_worker_key(extension_id);
+    let replacement_connected = match zombie_key {
+        Some(zombie_key) => current_worker.is_some_and(|key| key != zombie_key),
+        None => current_worker.is_some(),
+    };
+    if replacement_connected {
+        log_port(&format!(
+            "post-kill reload {extension_id}: replacement connected, no load"
+        ));
+        return;
+    }
+    if super::background_webview(extension_id).is_some() {
+        if started.elapsed() < POST_KILL_VIEW_TIMEOUT {
+            schedule_post_kill_load(extension_id, zombie_key, started);
+        } else {
+            log_port(&format!(
+                "post-kill reload {extension_id}: background view still present after {}ms, escalating to full-reload verification",
+                started.elapsed().as_millis()
+            ));
+            // The in-place load never started, so there is no booting worker
+            // to wait for; the same bounded verification now owns the last
+            // resort rather than leaving the extension permanently dead when
+            // WebKit's termination callback itself is the piece that failed.
+            schedule_post_kill_verification(extension_id, zombie_key, Instant::now());
+        }
+        return;
+    }
+    log_port(&format!(
+        "post-kill reload {extension_id}: background view cleared after {}ms, loading",
+        started.elapsed().as_millis()
+    ));
     super::load_background_content(extension_id);
+    schedule_post_kill_verification(extension_id, zombie_key, Instant::now());
+}
+
+/// Verifies that the post-kill in-place reload produced a new worker. On
+/// macOS 27.2 WebKit lacks upstream's
+/// `replaceContextConnectionIfNotInServiceWorkerPageProcess`; when any
+/// extension client survives in another process, the replacement context
+/// connection can be created before the background page re-registers and the
+/// worker is evaluated away from that page, without extension bindings. That
+/// failure is silent by construction — no load completion, no script error,
+/// no handshake — so after the established boot-abandonment boundary the
+/// browser stops waiting and uses the only deterministic recovery left:
+/// unload and reload the same already-consented extension context. This is
+/// intentionally last resort because it closes every extension client and
+/// loses worker session state, but it is strictly better than leaving the
+/// extension permanently dead.
+fn schedule_post_kill_verification(
+    extension_id: &str,
+    zombie_key: Option<usize>,
+    started: Instant,
+) {
+    let extension_id = extension_id.to_owned();
+    let _ = dispatch2::DispatchQueue::main().after(
+        dispatch2::DispatchTime::NOW.time(POST_KILL_VERIFY_NS),
+        move || verify_post_kill_restart(&extension_id, zombie_key, started),
+    );
+}
+
+fn verify_post_kill_restart(extension_id: &str, zombie_key: Option<usize>, started: Instant) {
+    let current_worker = live_worker_key(extension_id);
+    let replacement_connected = match zombie_key {
+        Some(zombie_key) => current_worker.is_some_and(|key| key != zombie_key),
+        None => current_worker.is_some(),
+    };
+    if replacement_connected {
+        log_port(&format!(
+            "post-kill verify {extension_id}: replacement connected, in-place restart held"
+        ));
+        return;
+    }
+    let elapsed = started.elapsed();
+    if elapsed < Duration::from_nanos(POST_KILL_VERIFY_NS as u64) {
+        schedule_post_kill_verification(extension_id, zombie_key, started);
+        return;
+    }
+    let cooldown_remaining = LAST_FULL_RECOVERY_RELOAD.with(|slot| {
+        slot.borrow()
+            .get(extension_id)
+            .and_then(|last| FULL_RECOVERY_COOLDOWN.checked_sub(last.elapsed()))
+    });
+    if let Some(remaining) = cooldown_remaining {
+        log_port(&format!(
+            "post-kill verify {extension_id}: full reload cooling down for {}ms; worker left queued/dead",
+            remaining.as_millis()
+        ));
+        native_channel::log_measurement(serde_json::json!({
+            "kind": "worker-recovery-full-reload-suppressed",
+            "extensionId": extension_id,
+            "cooldownRemainingMs": remaining.as_millis(),
+        }));
+        return;
+    }
+    LAST_FULL_RECOVERY_RELOAD.with(|slot| {
+        slot.borrow_mut()
+            .insert(extension_id.to_owned(), Instant::now());
+    });
+    log_port(&format!(
+        "post-kill verify {extension_id}: no replacement after {}ms, full context reload starting",
+        elapsed.as_millis()
+    ));
+    native_channel::log_measurement(serde_json::json!({
+        "kind": "worker-recovery-full-reload",
+        "extensionId": extension_id,
+        "zombieKey": zombie_key,
+        "inPlaceWaitMs": elapsed.as_millis(),
+    }));
+    let extension_id = extension_id.to_owned();
+    std::thread::spawn(move || {
+        let result = {
+            let _lifecycle = super::LIFECYCLE_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            super::context_lifecycle::reload_extension_for_recovery(&extension_id)
+        };
+        match result {
+            Ok(()) => log_port(&format!(
+                "post-kill verify {extension_id}: full context reload completed"
+            )),
+            Err(error) => {
+                log_port(&format!(
+                    "post-kill verify {extension_id}: full context reload failed: {error}"
+                ));
+                native_channel::log_measurement(serde_json::json!({
+                    "kind": "worker-recovery-full-reload-failed",
+                    "extensionId": extension_id,
+                    "error": error,
+                }));
+            }
+        }
+    });
 }
 
 fn enqueue_worker_event(extension_id: &str, envelope: serde_json::Value) {
@@ -543,6 +762,7 @@ fn send_envelope(key: usize, envelope: serde_json::Value) -> bool {
 /// events go in arrival order — onConnect strictly before the messages the
 /// opener posted meanwhile.
 pub(super) fn worker_channel_ready(key: usize, extension_id: &str) {
+    super::note_worker_handshake(extension_id);
     // Ports stay in the pending registry until the whole ordered queue accepts
     // its sends. A stall therefore remains recoverable by the next generation
     // instead of half-committing the port membership while its onConnect is
@@ -613,20 +833,32 @@ fn live_worker_key(extension_id: &str) -> Option<usize> {
 }
 
 /// Handles the shim's runtime.connect: finds the extension's contexts
-/// listening to runtime.onConnect (opener excluded), delivers each the
-/// onConnect event over its channel, and answers the opener's call with
-/// whether any receiver exists — Chrome's `Receiving end does not exist`
-/// shape otherwise. A worker that reported onConnect but whose channel is
-/// dead is woken through WebKit's loadBackgroundContent, with its events
-/// queued until the channel handshake.
+/// listening to the receiver event (runtime.onConnect for extension ports,
+/// runtime.onMessage for the browser-owned one-shot transport), delivers
+/// each the onConnect transport event over its channel, and answers the
+/// opener's call with whether any receiver exists — Chrome's `Receiving
+/// end does not exist` shape otherwise. A worker that reported the receiver
+/// event but whose channel is dead is woken through WebKit's
+/// loadBackgroundContent, with its events queued until the channel
+/// handshake.
 pub(super) fn connect(
     opener: usize,
     extension_id: &str,
     port_id: &str,
     name: &str,
     sender_url: Option<&str>,
+    for_message: bool,
 ) -> serde_json::Value {
     let envelope = connect_envelope(port_id, name, extension_id, sender_url);
+    // A browser-owned one-shot message rides the port broker for transport,
+    // but its receiving end is decided by runtime.onMessage listeners rather
+    // than runtime.onConnect listeners. Extension-initiated connects keep
+    // the ordinary event unchanged.
+    let receiver_event = if for_message {
+        "runtime.onMessage"
+    } else {
+        "runtime.onConnect"
+    };
     let worker_key = live_worker_key(extension_id);
 
     let scan: Vec<(usize, bool, bool, bool, bool)> =
@@ -636,7 +868,7 @@ pub(super) fn connect(
                 (
                     key,
                     key == opener,
-                    channel_listening(key, "runtime.onConnect"),
+                    channel_listening(key, receiver_event),
                     Some(key) == worker_key,
                     native_channel::channel_listeners_settled(key),
                 )
@@ -647,10 +879,31 @@ pub(super) fn connect(
     ));
     let receivers: HashSet<usize> = scan
         .iter()
-        .filter(|(_, is_opener, listening, is_worker, _)| !is_opener && *listening && !*is_worker)
+        .filter(|(_, is_opener, listening, is_worker, settled)| {
+            !is_opener
+                && !*is_worker
+                // One-shot messages are browser-owned transport, so an
+                // extension page whose first listener report is still in
+                // flight is an optimistic receiver: if evaluation never
+                // registers onMessage, the shim endpoint itself answers
+                // "no response". Ordinary connects keep the authoritative
+                // positive scan because exposing them to extension code
+                // would fabricate an onConnect event.
+                && (*listening || (for_message && !*settled))
+        })
         .map(|(key, _, _, _, _)| *key)
         .collect();
 
+    // Chrome never loops a runtime message or connect back into the sender's
+    // own context. When the opener IS the live worker channel the worker is
+    // not a receiver of its own connect — measured in the chrome-fixed4 run:
+    // the looped-back delivery made the worker shim overwrite the opener's
+    // port object in its port table with the receiver end of the same id, so
+    // the offscreen document's correctly routed response dispatched into the
+    // receiver-side request listener and the sender's promise never settled;
+    // the receiver end's post-response disconnect then tore the whole port
+    // down as if the opener itself had disconnected.
+    let opener_is_worker = worker_key == Some(opener);
     // Listener state has two different unknowns. A worker that never ran has
     // no extension-level report at all (Lilo's first-run shape), and a freshly
     // handshaken worker can have a channel whose first report is still in the
@@ -658,26 +911,27 @@ pub(super) fn connect(
     // path, the second joins the same queue/probe path instead of being scanned
     // as an authoritative absence. Once THIS channel's report exists it is
     // authoritative for this generation.
-    let worker_expected = match worker_key {
-        Some(key) => {
-            if native_channel::channel_listeners_settled(key) {
-                channel_listening(key, "runtime.onConnect")
-            } else {
-                log_port(&format!(
-                    "connect ext={extension_id}: worker listener report unknown key={key}, treating as wake candidate"
-                ));
-                super::has_background_content(extension_id)
+    let worker_expected = !opener_is_worker
+        && match worker_key {
+            Some(key) => {
+                if native_channel::channel_listeners_settled(key) {
+                    channel_listening(key, receiver_event)
+                } else {
+                    log_port(&format!(
+                        "connect ext={extension_id}: worker listener report unknown key={key}, treating as wake candidate"
+                    ));
+                    super::has_background_content(extension_id)
+                }
             }
-        }
-        None => {
-            let worker_report =
-                WORKER_LISTENERS.with(|slot| slot.borrow().get(extension_id).cloned());
-            match worker_report {
-                Some(events) => events.contains("runtime.onConnect"),
-                None => super::has_background_content(extension_id),
+            None => {
+                let worker_report =
+                    WORKER_LISTENERS.with(|slot| slot.borrow().get(extension_id).cloned());
+                match worker_report {
+                    Some(events) => events.contains(receiver_event),
+                    None => super::has_background_content(extension_id),
+                }
             }
-        }
-    };
+        };
 
     let mut worker_pending = false;
     let mut worker_direct = None;
@@ -703,7 +957,7 @@ pub(super) fn connect(
             // revived worker keeps its memory, which for a connecting user
             // interface is the difference between the vault still unlocked and
             // a cold start.
-            super::nudge_worker(extension_id);
+            super::nudge_worker(extension_id, "wake");
             enqueue_worker_event(extension_id, envelope.clone());
             PENDING_WORKER_PORTS.with(|slot| {
                 slot.borrow_mut()
@@ -760,7 +1014,10 @@ pub(super) fn connect(
     log_port(&format!(
         "port {port_id} open: {delivered_count} immediate receivers, worker wake {worker_pending}"
     ));
-    serde_json::json!({ "ok": true })
+    serde_json::json!({
+        "ok": true,
+        "endpoints": delivered_count + usize::from(worker_pending),
+    })
 }
 
 /// Relays one port message along Chrome's star topology: the opener's
@@ -783,8 +1040,11 @@ pub(super) fn port_message(
     };
     let envelope = message_envelope(port_id, message);
     if sender == opener && worker_pending {
-        enqueue_worker_event(extension_id, envelope);
-        return;
+        // The pending worker must observe the strict pre-connect ordering,
+        // but queueing for it does not starve receivers that are already
+        // live: in Chrome's star topology every context is a concurrent
+        // endpoint, not a chain behind the worker.
+        enqueue_worker_event(extension_id, envelope.clone());
     }
     let targets: Vec<usize> = if sender == opener {
         receivers.iter().copied().collect()

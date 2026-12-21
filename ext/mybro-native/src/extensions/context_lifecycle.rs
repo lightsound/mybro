@@ -138,3 +138,49 @@ pub(super) fn unload_extension_on_main(id: &str) -> Result<(), String> {
         })
     })
 }
+
+/// Reloads the same live context object after the in-place worker restart
+/// has provably failed. This mirrors WebKit's own unload-then-load reload
+/// shape and Bosk's production escape for the macOS-27.2 wrong-process worker
+/// race. It is deliberately not the first recovery step: unloading the
+/// context closes every extension client and drops WebKit session state, so
+/// it is justified only when a surviving client would otherwise make WebKit
+/// evaluate every replacement worker in a process without extension bindings.
+/// The caller holds the lifecycle lock; generation checks are not involved
+/// because no new package parse begins, while the lock keeps disable, update
+/// and uninstall from interleaving with the unload/load pair.
+pub(super) fn reload_extension_for_recovery(id: &str) -> Result<(), String> {
+    let id = id.to_owned();
+    run_on_main(move || {
+        EXTENSION_RUNTIME.with(|slot| {
+            let mut borrowed = slot.borrow_mut();
+            let Some(runtime) = borrowed.as_mut() else {
+                return Err("the extension controller is not initialized".to_owned());
+            };
+            let Some(loaded) = runtime.loaded.get(&id) else {
+                return Err("the extension context is not loaded".to_owned());
+            };
+            let record = loaded.record.clone();
+            let package_dir = loaded.package_dir.clone();
+            let extension = loaded.extension.clone();
+            let context = loaded.context.clone();
+            unload_extension_in_runtime(runtime, &id)?;
+            if let Err(error) = runtime.controller.load_context(&context) {
+                super::services::set_load_error(&id, Some(error.clone()));
+                return Err(error);
+            }
+            runtime.loaded.insert(
+                id.clone(),
+                super::LoadedExtension {
+                    record,
+                    package_dir,
+                    extension,
+                    context: context.clone(),
+                },
+            );
+            super::services::set_load_error(&id, None);
+            sync_context_tab_state(&context, &runtime.window, &runtime.registry);
+            Ok(())
+        })
+    })
+}

@@ -173,6 +173,20 @@ pub(super) struct BackgroundLoad {
 
 /// Whether a load is genuinely in flight — begun and neither completed nor
 /// older than Lilo's measured 10 s abandonment bound.
+/// Completes the load entry when the worker it started actually handshakes.
+/// The completion block is measured unreliable exactly in the reload case —
+/// the fixed8 run's reload produced its generation seventy milliseconds
+/// later without the completion ever firing, and the phantom in-flight entry
+/// then blocked every zombie kill behind the boot-protection guard. The
+/// handshake is the real boot-progress signal the guard exists for.
+pub(super) fn note_worker_handshake(extension_id: &str) {
+    BACKGROUND_LOADS.with(|slot| {
+        if let Some(load) = slot.borrow_mut().get_mut(extension_id) {
+            load.completed = true;
+        }
+    });
+}
+
 pub(super) fn background_load_in_flight(extension_id: &str) -> bool {
     BACKGROUND_LOADS.with(|slot| {
         slot.borrow().get(extension_id).is_some_and(|load| {
@@ -300,12 +314,20 @@ pub(super) fn background_webview(extension_id: &str) -> Option<Retained<AnyObjec
 /// reconnect listener to reopen the channel — the wake that preserves the
 /// worker's memory. A no-op without the background view, which is correct:
 /// a truly dead worker cannot hear anything and the load behind this starts
-/// it fresh instead.
-pub(super) fn nudge_worker(extension_id: &str) {
+/// it fresh instead. The mode tells the two intents apart because the
+/// broadcast reaches whatever worker hears it, not the one the broker had
+/// in mind: "revive" follows a zombie declaration and replaces the suspect
+/// channel, while "wake" only fires when the broker sees no channel at all,
+/// where replacing a healthy one measurably tore just-delivered ports down
+/// (the chrome-fixed7 run — a wake posted ahead of startup landed right
+/// after the fresh handshake and the drop killed the connects it carried).
+pub(super) fn nudge_worker(extension_id: &str, mode: &str) {
     let Some(view) = background_webview(extension_id) else {
         return;
     };
-    let source = NSString::from_str("new BroadcastChannel('mybro-reconnect').postMessage(0)");
+    let source = NSString::from_str(&format!(
+        "new BroadcastChannel('mybro-reconnect').postMessage(\"{mode}\")"
+    ));
     unsafe {
         // SAFETY: evaluateJavaScript is documented WKWebView API; a nil
         // completion is permitted. The view is the background's own, so the
@@ -631,6 +653,7 @@ fn status_json() -> String {
             "path": runtime.fixture.path,
             "controllerPersistent": persistent,
             "controllerIdentifier": runtime.controller_identifier.as_str(),
+            "deferredLaunchPrepare": runtime_bootstrap::deferred_launch_prepare_state(),
             "controllerAgeSeconds": runtime.created.elapsed().as_secs_f64(),
             "restartPhase": fixture_env_value(RESTART_PHASE_ENV),
             "restartExpectedSentinel": fixture_env_value(RESTART_SENTINEL_ENV),
@@ -954,6 +977,24 @@ impl Extensions {
             return Err("test_idle_emit requires the test fixture".to_owned());
         }
         run_on_main(move || Ok(idle::emit_test_transition(&extension_id, &state)))
+    }
+
+    /// Fixture-only harness hook: asks the probe worker to wedge its event
+    /// loop through the same ordered worker-event transport production events
+    /// use. The wedge itself lives in the probe package; this hook only
+    /// delivers the browser-owned control event, so production extensions
+    /// have no such listener and no such behavior.
+    pub async fn test_wedge_worker(extension_id: String) -> Result<bool, String> {
+        if !test_fixture_configured() {
+            return Err("test_wedge_worker requires the test fixture".to_owned());
+        }
+        run_on_main(move || {
+            Ok(local_ports::push_worker_event_for_fixture(
+                &extension_id,
+                "mybro.testWedge",
+                json!([]),
+            ))
+        })
     }
 
     /// Fixture-only harness hook: the identifiers the notification center

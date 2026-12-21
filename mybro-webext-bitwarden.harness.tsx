@@ -213,7 +213,9 @@ async function measurePopup(evidence: Record<string, unknown>, record: Extension
   evidence.popupHandshake = after.some(
     (entry) => entry.kind === "handshake" && entry.role === "page" && entry.extensionId === record.id,
   );
-  evidence.popupErrors = (native.contextErrorCensus || {})[record.id] || null;
+
+  await measurePopupRecovery(evidence, record, before, after, native);
+  evidence.finalErrorFacts = errorFacts(evidence.popupErrors);
   try {
     const statesAfter = JSON.parse(await Extensions!.actionStates()) as Record<string, {
       popoverShown?: boolean | null;
@@ -223,6 +225,54 @@ async function measurePopup(evidence: Record<string, unknown>, record: Extension
   } catch (error) {
     evidence.actionAfterError = errorMessage(error);
   }
+}
+
+// M9 round-5 lifecycle measurement: the popup is the first demand after the
+// worker census has held the extension silent across WebKit's 30 s unload
+// window, so the zombie ladder is expected on this timeline. Recovery gets
+// its own bounded continuation, distinguishing a slow restart from a hung
+// one; the hard gate remains the native connect-registry error's absence.
+async function measurePopupRecovery(
+  evidence: Record<string, unknown>,
+  record: ExtensionRecordLike,
+  before: number,
+  after: ChannelLogEntry[],
+  native: NativeStatus,
+) {
+  const recovery = after.find((entry) => entry.kind === "worker-recovery" && entry.extensionId === record.id) || null;
+  evidence.popupRecovery = recovery;
+  if (!recovery) {
+    evidence.popupErrors = (native.contextErrorCensus || {})[record.id] || null;
+    return;
+  }
+  const recoveryPollStarted = Date.now();
+  evidence.popupRecoveryRestart = {
+    handshake: await pollNativeStatus<NativeStatus>(
+      "the post-recovery bitwarden worker handshake",
+      (status) => (status.channelLog || []).slice(before).some(
+        (entry) => entry.kind === "handshake" && entry.role === "worker" && entry.extensionId === record.id,
+      ),
+      15_000,
+      300,
+    ).then(() => true).catch(() => false),
+    elapsedMs: 0,
+  };
+  (evidence.popupRecoveryRestart as Record<string, unknown>).elapsedMs = Date.now() - recoveryPollStarted;
+  const finalNative = await readNativeStatus<NativeStatus>();
+  const finalAfter = (finalNative.channelLog || []).slice(before);
+  evidence.popupFinalTraffic = censusChannel({ channelLog: finalAfter });
+  evidence.popupFinalKinds = channelKinds({ channelLog: finalAfter });
+  evidence.popupErrors = (finalNative.contextErrorCensus || {})[record.id] || null;
+}
+
+function errorFacts(errors: unknown): Record<string, unknown> {
+  const entry = (errors || {}) as { count?: number; descriptions?: string };
+  const descriptions = typeof entry.descriptions === "string" ? entry.descriptions : "";
+  return {
+    count: typeof entry.count === "number" ? entry.count : 0,
+    connectListenerError: descriptions.includes("No runtime.onConnect listeners found"),
+    tabsCreateUnimplemented: descriptions.includes("tabs.create") && descriptions.includes("not implemented"),
+  };
 }
 
 function collectProblems(evidence: Record<string, unknown>): string[] {
@@ -258,15 +308,7 @@ function reportEvidence(evidence: Record<string, unknown>) {
       traffic: v("contentTraffic"),
       errors: v("contentErrors"),
     }],
-    ["POPUP", {
-      actionState: v("actionState"),
-      error: v("actionError"),
-      openError: v("popupOpenError"),
-      handshake: v("popupHandshake"),
-      traffic: v("popupTraffic"),
-      errors: v("popupErrors"),
-      actionStateAfter: v("actionStateAfter"),
-    }],
+    ["POPUP", popupEvidence(evidence)],
   ];
   if (evidence.harnessError) {
     lines.push(["HARNESSERROR", { error: v("harnessError"), debug: v("nativeDebug") }]);

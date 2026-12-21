@@ -19,6 +19,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use core_foundation::base::TCFType;
 use core_foundation::dictionary::CFDictionary;
@@ -142,16 +143,25 @@ fn screen_locked() -> bool {
     }
 }
 
-/// The state one watch is in, by Chrome's rule: locked wins, then the
-/// machine's idle time against the watch's own interval.
+/// The state and the inputs it came from, read once so a query answer and
+/// its measurement evidence can never describe two different machine
+/// moments. Chrome's rule: locked wins, then the machine's idle time against
+/// the watch's own interval.
+fn state_facts(interval_seconds: u64) -> (&'static str, u64, bool) {
+    let locked = screen_locked();
+    let idle = idle_seconds();
+    let state = if locked {
+        "locked"
+    } else if idle >= interval_seconds {
+        "idle"
+    } else {
+        "active"
+    };
+    (state, idle, locked)
+}
+
 fn state_for(interval_seconds: u64) -> &'static str {
-    if screen_locked() {
-        return "locked";
-    }
-    if idle_seconds() >= interval_seconds {
-        return "idle";
-    }
-    "active"
+    state_facts(interval_seconds).0
 }
 
 /// How long until this watch could possibly transition: the remaining time
@@ -231,8 +241,25 @@ fn query_state(extension_id: &str, params: &serde_json::Value) -> serde_json::Va
     // Chrome's rule: queryState answers for the interval asked about, but
     // the machine-wide consideration is the caller's own interval — the
     // query does not register a watch.
-    let _ = extension_id;
-    json!({ "state": state_for(interval) })
+    let (state, idle, locked) = state_facts(interval);
+    let at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0);
+    // The worker's report reaches the harness minutes after the query ran.
+    // Recording the machine inputs at this exact answer is what keeps the
+    // harness oracle machine-relative without comparing a stale state to a
+    // final harvest-time clock. Fixture-gated inside log_measurement.
+    super::native_channel::log_measurement(json!({
+        "kind": "idle-query",
+        "extensionId": extension_id,
+        "interval": interval,
+        "state": state,
+        "idleSeconds": idle,
+        "screenLocked": locked,
+        "atMs": at_ms,
+    }));
+    json!({ "state": state })
 }
 
 fn set_detection_interval(extension_id: &str, params: &serde_json::Value) -> serde_json::Value {

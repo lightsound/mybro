@@ -1,6 +1,11 @@
-use std::{collections::HashMap, rc::Rc, time::Instant};
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    sync::atomic::{AtomicU8, Ordering},
+    time::Instant,
+};
 
-use objc2::{MainThreadMarker, msg_send};
+use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject, sel};
 use objc2_foundation::{NSString, NSUUID};
 
 use super::{
@@ -18,6 +23,21 @@ use super::{
 };
 use crate::extension_store;
 
+const DEFERRED_LAUNCH_PREPARE_UNKNOWN: u8 = 0;
+const DEFERRED_LAUNCH_PREPARE_NO_CONFIGURATION: u8 = 1;
+const DEFERRED_LAUNCH_PREPARE_SELECTOR_ABSENT: u8 = 2;
+const DEFERRED_LAUNCH_PREPARE_APPLIED: u8 = 3;
+static DEFERRED_LAUNCH_PREPARE: AtomicU8 = AtomicU8::new(DEFERRED_LAUNCH_PREPARE_UNKNOWN);
+
+pub(super) fn deferred_launch_prepare_state() -> &'static str {
+    match DEFERRED_LAUNCH_PREPARE.load(Ordering::SeqCst) {
+        DEFERRED_LAUNCH_PREPARE_NO_CONFIGURATION => "no-webview-configuration",
+        DEFERRED_LAUNCH_PREPARE_SELECTOR_ABSENT => "selector-absent",
+        DEFERRED_LAUNCH_PREPARE_APPLIED => "applied",
+        _ => "unknown",
+    }
+}
+
 fn controller_identifier_for_runtime() -> Result<String, String> {
     let root = services_result(|services| services.root.clone())?;
     // Fixture mode uses the same controller.json persistence mechanism as
@@ -30,6 +50,43 @@ fn controller_identifier_for_runtime() -> Result<String, String> {
         random_uuid()?
     };
     extension_store::controller_identifier(&root, || generated)
+}
+
+/// Applies the controller-wide webview configuration before the controller
+/// snapshots it. WebKit otherwise creates a background webview whose process
+/// launch is deferred: the keep-awake activity is taken on the placeholder
+/// process, lost when the real process starts, and the service worker then
+/// suspends while WebKit still reports loaded — the zombie shape this
+/// runtime otherwise has to recover from demand. Lilo ships the same private
+/// flip in production; it remains respondsToSelector-guarded because it is
+/// private SPI rather than a documented contract.
+fn prepare_controller_webview_configuration(configuration: &WKWebExtensionControllerConfiguration) {
+    unsafe {
+        // SAFETY: `configuration` is a checked live controller configuration
+        // on the main thread. `webViewConfiguration` is documented; the
+        // deferred-launch setter is private and therefore both probed for
+        // presence and invoked only on the object the documented getter
+        // vended, before the controller copies the configuration.
+        let webview_configuration: Option<Retained<AnyObject>> =
+            msg_send![configuration, webViewConfiguration];
+        let Some(webview_configuration) = webview_configuration else {
+            DEFERRED_LAUNCH_PREPARE
+                .store(DEFERRED_LAUNCH_PREPARE_NO_CONFIGURATION, Ordering::SeqCst);
+            return;
+        };
+        let setter = sel!(_setDelaysWebProcessLaunchUntilFirstLoad:);
+        let responds: bool = msg_send![&*webview_configuration, respondsToSelector: setter];
+        if responds {
+            let _: () = msg_send![
+                &*webview_configuration,
+                _setDelaysWebProcessLaunchUntilFirstLoad: false
+            ];
+            DEFERRED_LAUNCH_PREPARE.store(DEFERRED_LAUNCH_PREPARE_APPLIED, Ordering::SeqCst);
+        } else {
+            DEFERRED_LAUNCH_PREPARE
+                .store(DEFERRED_LAUNCH_PREPARE_SELECTOR_ABSENT, Ordering::SeqCst);
+        }
+    }
 }
 
 pub(super) fn ensure_runtime() -> Result<(), String> {
@@ -67,6 +124,7 @@ pub(super) fn ensure_runtime() -> Result<(), String> {
     let Some(configuration) = WKWebExtensionControllerConfiguration::with_identifier(&uuid) else {
         return Err("WKWebExtensionControllerConfiguration could not be created".into());
     };
+    prepare_controller_webview_configuration(&configuration);
     let Some(controller) = WKWebExtensionController::with_configuration(&configuration) else {
         return Err("WKWebExtensionController could not be created".into());
     };

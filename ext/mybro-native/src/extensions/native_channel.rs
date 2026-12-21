@@ -60,6 +60,12 @@ struct ChannelState {
 
 thread_local! {
     static CHANNELS: RefCell<HashMap<usize, ChannelState>> = RefCell::new(HashMap::new());
+    /// Event envelopes for ports WebKit connected but whose shim handshake
+    /// has not arrived yet. The tag needed by the client's foreign-collision
+    /// filter exists only in that handshake; sending before it would make
+    /// the receiver drop the envelope, so the browser holds FIFO order here.
+    static PENDING_CHANNEL_EVENTS: RefCell<HashMap<usize, Vec<serde_json::Value>>> =
+        RefCell::new(HashMap::new());
 }
 
 /// Measured in the run9-run15 harvest investigation: as a `thread_local`,
@@ -71,6 +77,13 @@ thread_local! {
 /// any thread's write is visible to any thread's read, and the lock is never
 /// contended in production because nothing is recorded there at all.
 static CHANNEL_LOG: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
+
+/// Channel keys are synthetic serials, never port addresses: a disconnect
+/// and its reconnect can reuse the freed object's address within one turn,
+/// and a pointer key then collides the new registration into the old one's
+/// teardown — measured shape of the chrome-fixed7 churn, where the fresh
+/// worker channel and its replacement shared one key.
+static NEXT_CHANNEL_KEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
 /// The harness-visible channel log is measurement infrastructure and exists
 /// only in fixture mode: in production the channel carries extension data
@@ -179,12 +192,18 @@ pub(super) fn send_event_on_channel(key: usize, envelope: serde_json::Value) -> 
     let Some((port, tag)) = target else {
         return false;
     };
+    if tag.is_none() {
+        PENDING_CHANNEL_EVENTS.with(|slot| {
+            slot.borrow_mut().entry(key).or_default().push(envelope);
+        });
+        return true;
+    }
     let mut body = serde_json::Map::new();
     body.insert(
         "events".to_owned(),
         serde_json::Value::Array(vec![envelope]),
     );
-    send_on_port(&port, tag, body);
+    send_on_port(key, &port, tag, body);
     true
 }
 
@@ -248,14 +267,11 @@ fn objc_to_json(object: *mut AnyObject) -> Option<serde_json::Value> {
     }
 }
 
-fn port_key(port: &AnyObject) -> usize {
-    port as *const AnyObject as usize
-}
-
 /// Replies on one channel port with the envelope the shim expects: the
 /// per-context tag stamp the client drops foreign-collided messages with
 /// (WebKit numbers ports per process; Lilo measured the collision).
 fn send_on_port(
+    key: usize,
     port: &AnyObject,
     tag: Option<f64>,
     mut body: serde_json::Map<String, serde_json::Value>,
@@ -276,7 +292,6 @@ fn send_on_port(
     // reports it, and the error text is the evidence. The port key is copied
     // before the send so the trace line attributes the failure to its
     // channel even after the map entry is gone.
-    let key = port_key(port);
     let completion = RcBlock::new(move |error: *mut AnyObject| {
         if error.is_null() {
             return;
@@ -322,6 +337,11 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                 }
                 borrowed.get(&key).map(|state| state.extension_id.clone())
             });
+            let queued = PENDING_CHANNEL_EVENTS
+                .with(|slot| slot.borrow_mut().remove(&key).unwrap_or_default());
+            for envelope in queued {
+                send_event_on_channel(key, envelope);
+            }
             log_channel(serde_json::json!({
                 "kind": "handshake",
                 "extensionId": extension_id,
@@ -356,6 +376,9 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                         .collect();
                     for other_key in &stale {
                         borrowed.remove(other_key);
+                        PENDING_CHANNEL_EVENTS.with(|slot| {
+                            slot.borrow_mut().remove(other_key);
+                        });
                         trace(&format!(
                             "superseded worker channel key={other_key} by key={key}"
                         ));
@@ -478,6 +501,10 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                     let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
                     let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     let sender_url = params.get("senderUrl").and_then(|v| v.as_str());
+                    let for_message = params
+                        .get("forMessage")
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(false);
                     (
                         Some(super::local_ports::connect(
                             key,
@@ -485,6 +512,7 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                             port_id,
                             name,
                             sender_url,
+                            for_message,
                         )),
                         None,
                     )
@@ -560,7 +588,7 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
             );
         }
     }
-    send_on_port(&port, tag, body);
+    send_on_port(key, &port, tag, body);
 }
 
 /// Answers one api.call whose reply was deferred past dispatch — currently
@@ -591,7 +619,7 @@ pub(super) fn reply_on_channel(key: usize, id: f64, outcome: Result<serde_json::
             body.insert("error".to_owned(), serde_json::Value::String(message));
         }
     }
-    send_on_port(&port, tag, body);
+    send_on_port(key, &port, tag, body);
 }
 
 fn handle_port_message(key: usize, message: *mut AnyObject) {
@@ -626,6 +654,9 @@ fn close_channel(key: usize) {
 }
 
 fn detach_channel(key: usize) {
+    PENDING_CHANNEL_EVENTS.with(|slot| {
+        slot.borrow_mut().remove(&key);
+    });
     CHANNELS.with(|slot| {
         if let Some(state) = slot.borrow_mut().remove(&key) {
             log_channel(serde_json::json!({
@@ -655,10 +686,8 @@ pub(super) fn connect_port(port: &AnyObject, context: &AnyObject) {
     };
     let host = host.map(|h| h.to_string()).unwrap_or_default();
 
-    trace(&format!(
-        "connect_port entered host={host} key={}",
-        port_key(port)
-    ));
+    let key = NEXT_CHANNEL_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    trace(&format!("connect_port entered host={host} key={key}"));
     log_channel(serde_json::json!({
         "kind": "delegate-connect",
         "host": host,
@@ -689,7 +718,6 @@ pub(super) fn connect_port(port: &AnyObject, context: &AnyObject) {
     let Some(retained_port) = retained_port else {
         return;
     };
-    let key = port_key(port);
     log_channel(serde_json::json!({
         "kind": "connect",
         "extensionId": extension_id,
