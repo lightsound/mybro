@@ -38,6 +38,13 @@ function mybroProbeFacts(contextKind) {
   facts.connectNative = runtime ? typeof runtime.connectNative : "no-runtime";
   facts.sendNativeMessage = runtime ? typeof runtime.sendNativeMessage : "no-runtime";
   facts.runtimeId = runtime && runtime.id ? runtime.id : null;
+  const browserRoot = typeof browser !== "undefined" ? browser : null;
+  const browserRuntime = browserRoot && browserRoot.runtime ? browserRoot.runtime : null;
+  facts.browserType = typeof browser;
+  facts.browserInstall = shim ? (shim.browserInstall || null) : null;
+  facts.browserConnectIsShim = browserRuntime ? !!(browserRuntime.connect && browserRuntime.connect.__mybroShimPort) : null;
+  facts.browserOnConnectInterposed = browserRuntime && browserRuntime.onConnect ? !!(browserRuntime.onConnect.addListener && browserRuntime.onConnect.addListener.__mybroInterposed) : null;
+  facts.browserRuntimeSameAsChrome = browserRuntime && runtime ? browserRuntime === runtime : null;
   facts.localPortsInstall = shim ? (shim.localPortsInstall || null) : null;
   facts.connectIsShim = runtime ? !!(runtime.connect && runtime.connect.__mybroShimPort) : null;
   facts.onConnectType = runtime ? typeof runtime.onConnect : null;
@@ -415,7 +422,26 @@ try {
   chrome.runtime.onConnect.addListener(function (port) {
     if (!port || typeof port.name !== "string" || port.name.indexOf("probe-port") !== 0) return;
     const counts = {};
-    mybroWorkerMsgReport({ kind: "worker-onconnect", portName: port.name });
+    const senderFacts = (function (sender) {
+      if (!sender || typeof sender !== "object") return { present: false };
+      return {
+        present: true,
+        id: sender.id || null,
+        url: sender.url || null,
+        frameId: typeof sender.frameId === "number" ? sender.frameId : null,
+        documentId: sender.documentId || null,
+        tabId: sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : null,
+        tabUrl: sender.tab && typeof sender.tab.url === "string" ? sender.tab.url : null,
+      };
+    })(port.sender);
+    mybroWorkerMsgReport({ kind: "worker-onconnect", portName: port.name, sender: senderFacts });
+    if (port.name === "probe-port-content") {
+      mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+        kind: "worker-content-sender",
+        portName: port.name,
+        sender: senderFacts,
+      });
+    }
     // Independent transport: the echo channel is exactly what a broken
     // delivery path would silence, so the connect arrival also beacons —
     // its absence then isolates the break to before the listener.
@@ -443,6 +469,49 @@ try {
   mybroWorkerMsgReport(regFacts);
 } catch (error) {
   mybroWorkerMsgReport({ kind: "worker-onconnect-registration-threw", error: String(error) });
+}
+
+// Native-plane connect visibility: the content bridge rides a raw native
+// port whose arrival the shim's logical evidence cannot distinguish from a
+// dropped hello. Listening on the captured native object is additive
+// measurement only — the shim's own bridge listener stays the owner of
+// every packet.
+try {
+  const shimForNative = globalThis.__mybroShimCore;
+  const nativeRuntime = shimForNative && shimForNative.nativeRuntime;
+  // The interposed addListener routes runtime.onConnect registrations into
+  // the shim plane, which would measure brokered connects instead of native
+  // arrivals — the exact opposite of this diagnostic. The pristine original
+  // rides the interposed method as __mybroUnwrapped.
+  const nativeOnConnectAdd = nativeRuntime && nativeRuntime.onConnect &&
+    (nativeRuntime.onConnect.addListener.__mybroUnwrapped || nativeRuntime.onConnect.addListener);
+  if (nativeRuntime && nativeRuntime.onConnect && typeof nativeOnConnectAdd === "function") {
+    nativeOnConnectAdd.call(nativeRuntime.onConnect, function (port) {
+      mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+        kind: "worker-native-onconnect",
+        portName: port && port.name,
+        workerStartedAt: workerStartedAt,
+      });
+    });
+    mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+      kind: "worker-native-registration",
+      registered: true,
+      workerStartedAt: workerStartedAt,
+    });
+  } else {
+    mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+      kind: "worker-native-registration",
+      registered: false,
+      nativeRuntimeType: typeof nativeRuntime,
+      workerStartedAt: workerStartedAt,
+    });
+  }
+} catch (error) {
+  mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+    kind: "worker-native-registration",
+    registered: false,
+    error: String(error),
+  });
 }
 
 // Event listeners register at top level, the shape real extensions and

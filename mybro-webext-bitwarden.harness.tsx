@@ -282,7 +282,30 @@ function collectProblems(evidence: Record<string, unknown>): string[] {
   // evidence lines this round, not failures.
   if (evidence.installError) problems.push(`install: ${evidence.installError}`);
   if (evidence.contextLoaded !== true) problems.push("the bitwarden context never loaded");
+  const finalErrors = (evidence.finalErrorFacts || {}) as Record<string, unknown>;
+  if (finalErrors.connectListenerError === true) {
+    problems.push("runtime.connect still hits the empty native listener registry");
+  }
   return problems;
+}
+
+
+function popupEvidence(evidence: Record<string, unknown>): Record<string, unknown> {
+  const v = (key: string) => evidence[key] ?? null;
+  return {
+    actionState: v("actionState"),
+    error: v("actionError"),
+    openError: v("popupOpenError"),
+    handshake: v("popupHandshake"),
+    traffic: v("popupTraffic"),
+    recovery: v("popupRecovery"),
+    recoveryRestart: v("popupRecoveryRestart"),
+    finalTraffic: v("popupFinalTraffic"),
+    finalKinds: v("popupFinalKinds"),
+    errors: v("popupErrors"),
+    errorFacts: v("finalErrorFacts"),
+    actionStateAfter: v("actionStateAfter"),
+  };
 }
 
 // The census report is pure data: one helper reads evidence keys, one loop

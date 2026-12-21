@@ -149,6 +149,22 @@ function assertContextFacts(facts: Record<string, unknown>, context: string, pro
   expect("symbolAsyncDispose", (v) => v === "symbol", "'symbol'");
   expect("ua", (v) => typeof v === "string" && v.includes(" Chrome/"), "a Chrome-shaped UA");
   expect("userAgentData", (v) => !!v && typeof v === "object", "present");
+  // WebKit hands the same namespace root to browser and chrome, while real
+  // extensions feature-detect browser first. The root must never be wrapped:
+  // WebKit discovers a context's event listeners by walking the global
+  // browser — else chrome — and skips the context for all native event
+  // delivery when neither is its own namespace object (Lilo's WEBKIT-GAPS 2;
+  // probe-confirmed on this WebKit in the chrome-fixed6 control run, where a
+  // verifiably registered native onConnect listener never fired while both
+  // globals were proxied). The correct shape is therefore: browser stays the
+  // native object, and the shim interposes on the shared prototype — so
+  // browser.runtime.connect IS the shim implementation while browser.runtime
+  // is NOT the chrome shim view.
+  expect("browserType", (v) => v === "object", "'object'");
+  expect("browserInstall", (v) => v === "browser-native-shimmed", "'browser-native-shimmed'");
+  expect("browserConnectIsShim", (v) => v === true, "true");
+  expect("browserOnConnectInterposed", (v) => v === true, "true");
+  expect("browserRuntimeSameAsChrome", (v) => v === false, "false (browser stays native; chrome is the shim view)");
   if (context === "content") {
     // Chrome never exposes connectNative to content scripts; its absence is
     // the correct shape, and the channel echo is unreachable there by design.
@@ -244,6 +260,21 @@ async function measureContent(evidence: Record<string, unknown>) {
   const contentBeacon = [...beacons].reverse().find(isContentBeacon);
   evidence.contentFacts = contentFactsOf(contentBeacon);
   evidence.contentBeaconKinds = beacons.map((beacon) => beacon.kind);
+  const portBeacons = await pollUntil(
+    readBeacons,
+    (entries) => entries.some((beacon) => beacon.kind === "content-port-summary"),
+    36_000,
+    200,
+  ).catch((error) => {
+    evidence.contentPortError = errorMessage(error);
+    return readBeacons();
+  });
+  evidence.contentPortSummary = [...portBeacons].reverse().find((beacon) => beacon.kind === "content-port-summary") || null;
+  evidence.workerContentSender = [...portBeacons].reverse().find((beacon) => beacon.kind === "worker-content-sender") || null;
+  evidence.contentPoke = [...portBeacons].reverse().find((beacon) => beacon.kind === "content-poke-returned") || null;
+  evidence.contentPortBeaconKinds = portBeacons
+    .filter((beacon) => String(beacon.kind || "").includes("port"))
+    .map((beacon) => beacon.kind);
 
   // webNavigation measurement: the first target load happens before the
   // worker exists, and every later same-url load reports only the loading
@@ -1094,6 +1125,52 @@ function roundtripProblems(roundtrip: Record<string, unknown> | null): string[] 
   return problems;
 }
 
+function contentPortReplyProblems(replies: Array<Record<string, unknown>>): string[] {
+  const problems: string[] = [];
+  check(problems, replies.length === 2, `content port: expected exactly two replies, got ${replies.length}: ${JSON.stringify(replies)}`);
+  if (replies.length === 0) return problems;
+  check(problems, replies[0]?.replyTo === 1 && replies[0]?.times === 1, `content port: first reply is not exactly-once n=1: ${JSON.stringify(replies[0])}`);
+  if (replies.length < 2) return problems;
+  check(problems, replies[1]?.replyTo === 2 && replies[1]?.times === 1, `content port: second reply is not exactly-once n=2: ${JSON.stringify(replies[1])}`);
+  return problems;
+}
+
+function contentSenderProblems(senderBeacon: Record<string, unknown> | null): string[] {
+  const problems: string[] = [];
+  if (!senderBeacon) {
+    return ["content port: the worker-side sender-shape report never arrived"];
+  }
+  const sender = (senderBeacon.sender || {}) as Record<string, unknown>;
+  check(problems, sender.present === true, `content port: worker port sender missing: ${JSON.stringify(sender)}`);
+  check(problems, typeof sender.tabId === "number", `content port: sender.tab.id missing or nonnumeric: ${JSON.stringify(sender)}`);
+  check(problems, typeof sender.frameId === "number", `content port: sender.frameId missing or nonnumeric: ${JSON.stringify(sender)}`);
+  check(problems, typeof sender.id === "string" && sender.id.length > 0, `content port: sender.id missing: ${JSON.stringify(sender)}`);
+  return problems;
+}
+
+function contentPokeProblems(poke: Record<string, unknown> | null): string[] {
+  if (!poke) return ["content sendMessage: the worker poke never returned"];
+  const problems: string[] = [];
+  check(problems, poke.pong === true, `content sendMessage: worker poke did not answer pong: ${JSON.stringify(poke)}`);
+  return problems;
+}
+
+function contentPortProblems(evidence: Record<string, unknown>): string[] {
+  const summary = evidence.contentPortSummary as Record<string, unknown> | null;
+  const problems = !summary
+    ? [`content port: summary never arrived: ${String(evidence.contentPortError || "no error captured")}`]
+    : (() => {
+        const replies = Array.isArray(summary.replies) ? summary.replies as Array<Record<string, unknown>> : [];
+        const portProblems = contentPortReplyProblems(replies)
+          .concat(contentSenderProblems((evidence.workerContentSender || null) as Record<string, unknown> | null));
+        const kinds = (evidence.contentPortBeaconKinds || []) as unknown[];
+        check(portProblems, !kinds.includes("content-port-connect-threw"), "content port: connect threw in the content script");
+        check(portProblems, !kinds.includes("content-port-disconnect"), "content port: disconnected inside the measurement window");
+        return portProblems;
+      })();
+  return problems.concat(contentPokeProblems((evidence.contentPoke || null) as Record<string, unknown> | null));
+}
+
 function contentProblems(facts: Record<string, unknown>): string[] {
   if (Object.keys(facts).length === 0) return ["content facts never arrived over the channel"];
   const problems: string[] = [];
@@ -1361,6 +1438,7 @@ function collectProblems(evidence: Record<string, unknown>): string[] {
   return problems
     .concat(roundtripProblems(roundtrip))
     .concat(contentProblems((evidence.contentFacts || {}) as Record<string, unknown>))
+    .concat(contentPortProblems(evidence))
     .concat(messagingProblems(evidence))
     .concat(lifetimeProblems(evidence))
     .concat(offscreenProblems(evidence))

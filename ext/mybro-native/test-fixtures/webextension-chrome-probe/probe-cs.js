@@ -31,6 +31,13 @@ function mybroProbeFacts(contextKind) {
   facts.connectNative = runtime ? typeof runtime.connectNative : "no-runtime";
   facts.sendNativeMessage = runtime ? typeof runtime.sendNativeMessage : "no-runtime";
   facts.runtimeId = runtime && runtime.id ? runtime.id : null;
+  const browserRoot = typeof browser !== "undefined" ? browser : null;
+  const browserRuntime = browserRoot && browserRoot.runtime ? browserRoot.runtime : null;
+  facts.browserType = typeof browser;
+  facts.browserInstall = shim ? (shim.browserInstall || null) : null;
+  facts.browserConnectIsShim = browserRuntime ? !!(browserRuntime.connect && browserRuntime.connect.__mybroShimPort) : null;
+  facts.browserOnConnectInterposed = browserRuntime && browserRuntime.onConnect ? !!(browserRuntime.onConnect.addListener && browserRuntime.onConnect.addListener.__mybroInterposed) : null;
+  facts.browserRuntimeSameAsChrome = browserRuntime && runtime ? browserRuntime === runtime : null;
   return facts;
 }
 
@@ -76,15 +83,80 @@ try {
 // Poke the worker: an MV3 worker starts when a message is delivered to it,
 // so the probe does not depend on whether WebKit auto-starts workers at load.
 try {
-  chrome.runtime.sendMessage({ type: "mybro-probe-poke" }, function () {
+  chrome.runtime.sendMessage({ type: "mybro-probe-poke" }, function (response) {
     mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
       kind: "content-poke-returned",
+      pong: !!(response && response.pong),
       lastError: chrome.runtime.lastError ? chrome.runtime.lastError.message : null,
     });
   });
 } catch (error) {
   mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "content-poke-threw", error: String(error) });
 }
+
+// M9 round-5 content-port measurement: the first post is deliberately made
+// before any connection handshake could complete, reproducing the native
+// drop/duplicate shape the shim bridge exists to correct. The worker echoes
+// n/count back; the summary is the harness oracle for exactly-once ordered
+// delivery in both directions.
+(function () {
+  try {
+    const port = chrome.runtime.connect({ name: "probe-port-content" });
+    const replies = [];
+    let summarySent = false;
+    const sendSummary = function () {
+      if (summarySent) return;
+      summarySent = true;
+      mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+        kind: "content-port-summary",
+        replies: replies,
+        replyCount: replies.length,
+      });
+      // The measurement must not become a keepalive: native open ports are
+      // one of WebKit's worker-lifetime inputs, and the later zombie/wake
+      // phases measure lifecycle without a content-port-held worker.
+      try { port.disconnect(); } catch (_) { /* already closed */ }
+    };
+    port.onMessage.addListener(function (message) {
+      replies.push({
+        replyTo: message && message.replyTo,
+        times: message && message.times,
+        workerStartedAt: message && message.workerStartedAt,
+      });
+      mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+        kind: "content-port-reply",
+        replyTo: message && message.replyTo,
+        times: message && message.times,
+        workerStartedAt: message && message.workerStartedAt,
+      });
+      if (replies.length === 2) setTimeout(sendSummary, 50);
+    });
+    port.onDisconnect.addListener(function () {
+      mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+        kind: "content-port-disconnect",
+        lastError: chrome.runtime.lastError ? String(chrome.runtime.lastError.message || chrome.runtime.lastError) : null,
+        replies: replies,
+      });
+    });
+    port.postMessage({ n: 1 });
+    setTimeout(function () {
+      try {
+        port.postMessage({ n: 2 });
+      } catch (error) {
+        mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "content-port-post2-threw", error: String(error) });
+      }
+    }, 800);
+    // The window covers the broker's measured zombie ladder (~14 s in the
+    // fixed4 run) with margin: a connect issued seconds before the worker's
+    // death is delivered by the recovery generation, and exactly-once ordered
+    // delivery through that recovery is precisely what this measurement
+    // proves. Healthy shapes finish in milliseconds on the early path above;
+    // only failure shapes pay the full window.
+    setTimeout(sendSummary, 32000);
+  } catch (error) {
+    mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "content-port-connect-threw", error: String(error) });
+  }
+})();
 
 // M9 sender-shape measurement: ask the worker what sender it sees for this
 // content script's native sendMessage, then beacon the answer verbatim.

@@ -31,6 +31,13 @@ function mybroProbeFacts(contextKind) {
   facts.connectNative = runtime ? typeof runtime.connectNative : "no-runtime";
   facts.sendNativeMessage = runtime ? typeof runtime.sendNativeMessage : "no-runtime";
   facts.runtimeId = runtime && runtime.id ? runtime.id : null;
+  const browserRoot = typeof browser !== "undefined" ? browser : null;
+  const browserRuntime = browserRoot && browserRoot.runtime ? browserRoot.runtime : null;
+  facts.browserType = typeof browser;
+  facts.browserInstall = shim ? (shim.browserInstall || null) : null;
+  facts.browserConnectIsShim = browserRuntime ? !!(browserRuntime.connect && browserRuntime.connect.__mybroShimPort) : null;
+  facts.browserOnConnectInterposed = browserRuntime && browserRuntime.onConnect ? !!(browserRuntime.onConnect.addListener && browserRuntime.onConnect.addListener.__mybroInterposed) : null;
+  facts.browserRuntimeSameAsChrome = browserRuntime && runtime ? browserRuntime === runtime : null;
   facts.localPortsInstall = shim ? (shim.localPortsInstall || null) : null;
   facts.connectIsShim = runtime ? !!(runtime.connect && runtime.connect.__mybroShimPort) : null;
   facts.onConnectType = runtime ? typeof runtime.onConnect : null;

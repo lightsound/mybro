@@ -100,6 +100,18 @@
   const TIMEOUT_MS = 30000;
   const isWorker = typeof globalThis.ServiceWorkerGlobalScope === 'function' &&
     globalThis instanceof globalThis.ServiceWorkerGlobalScope;
+  const isExtensionScheme = (function () {
+    try {
+      return /^(chrome|webkit)-extension:$/.test(String(typeof location !== 'undefined' ? location.protocol : ''));
+    } catch (_) {
+      return false;
+    }
+  })();
+  // Content-script isolated worlds deliberately have no magic channel: Chrome
+  // exposes no connectNative there either. They still need the port surface,
+  // but browser-owned channel-backed namespaces must not appear in them.
+  const isContentScript = !isWorker && !isExtensionScheme;
+  const browserChannelContext = isWorker || isExtensionScheme;
   // High bits random per context: WebKit numbers ports per process, so a
   // colliding number from another context must not deliver here (Lilo's
   // WEBKIT-GAPS 89 workaround, simplified: messages are stamped, foreign
@@ -109,6 +121,55 @@
   let port = null;
   const pending = new Map();
   const eventListeners = new Map(); // "namespace.event" -> Set<fn>
+
+  // Gap-2 shape (Lilo's WEBKIT-GAPS 2, probe-confirmed on this WebKit in the
+  // chrome-fixed6 run): WebKit discovers a context's event listeners by
+  // walking the global `browser` — else `chrome` — and skips the context for
+  // ALL native event delivery when neither is its own namespace object. The
+  // browser root therefore must never be wrapped; the shim interposes on the
+  // shared prototype instead. Because the prototype methods are what the
+  // shim's own internals resolve too, the pristine natives are captured
+  // before any patching and every internal use goes through them.
+  const pristineNative = {
+    connect: null,
+    sendMessage: null,
+    onConnectAdd: null,
+    onConnectRemove: null,
+    onMessageAdd: null,
+    onMessageRemove: null,
+  };
+  // WebKit recreates a collected namespace member or event object without
+  // the shim's patches while its namespace lives (Lilo-measured); the
+  // interposed objects are pinned so identity — and with it the patches —
+  // survives collection.
+  const keptNativeObjects = new Set();
+  function capturePristineNatives(nativeRuntime) {
+    if (!nativeRuntime) return;
+    if (!pristineNative.connect && typeof nativeRuntime.connect === 'function' && !nativeRuntime.connect.__mybroShimPort) {
+      pristineNative.connect = nativeRuntime.connect;
+    }
+    if (!pristineNative.sendMessage && typeof nativeRuntime.sendMessage === 'function' && !nativeRuntime.sendMessage.__mybroShimSendMessage) {
+      pristineNative.sendMessage = nativeRuntime.sendMessage;
+    }
+    const onConnect = nativeRuntime.onConnect;
+    if (onConnect) {
+      if (!pristineNative.onConnectAdd && typeof onConnect.addListener === 'function' && !onConnect.addListener.__mybroInterposed) {
+        pristineNative.onConnectAdd = onConnect.addListener;
+      }
+      if (!pristineNative.onConnectRemove && typeof onConnect.removeListener === 'function' && !onConnect.removeListener.__mybroInterposed) {
+        pristineNative.onConnectRemove = onConnect.removeListener;
+      }
+    }
+    const onMessage = nativeRuntime.onMessage;
+    if (onMessage) {
+      if (!pristineNative.onMessageAdd && typeof onMessage.addListener === 'function' && !onMessage.addListener.__mybroInterposed) {
+        pristineNative.onMessageAdd = onMessage.addListener;
+      }
+      if (!pristineNative.onMessageRemove && typeof onMessage.removeListener === 'function' && !onMessage.removeListener.__mybroInterposed) {
+        pristineNative.onMessageRemove = onMessage.removeListener;
+      }
+    }
+  }
 
   // Worker idle lifecycle, Lilo's measured shape: below Chrome's 30 s so a
   // worker WebKit started unloads at WebKit's first idle check as in Chrome.
@@ -234,12 +295,24 @@
   if (isWorker && typeof BroadcastChannel === 'function') {
     try {
       const reconnect = new BroadcastChannel('mybro-reconnect');
-      reconnect.onmessage = function () {
+      reconnect.onmessage = function (event) {
         try {
-          // The browser nudges only after delivery is already in doubt. In the
-          // idle-close shape port is null; in the zombie shape it still exists
-          // even though the process stopped answering it, so the revive signal
-          // must replace that channel rather than accepting it as proof of life.
+          // The two nudge intents share this broadcast but demand opposite
+          // responses, and the broadcast reaches whatever worker hears it —
+          // not the one the broker had in mind. A wake nudge fires when the
+          // broker sees no channel at all, so the worker simply opens one if
+          // absent; dropping a channel that already works is measurably
+          // harmful (chrome-fixed7: the wake posted ahead of startup landed
+          // right after the fresh handshake, and the drop tore down every
+          // port the flush had just delivered). A revive nudge follows a
+          // zombie declaration: in the zombie shape the channel still exists
+          // even though the process stopped answering it, so the revive
+          // signal must replace that channel rather than accepting it as
+          // proof of life.
+          if ((event && event.data) !== 'revive') {
+            if (!port) connect();
+            return;
+          }
           if (port) {
             try { port.disconnect(); } catch (_) { /* a zombie need not answer its own close */ }
             handleDisconnect();
@@ -364,18 +437,22 @@
   // shim before WebKit has exposed chrome.runtime there, while tab-hosted
   // pages already have it. Installation therefore retries briefly — the
   // diagnostic string records exactly which path reality took.
-  if (!installGetContexts()) {
-    let attempts = 0;
-    const retry = function () {
-      attempts += 1;
-      if (installGetContexts()) {
-        api.getContextsInstall += ':after-' + attempts + '-retries';
-        return;
-      }
-      if (attempts < 24) setTimeout(retry, 25 * attempts);
-      else api.getContextsInstall = 'gave-up:' + api.getContextsInstall;
-    };
-    setTimeout(retry, 0);
+  if (browserChannelContext) {
+    if (!installGetContexts()) {
+      let attempts = 0;
+      const retry = function () {
+        attempts += 1;
+        if (installGetContexts()) {
+          api.getContextsInstall += ':after-' + attempts + '-retries';
+          return;
+        }
+        if (attempts < 24) setTimeout(retry, 25 * attempts);
+        else api.getContextsInstall = 'gave-up:' + api.getContextsInstall;
+      };
+      setTimeout(retry, 0);
+    }
+  } else {
+    api.getContextsInstall = 'skipped-content-context';
   }
 
   // --- 5. runtime.connect / onConnect local ports ------------------------
@@ -384,10 +461,12 @@
   // disconnects and cross-process id collisions on top), so between
   // extension pages and the worker the shim owns the port layer and the
   // browser's broker relays it — exactly the division Lilo ships. Content
-  // scripts keep WebKit's native ports: no magic channel exists there, and
-  // Bitwarden's content scripts never open ports. The replacement is
-  // deliberate rather than absence-gated: the native implementation is the
-  // thing being fixed.
+  // scripts cannot join that channel directly because they have no
+  // connectNative; they instead get a sequenced shim Port over one native
+  // transport port, while the worker bridges that transport into the same
+  // shim-space onConnect event extension code already uses. The replacement
+  // is deliberate rather than absence-gated: the native implementation is
+  // the thing being corrected.
   function shimEvent() {
     const listeners = new Set();
     return {
@@ -404,14 +483,7 @@
     };
   }
 
-  const isExtensionScheme = (function () {
-    try {
-      return /^(chrome|webkit)-extension:$/.test(String(typeof location !== 'undefined' ? location.protocol : ''));
-    } catch (_) {
-      return false;
-    }
-  })();
-  const localPortContext = isWorker || isExtensionScheme;
+  const localPortContext = browserChannelContext || isContentScript;
 
   function documentUrl() {
     try {
@@ -424,16 +496,69 @@
     const portsById = new Map();
     let nextPort = 1;
     const onConnectEvent = shimEvent();
+    // runtime.onMessage keeps two audiences at once. Native registration
+    // must still reach WebKit so content scripts' native sendMessage wake
+    // path sees a listener, while the shim needs the same listener list to
+    // dispatch browser-brokered messages that never touch WebKit's broken
+    // startup path. The wrapper below therefore mirrors every registration
+    // into both planes instead of replacing the native event.
+    const onMessageListeners = new Set();
+    let onMessageEvent = null;
+    const runtimeMessagePrefix = '\u0000mybro-runtime-message-v1:';
+    let internalRuntimeMessageHandler = null;
+    function isRuntimeMessagePortName(name) {
+      return typeof name === 'string' && name.indexOf(runtimeMessagePrefix) === 0;
+    }
+    function fireOnConnect(port) {
+      if (port && isRuntimeMessagePortName(port.name)) {
+        if (internalRuntimeMessageHandler) internalRuntimeMessageHandler(port);
+        else {
+          try { port.disconnect(); } catch (_) { /* already closed */ }
+        }
+        return;
+      }
+      onConnectEvent._fire([port], null);
+    }
 
     // The worker event buffer: broker-pushed events can arrive mid-eval —
     // the handshake completes and flushes while the vendor file is still
     // running — and a listener that does not exist yet is a dropped event.
     // Everything fanout-shaped therefore funnels through enqueueOrRun,
-    // which holds events until the worker wrapper marks eval done (or the
-    // first listener registration, whichever is earlier); pages never
-    // buffer because their listeners register before any push can arrive.
+    // which holds events until the worker wrapper marks eval done. Pages have
+    // no exact eval-completion signal; the one-shot message transport holds
+    // only its own requests until the document-boot boundary below instead.
     const eventBuffer = [];
     let eventsOpen = !isWorker;
+    // Extension pages have no wrapper-generated eval completion signal the
+    // way workers do. Until initial document evaluation settles, an empty
+    // listener report is only boot evidence, never authoritative absence;
+    // Chrome's registration race lives exactly in that interval.
+    // DOMContentLoaded is the closest page boundary because classic, deferred
+    // and module scripts have all run by then; the fallback timer bounds the
+    // unknown state if the event itself is missed.
+    let pageBootComplete = isWorker || !browserChannelContext;
+    const pageBootTasks = [];
+    const runWhenPageBootSettles = function (fn) {
+      if (pageBootComplete) fn();
+      else pageBootTasks.push(fn);
+    };
+    const markPageBootComplete = function () {
+      if (pageBootComplete) return;
+      pageBootComplete = true;
+      reportListeners();
+      while (pageBootTasks.length) pageBootTasks.shift()();
+    };
+    if (!pageBootComplete) {
+      try {
+        if (typeof document !== 'undefined' && (document.readyState === 'interactive' || document.readyState === 'complete')) {
+          setTimeout(markPageBootComplete, 0);
+        } else if (typeof window !== 'undefined' && window.addEventListener) {
+          window.addEventListener('DOMContentLoaded', markPageBootComplete, { once: true });
+          window.addEventListener('load', markPageBootComplete, { once: true });
+        }
+      } catch (_) { /* the bounded fallback below still settles the report */ }
+      setTimeout(markPageBootComplete, 2000);
+    }
     const dispatchBufferedEvents = function () {
       if (eventsOpen) return;
       eventsOpen = true;
@@ -456,6 +581,7 @@
     function fireDisconnect(port, lastErrorMessage) {
       if (!portsById.has(port._portId)) {
         // Already torn down locally; a second disconnect is a no-op.
+        return;
       }
       portsById.delete(port._portId);
       port._dead = true;
@@ -463,7 +589,17 @@
       port.onDisconnect._fire([port], port);
     }
 
-    function createPort(name, portId, sender) {
+    function createPort(name, portId, sender, transport) {
+      const postTransport = transport && transport.postMessage || function (message) {
+        // Fire-and-forget with the channel's FIFO carrying the ordering;
+        // a rejected call means the broker or channel is gone, which is
+        // indistinguishable from the far end closing — the disconnect
+        // event that follows is the honest signal, so nothing else fires.
+        api.call('runtime', 'portMessage', { portId: portId, message: message }).catch(function () {});
+      };
+      const disconnectTransport = transport && transport.disconnect || function () {
+        api.call('runtime', 'portDisconnect', { portId: portId }).catch(function () {});
+      };
       const port = {
         name: name,
         sender: sender,
@@ -475,26 +611,321 @@
           if (port._dead) {
             throw new Error('Attempting to use a disconnected port object');
           }
-          // Fire-and-forget with the channel's FIFO carrying the ordering;
-          // a rejected call means the broker or channel is gone, which is
-          // indistinguishable from the far end closing — the disconnect
-          // event that follows is the honest signal, so nothing else fires.
-          api.call('runtime', 'portMessage', { portId: portId, message: message }).catch(function () {});
+          postTransport(message);
         },
         disconnect: function () {
           if (port._dead) return;
           port._dead = true;
           portsById.delete(portId);
-          api.call('runtime', 'portDisconnect', { portId: portId }).catch(function () {});
+          disconnectTransport();
           // Chrome: a port's own disconnect() never fires its onDisconnect.
         },
       };
       return port;
     }
 
+    // Content-script bridge. The content world cannot open the browser-owned
+    // magic channel (Chrome likewise exposes no connectNative there), so one
+    // native runtime port is the transport and the shim owns the Chrome port
+    // semantics around it: a bounded connect handshake covers WebKit's
+    // measured pre-connect drop window, application messages carry per-side
+    // sequence numbers so native duplication cannot deliver twice, and the
+    // worker forwards the accepted connection into the same shim onConnect
+    // event extension pages already use. The native port is never exposed to
+    // extension code.
+    const CONTENT_BRIDGE_MARK = 'mybro-content-port-v1';
+
+    function copyJsonish(value, depth) {
+      if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        return value;
+      }
+      if (!value || typeof value !== 'object' || depth > 4) return undefined;
+      try {
+        return JSON.parse(JSON.stringify(value));
+      } catch (_) {
+        return undefined;
+      }
+    }
+
+    function copySenderShape(sender, fallbackUrl) {
+      if (!sender || typeof sender !== 'object') {
+        return fallbackUrl ? { url: fallbackUrl } : undefined;
+      }
+      const copy = {};
+      const cloned = copyJsonish(sender, 0);
+      if (cloned && typeof cloned === 'object') {
+        Object.keys(cloned).forEach(function (key) { copy[key] = cloned[key]; });
+      }
+      ['id', 'url', 'frameId', 'documentId'].forEach(function (key) {
+        try {
+          const value = sender[key];
+          if (typeof value === 'string' || typeof value === 'number') copy[key] = value;
+        } catch (_) { /* host-object getters are best-effort */ }
+      });
+      try {
+        if (sender.tab && typeof sender.tab === 'object') {
+          const tab = copyJsonish(sender.tab, 0) || {};
+          ['id', 'index', 'windowId', 'groupId'].forEach(function (key) {
+            try {
+              if (typeof sender.tab[key] === 'number') tab[key] = sender.tab[key];
+            } catch (_) { /* same */ }
+          });
+          ['active', 'audible', 'discarded', 'frozen', 'highlighted', 'incognito', 'pinned', 'selected'].forEach(function (key) {
+            try {
+              if (typeof sender.tab[key] === 'boolean') tab[key] = sender.tab[key];
+            } catch (_) { /* same */ }
+          });
+          ['status', 'title', 'url'].forEach(function (key) {
+            try {
+              if (typeof sender.tab[key] === 'string') tab[key] = sender.tab[key];
+            } catch (_) { /* same */ }
+          });
+          copy.tab = tab;
+        }
+      } catch (_) { /* sender.tab absence is tolerated */ }
+      if (!copy.url && fallbackUrl) copy.url = fallbackUrl;
+      return Object.keys(copy).length > 0 ? copy : undefined;
+    }
+
+    function contentPacket(type, token, extra) {
+      const packet = extra || {};
+      packet[CONTENT_BRIDGE_MARK] = true;
+      packet.type = type;
+      packet.token = token;
+      return packet;
+    }
+
+    function isContentPacket(packet) {
+      return !!(packet && typeof packet === 'object' && packet[CONTENT_BRIDGE_MARK] === true);
+    }
+
+    function makeSequencedInbound() {
+      return { next: 1, buffered: {} };
+    }
+
+    function acceptSequenced(inbound, packet, deliver) {
+      const sequence = typeof packet.sequence === 'number' ? packet.sequence : -1;
+      if (sequence < 1 || sequence < inbound.next) return;
+      if (sequence > inbound.next) {
+        inbound.buffered[sequence] = packet;
+        return;
+      }
+      deliver(packet.message);
+      inbound.next += 1;
+      while (inbound.buffered[inbound.next]) {
+        const buffered = inbound.buffered[inbound.next];
+        delete inbound.buffered[inbound.next];
+        deliver(buffered.message);
+        inbound.next += 1;
+      }
+    }
+
+    function createContentBridgePort(connectInfo, nativeRuntime) {
+      const name = connectInfo && typeof connectInfo.name === 'string' ? connectInfo.name : '';
+      const portId = 'cp-' + tag + '-' + (nextPort += 1);
+      // The pristine capture, never the property chain: the interposed
+      // connect is the shim itself, and resolving it here would recurse.
+      const nativeConnect = pristineNative.connect || (nativeRuntime && nativeRuntime.connect);
+      if (typeof nativeConnect !== 'function' || nativeConnect.__mybroShimPort) {
+        throw new Error('runtime.connect is unavailable in this content script');
+      }
+      const nativePort = nativeConnect.call(nativeRuntime, { name: name });
+      const state = {
+        ready: false,
+        helloAttempts: 0,
+        pendingOut: [],
+        outboundSequence: 0,
+        inbound: makeSequencedInbound(),
+      };
+      let logical = null;
+      const postPacket = function (packet) {
+        try {
+          nativePort.postMessage(packet);
+          return true;
+        } catch (_) {
+          return false;
+        }
+      };
+      const transport = {
+        postMessage: function (message) {
+          state.outboundSequence += 1;
+          const packet = contentPacket('message', portId, {
+            sequence: state.outboundSequence,
+            message: message,
+          });
+          // Queueing until the handshake ack is what removes WebKit's
+          // measured pre-connect delivery race without relying on native
+          // FIFO before the worker endpoint exists.
+          if (!state.ready) state.pendingOut.push(packet);
+          else postPacket(packet);
+        },
+        disconnect: function () {
+          postPacket(contentPacket('disconnect', portId));
+          try { nativePort.disconnect(); } catch (_) { /* already closed */ }
+        },
+      };
+      logical = createPort(name, portId, undefined, transport);
+      portsById.set(portId, logical);
+
+      const hello = contentPacket('hello', portId, {
+        name: name,
+        senderUrl: documentUrl(),
+      });
+      const sendHello = function () {
+        if (logical._dead || state.ready) return;
+        state.helloAttempts += 1;
+        postPacket(hello);
+        // Thirty seconds is still bounded, but long enough for the broker's
+        // measured zombie ladder (probe, supervised nudge, kill and reload)
+        // when another extension context is what supplies the recovery demand.
+        if (state.helloAttempts < 60) {
+          setTimeout(sendHello, 500);
+        } else {
+          fireDisconnect(logical, 'Receiving end does not exist');
+          try { nativePort.disconnect(); } catch (_) { /* already closed */ }
+        }
+      };
+
+      nativePort.onMessage.addListener(function (packet) {
+        if (!isContentPacket(packet) || packet.token !== portId || logical._dead) return;
+        if (packet.type === 'ack') {
+          if (state.ready) return;
+          state.ready = true;
+          const pending = state.pendingOut.splice(0);
+          pending.forEach(function (queued) { postPacket(queued); });
+          return;
+        }
+        if (packet.type === 'refused') {
+          fireDisconnect(logical, typeof packet.reason === 'string' ? packet.reason : 'Receiving end does not exist');
+          try { nativePort.disconnect(); } catch (_) { /* already closed */ }
+          return;
+        }
+        if (packet.type === 'message') {
+          acceptSequenced(state.inbound, packet, function (message) {
+            logical.onMessage._fire([message, logical], logical);
+          });
+          return;
+        }
+        if (packet.type === 'disconnect') {
+          fireDisconnect(logical, null);
+        }
+      });
+      nativePort.onDisconnect.addListener(function () {
+        let lastError = null;
+        try {
+          lastError = nativeRuntime.lastError && nativeRuntime.lastError.message;
+        } catch (_) { /* lastError is diagnostic only */ }
+        fireDisconnect(logical, lastError || null);
+      });
+      setTimeout(sendHello, 0);
+      return logical;
+    }
+
+    function installWorkerContentBridge(nativeRuntime) {
+      if (!isWorker || !nativeRuntime || !nativeRuntime.onConnect) return;
+      // The bridge listener must land on the native event object itself:
+      // after the gap-2 interposition the property chain resolves to the
+      // shim-routed method, which would feed the bridge into the shim plane
+      // it is the transport for.
+      const nativeAddListener = pristineNative.onConnectAdd ||
+        (typeof nativeRuntime.onConnect.addListener === 'function' && !nativeRuntime.onConnect.addListener.__mybroInterposed
+          ? nativeRuntime.onConnect.addListener
+          : null);
+      if (!nativeAddListener) return;
+      nativeAddListener.call(nativeRuntime.onConnect, function (nativePort) {
+        if (!nativePort || !nativePort.onMessage) return;
+        const state = {
+          token: null,
+          helloSeen: false,
+          ackSent: false,
+          logical: null,
+          outboundSequence: 0,
+          inbound: makeSequencedInbound(),
+        };
+        const postPacket = function (packet) {
+          try {
+            nativePort.postMessage(packet);
+            return true;
+          } catch (_) {
+            return false;
+          }
+        };
+        const closeNative = function () {
+          try { nativePort.disconnect(); } catch (_) { /* already closed */ }
+        };
+        const completeHello = function (packet) {
+          if (state.helloSeen) {
+            if (state.ackSent) postPacket(contentPacket('ack', state.token));
+            return;
+          }
+          state.helloSeen = true;
+          state.token = packet.token;
+          const sender = copySenderShape(nativePort.sender, packet.senderUrl);
+          const transport = {
+            postMessage: function (message) {
+              state.outboundSequence += 1;
+              postPacket(contentPacket('message', state.token, {
+                sequence: state.outboundSequence,
+                message: message,
+              }));
+            },
+            disconnect: function () {
+              postPacket(contentPacket('disconnect', state.token));
+              closeNative();
+            },
+          };
+          const logical = createPort(
+            typeof packet.name === 'string' ? packet.name : '',
+            state.token,
+            sender,
+            transport,
+          );
+          state.logical = logical;
+          portsById.set(state.token, logical);
+          enqueueOrRun(function () {
+            if (logical._dead) return;
+            if (!isRuntimeMessagePortName(logical.name) && onConnectEvent._listeners.size === 0) {
+              portsById.delete(state.token);
+              logical._dead = true;
+              postPacket(contentPacket('refused', state.token, { reason: 'Receiving end does not exist' }));
+              closeNative();
+              return;
+            }
+            // The extension listener runs before the ack: posts made inside
+            // onConnect are sequenced behind it on the content side even if
+            // WebKit happens to deliver them first.
+            fireOnConnect(logical);
+            state.ackSent = true;
+            postPacket(contentPacket('ack', state.token));
+          });
+        };
+        nativePort.onMessage.addListener(function (packet) {
+          if (!isContentPacket(packet)) return;
+          if (packet.type === 'hello' && typeof packet.token === 'string') {
+            completeHello(packet);
+            return;
+          }
+          if (!state.logical || packet.token !== state.token || state.logical._dead) return;
+          if (packet.type === 'message') {
+            acceptSequenced(state.inbound, packet, function (message) {
+              state.logical.onMessage._fire([message, state.logical], state.logical);
+            });
+            return;
+          }
+          if (packet.type === 'disconnect') {
+            fireDisconnect(state.logical, null);
+          }
+        });
+        nativePort.onDisconnect.addListener(function () {
+          if (state.logical) fireDisconnect(state.logical, null);
+        });
+      });
+    }
+
     function reportListeners() {
       const events = [];
       if (onConnectEvent._listeners.size > 0) events.push('runtime.onConnect');
+      if (onMessageListeners.size > 0) events.push('runtime.onMessage');
       if (notificationsOnClicked._listeners.size > 0) events.push('notifications.onClicked');
       if (idleOnStateChanged._listeners.size > 0) events.push('idle.onStateChanged');
       api.call('runtime', 'reportListeners', {
@@ -504,7 +935,9 @@
         // The broker treats only a settled report as a negative answer. The
         // first onConnect registration is itself settlement for the connect
         // path; worker eval completion covers workers with no such listener.
-        bootComplete: !isWorker || eventsOpen || onConnectEvent._listeners.size > 0,
+        bootComplete: isWorker
+          ? eventsOpen || onConnectEvent._listeners.size > 0 || onMessageListeners.size > 0
+          : pageBootComplete,
       }).catch(function () {});
     }
 
@@ -698,23 +1131,174 @@
     function installLocalPorts() {
       const runtime = globalThis.chrome && chrome.runtime;
       if (!runtime) return false;
-      const implementation = function (connectInfo) {
-        const name = connectInfo && typeof connectInfo.name === 'string' ? connectInfo.name : '';
+      let nextRuntimeMessage = 1;
+
+      // Opens one brokered shim port and exposes the broker's connect answer
+      // alongside it. Extension-facing connect callers need only the port;
+      // the one-shot message transport below needs the endpoint count to
+      // know when every receiving context has answered "no response".
+      function openBrokerPort(name, extraParams) {
         const portId = 'lp-' + tag + '-' + (nextPort += 1);
         const port = createPort(name, portId, undefined);
         portsById.set(portId, port);
-        api.call('runtime', 'connect', {
+        const params = {
           portId: portId,
           name: name,
           senderUrl: documentUrl(),
-        }).then(function (result) {
-          if (result && result.failed) {
-            fireDisconnect(port, result.failed);
-          }
-        }).catch(function () {
-          fireDisconnect(port, 'the mybro channel is unavailable');
+        };
+        if (extraParams) {
+          Object.keys(extraParams).forEach(function (key) { params[key] = extraParams[key]; });
+        }
+        const outcome = new Promise(function (resolve, reject) {
+          api.call('runtime', 'connect', params).then(function (result) {
+            if (result && result.failed) {
+              fireDisconnect(port, result.failed);
+              resolve(result);
+              return;
+            }
+            resolve(result || {});
+          }).catch(function (error) {
+            fireDisconnect(port, 'the mybro channel is unavailable');
+            reject(error);
+          });
         });
-        return port;
+        return { port: port, outcome: outcome };
+      }
+
+      // One-shot runtime messages ride a short-lived internal shim port.
+      // This is the correction for the measured first-load black hole: the
+      // broker's connect path owns worker wake, queuing, zombie probing and
+      // ordered delivery, none of which native runtime.sendMessage reaches
+      // on this WebKit. The port itself is never exposed to extension
+      // onConnect listeners; it is only transport for this request.
+      function sendBrokeredRuntimeMessage(message) {
+        return new Promise(function (resolve, reject) {
+          const requestId = 'rm-' + tag + '-' + (nextRuntimeMessage += 1);
+          const opened = openBrokerPort(runtimeMessagePrefix + requestId, { forMessage: true });
+          const port = opened.port;
+          let expectedEndpoints = null;
+          let noneCount = 0;
+          let settled = false;
+
+          function closeTransport() {
+            if (!port._dead) {
+              try { port.disconnect(); } catch (_) { /* already closed */ }
+            }
+          }
+          function succeed(response) {
+            if (settled) return;
+            settled = true;
+            closeTransport();
+            resolve(response);
+          }
+          function fail(error) {
+            if (settled) return;
+            settled = true;
+            closeTransport();
+            reject(error instanceof Error ? error : new Error(String(error)));
+          }
+          function finishWithoutResponse() {
+            succeed(undefined);
+          }
+          function countNoResponse() {
+            noneCount += 1;
+            if (expectedEndpoints !== null && noneCount >= expectedEndpoints) finishWithoutResponse();
+          }
+
+          opened.outcome.then(function (result) {
+            if (settled) return;
+            if (result && result.failed) {
+              fail(new Error(String(result.failed)));
+              return;
+            }
+            expectedEndpoints = result && typeof result.endpoints === 'number' ? result.endpoints : 0;
+            if (expectedEndpoints === 0) {
+              fail(new Error('Receiving end does not exist'));
+              return;
+            }
+            if (noneCount >= expectedEndpoints) finishWithoutResponse();
+          }, fail);
+
+          port.onMessage.addListener(function (packet) {
+            if (!packet || packet.runtimeMessage !== requestId || settled) return;
+            if (packet.type === 'response') {
+              succeed(packet.response);
+            } else if (packet.type === 'none') {
+              countNoResponse();
+            }
+          });
+          port.onDisconnect.addListener(function () {
+            // Broker teardown means every endpoint that could still answer
+            // is gone. In Chrome that is a no-response completion, not proof
+            // of a positive response.
+            if (!settled) finishWithoutResponse();
+          });
+          try {
+            port.postMessage({ runtimeMessage: requestId, type: 'request', message: message });
+          } catch (error) {
+            fail(error);
+          }
+        });
+      }
+
+      // Content scripts cannot reach the browser broker, but they do have
+      // the worker-bound sequenced bridge above. A one-shot message uses one
+      // internal bridge port, so worker delivery, response ordering and
+      // sender shape share exactly the connect path instead of depending on
+      // native sendMessage's measured startup black hole. This is honestly
+      // scoped to the worker endpoint: content-script broadcast into other
+      // extension pages is not implemented and is not claimed here.
+      function sendContentRuntimeMessage(message, nativeRuntime) {
+        return new Promise(function (resolve, reject) {
+          const requestId = 'rmc-' + tag + '-' + (nextRuntimeMessage += 1);
+          let port;
+          try {
+            port = createContentBridgePort({ name: runtimeMessagePrefix + requestId }, nativeRuntime);
+          } catch (error) {
+            reject(error);
+            return;
+          }
+          let settled = false;
+          function closeTransport() {
+            if (!port._dead) {
+              try { port.disconnect(); } catch (_) { /* already closed */ }
+            }
+          }
+          function succeed(response) {
+            if (settled) return;
+            settled = true;
+            closeTransport();
+            resolve(response);
+          }
+          function fail(error) {
+            if (settled) return;
+            settled = true;
+            closeTransport();
+            reject(error instanceof Error ? error : new Error(String(error)));
+          }
+          port.onMessage.addListener(function (packet) {
+            if (!packet || packet.runtimeMessage !== requestId || settled) return;
+            if (packet.type === 'response') succeed(packet.response);
+            else if (packet.type === 'none') succeed(undefined);
+          });
+          port.onDisconnect.addListener(function () {
+            if (!settled) fail(new Error(port._lastErrorMessage || 'Receiving end does not exist'));
+          });
+          try {
+            port.postMessage({ runtimeMessage: requestId, type: 'request', message: message });
+          } catch (error) {
+            fail(error);
+          }
+        });
+      }
+
+      const implementation = function (first, second) {
+        const connectInfo = typeof first === 'string' ? second : first;
+        const name = connectInfo && typeof connectInfo.name === 'string' ? connectInfo.name : '';
+        if (isContentScript) {
+          return createContentBridgePort(connectInfo, nativeChrome.runtime);
+        }
+        return openBrokerPort(name, null).port;
       };
       implementation.__mybroShimPort = true;
       // Lilo's measured design, which this project re-implements because the
@@ -736,7 +1320,163 @@
       // the native object — extension code sees the view, the shim does not.
       const nativeChrome = globalThis.chrome;
       if (!nativeChrome || !nativeChrome.runtime) return false;
+      capturePristineNatives(nativeChrome.runtime);
       api.nativeRuntime = nativeChrome.runtime;
+      // The worker's one native onConnect listener is the transport bridge
+      // for content scripts. It is browser-owned plumbing, not a mirror of
+      // extension listener state: only packets carrying the shim handshake
+      // become logical ports, so raw/native uses keep their existing meaning.
+      installWorkerContentBridge(nativeChrome.runtime);
+
+      function postRuntimeMessageResult(port, requestId, type, response) {
+        try {
+          const packet = { runtimeMessage: requestId, type: type };
+          if (type === 'response') packet.response = response;
+          port.postMessage(packet);
+        } catch (_) { /* a dead transport is indistinguishable from no response */ }
+        try { port.disconnect(); } catch (_) { /* already closed */ }
+      }
+
+      function dispatchRuntimeMessageListeners(message, sender, respond, respondNone) {
+        const listeners = Array.from(onMessageListeners);
+        if (listeners.length === 0) {
+          respondNone();
+          return;
+        }
+        let settled = false;
+        let syncPhase = true;
+        let asyncHolds = 0;
+        let pendingPromises = 0;
+        function finishResponse(response) {
+          if (settled) return;
+          settled = true;
+          respond(response);
+        }
+        function finishNone() {
+          if (settled) return;
+          settled = true;
+          respondNone();
+        }
+        function maybeFinishNone() {
+          if (!settled && !syncPhase && asyncHolds === 0 && pendingPromises === 0) finishNone();
+        }
+        listeners.forEach(function (listener) {
+          let result;
+          try {
+            result = listener(message, sender, finishResponse);
+          } catch (_) {
+            result = undefined;
+          }
+          if (result === true) {
+            asyncHolds += 1;
+          } else if (result && typeof result.then === 'function') {
+            pendingPromises += 1;
+            Promise.resolve(result).then(function (response) {
+              pendingPromises -= 1;
+              if (response !== undefined) finishResponse(response);
+              else maybeFinishNone();
+            }, function () {
+              pendingPromises -= 1;
+              maybeFinishNone();
+            });
+          }
+        });
+        syncPhase = false;
+        maybeFinishNone();
+      }
+
+      internalRuntimeMessageHandler = function (port) {
+        port.onMessage.addListener(function (packet) {
+          if (!packet || packet.type !== 'request' || typeof packet.runtimeMessage !== 'string') return;
+          const requestId = packet.runtimeMessage;
+          runWhenPageBootSettles(function () {
+            dispatchRuntimeMessageListeners(packet.message, port.sender, function (response) {
+              postRuntimeMessageResult(port, requestId, 'response', response);
+            }, function () {
+              postRuntimeMessageResult(port, requestId, 'none');
+            });
+          });
+        });
+      };
+
+      const nativeOnMessageEvent = nativeChrome.runtime.onMessage;
+      // The dual-plane mirror registers through the pristine methods only:
+      // once the gap-2 interposition is in place the property chain resolves
+      // back into this shim event, which would recurse.
+      const nativeOnMessageAdd = pristineNative.onMessageAdd ||
+        (nativeOnMessageEvent && typeof nativeOnMessageEvent.addListener === 'function' && !nativeOnMessageEvent.addListener.__mybroInterposed
+          ? nativeOnMessageEvent.addListener
+          : null);
+      const nativeOnMessageRemove = pristineNative.onMessageRemove ||
+        (nativeOnMessageEvent && typeof nativeOnMessageEvent.removeListener === 'function' && !nativeOnMessageEvent.removeListener.__mybroInterposed
+          ? nativeOnMessageEvent.removeListener
+          : null);
+      onMessageEvent = {
+        addListener: function (listener) {
+          if (typeof listener !== 'function') return;
+          if (nativeOnMessageAdd) {
+            try {
+              nativeOnMessageAdd.call(nativeOnMessageEvent, listener);
+            } catch (_) {
+              // The brokered plane is the correction plane, not a fallback
+              // subordinate to the broken native one: a native registration
+              // fault must not make the listener invisible everywhere.
+            }
+          }
+          const before = onMessageListeners.size;
+          onMessageListeners.add(listener);
+          if (onMessageListeners.size !== before) reportListeners();
+        },
+        removeListener: function (listener) {
+          if (nativeOnMessageRemove) {
+            try { nativeOnMessageRemove.call(nativeOnMessageEvent, listener); } catch (_) { /* best effort */ }
+          }
+          const removed = onMessageListeners.delete(listener);
+          if (removed) reportListeners();
+        },
+        hasListener: function (listener) {
+          return onMessageListeners.has(listener);
+        },
+        hasListeners: function () {
+          return onMessageListeners.size > 0;
+        },
+        _listeners: onMessageListeners,
+      };
+
+      const nativeSendMessage = typeof nativeChrome.runtime.sendMessage === 'function'
+        ? nativeChrome.runtime.sendMessage.bind(nativeChrome.runtime)
+        : null;
+      function sendMessageImplementation() {
+        const args = Array.prototype.slice.call(arguments);
+        const ownId = nativeChrome.runtime && nativeChrome.runtime.id;
+        const firstNamesExtension = typeof args[0] === 'string'
+          && args.length > 1
+          && typeof args[1] !== 'function';
+        if (firstNamesExtension && args[0] !== ownId) {
+          if (!nativeSendMessage) return Promise.reject(new Error('runtime.sendMessage is unavailable'));
+          return nativeSendMessage.apply(null, args);
+        }
+        if (firstNamesExtension) args.shift();
+        const message = args.shift();
+        let callback = null;
+        if (typeof args[args.length - 1] === 'function') callback = args.pop();
+        const options = args[0];
+        // TLS channel identity is a native-only input the shim cannot
+        // synthesize. That explicit option therefore keeps the native path
+        // rather than silently dropping the requested shape.
+        if (options && typeof options === 'object' && options.includeTlsChannelId === true && nativeSendMessage) {
+          return nativeSendMessage.apply(null, [message, options].concat(callback ? [callback] : []));
+        }
+        const answered = browserChannelContext
+          ? sendBrokeredRuntimeMessage(message)
+          : sendContentRuntimeMessage(message, nativeChrome.runtime);
+        if (callback) {
+          answered.then(function (response) { callback(response); }, function () { callback(); });
+          return undefined;
+        }
+        return answered;
+      }
+
       // WebKit's native methods need their namespace as `this` — measured:
       // connectNative read through the bare chain returns undefined instead
       // of a port. The view therefore owns every inherited method bound to
@@ -745,7 +1485,7 @@
       // changes stay visible. connect/onConnect/marker are installed after
       // and win over the forwarded members.
       const runtimeView = (function buildView(namespace) {
-        const skip = { constructor: 1, connect: 1, onConnect: 1, __mybroShimRuntime: 1 };
+        const skip = { constructor: 1, connect: 1, onConnect: 1, onMessage: 1, sendMessage: 1, __mybroShimRuntime: 1 };
         const own = {};
         for (let object = namespace; object !== null && object !== Object.prototype; object = Object.getPrototypeOf(object)) {
           const names = Object.getOwnPropertyNames(object);
@@ -771,6 +1511,13 @@
       })(nativeChrome.runtime);
       Object.defineProperty(runtimeView, 'connect', { value: implementation, configurable: true, writable: true, enumerable: true });
       Object.defineProperty(runtimeView, 'onConnect', { value: onConnectEvent, configurable: true, writable: true, enumerable: true });
+      Object.defineProperty(runtimeView, 'onMessage', { value: onMessageEvent, configurable: true, writable: true, enumerable: true });
+      Object.defineProperty(runtimeView, 'sendMessage', {
+        value: sendMessageImplementation,
+        configurable: true,
+        writable: true,
+        enumerable: true,
+      });
       Object.defineProperty(runtimeView, '__mybroShimRuntime', { value: true, configurable: true });
       // chrome.scripting exists natively but WebKit omits the documented
       // ExecutionWorld enum (measured: typeof undefined in a chrome-route
@@ -968,7 +1715,7 @@
         // "Notification clicked is not supported". Membership answers what
         // the extension will actually receive on access.
         has: function (target, prop) {
-          if (prop === 'offscreen' || prop === 'notifications' || prop === 'idle') {
+          if (browserChannelContext && (prop === 'offscreen' || prop === 'notifications' || prop === 'idle')) {
             const nativeValue = Reflect.get(target, prop, target);
             if (nativeValue === undefined || nativeValue === null) return true;
           }
@@ -980,13 +1727,13 @@
           const nativeValue = Reflect.get(target, prop, target);
           // Native wins where it exists, matching the rule every augmentation
           // in this file follows; the shim's offscreen fills a total absence.
-          if (prop === 'offscreen' && (nativeValue === undefined || nativeValue === null)) {
+          if (browserChannelContext && prop === 'offscreen' && (nativeValue === undefined || nativeValue === null)) {
             return offscreenNamespace;
           }
-          if (prop === 'notifications' && (nativeValue === undefined || nativeValue === null)) {
+          if (browserChannelContext && prop === 'notifications' && (nativeValue === undefined || nativeValue === null)) {
             return notificationsNamespace;
           }
-          if (prop === 'idle' && (nativeValue === undefined || nativeValue === null)) {
+          if (browserChannelContext && prop === 'idle' && (nativeValue === undefined || nativeValue === null)) {
             return idleNamespace;
           }
           if (prop === 'scripting') {
@@ -1004,6 +1751,110 @@
           Object.defineProperty(globalThis, 'chrome', { value: chromeProxy, configurable: true, writable: true });
         } catch (_) { /* verified below */ }
       }
+
+      // WebKit installs the SAME namespace root at both `browser` and
+      // `chrome` (WebExtensionControllerProxy assigns one object to both
+      // names), while real extensions — Bitwarden included — feature-detect
+      // `browser` first. The browser root must nevertheless never be
+      // wrapped: WebKit discovers a context's event listeners by walking
+      // the global `browser` — else `chrome` — and skips the context for
+      // ALL native event delivery when neither is its own namespace object
+      // (Lilo's WEBKIT-GAPS 2; probe-confirmed on this WebKit by the
+      // chrome-fixed6 control run, where a registered native onConnect
+      // listener never fired while both globals were proxied). The shim
+      // therefore interposes on the shared prototype instead: the methods
+      // and event registration entry points resolve to the shim through
+      // the unmodified native object graph, which is exactly what Lilo
+      // ships. This does not create `browser` where WebKit never had one.
+      const nativeBrowser = globalThis.browser;
+      const homeOf = function (obj) {
+        const proto = Object.getPrototypeOf(obj);
+        return proto && proto !== Object.prototype ? proto : obj;
+      };
+      const interposeNativeEvent = function (nativeEvent, shimmedEvent) {
+        if (!nativeEvent || typeof nativeEvent !== 'object' || !shimmedEvent) return;
+        const home = homeOf(nativeEvent);
+        keptNativeObjects.add(nativeEvent);
+        keptNativeObjects.add(home);
+        let routes = null;
+        try { routes = home.__mybroEventRoutes; } catch (_) { return; }
+        if (!routes) {
+          routes = [];
+          const originalAdd = home.addListener;
+          const originalRemove = home.removeListener;
+          const originalHas = home.hasListener;
+          if (typeof originalAdd !== 'function') return;
+          try { Object.defineProperty(home, '__mybroEventRoutes', { value: routes, configurable: true }); } catch (_) { return; }
+          const findRoute = function (self) {
+            for (let i = 0; i < routes.length; i++) {
+              if (routes[i].event === self) return routes[i].shimmed;
+            }
+            return null;
+          };
+          const patchedAdd = function (listener) {
+            const shimmed = findRoute(this);
+            if (shimmed) return shimmed.addListener(listener);
+            return originalAdd.apply(this, arguments);
+          };
+          patchedAdd.__mybroInterposed = true;
+          patchedAdd.__mybroUnwrapped = originalAdd;
+          const patchedRemove = function (listener) {
+            const shimmed = findRoute(this);
+            if (shimmed) return shimmed.removeListener(listener);
+            return originalRemove.apply(this, arguments);
+          };
+          patchedRemove.__mybroInterposed = true;
+          patchedRemove.__mybroUnwrapped = originalRemove;
+          const patchedHas = function (listener) {
+            const shimmed = findRoute(this);
+            if (shimmed) return shimmed.hasListener(listener);
+            return originalHas.apply(this, arguments);
+          };
+          patchedHas.__mybroInterposed = true;
+          patchedHas.__mybroUnwrapped = originalHas;
+          try {
+            Object.defineProperty(home, 'addListener', { value: patchedAdd, configurable: true, writable: true });
+            Object.defineProperty(home, 'removeListener', { value: patchedRemove, configurable: true, writable: true });
+            Object.defineProperty(home, 'hasListener', { value: patchedHas, configurable: true, writable: true });
+          } catch (_) { /* verification below reports the unresolved shape */ }
+        }
+        for (let i = 0; i < routes.length; i++) {
+          if (routes[i].event === nativeEvent) {
+            routes[i].shimmed = shimmedEvent;
+            return;
+          }
+        }
+        routes.push({ event: nativeEvent, shimmed: shimmedEvent });
+      };
+
+      let interpositionOk = true;
+      try {
+        const runtimeHome = homeOf(nativeChrome.runtime);
+        keptNativeObjects.add(nativeChrome.runtime);
+        keptNativeObjects.add(runtimeHome);
+        if (typeof runtimeHome.connect === 'function' && !runtimeHome.connect.__mybroShimPort) {
+          Object.defineProperty(runtimeHome, 'connect', { value: implementation, configurable: true, writable: true });
+        }
+        if (!sendMessageImplementation.__mybroShimSendMessage) {
+          sendMessageImplementation.__mybroShimSendMessage = true;
+        }
+        if (typeof runtimeHome.sendMessage === 'function' && !runtimeHome.sendMessage.__mybroShimSendMessage) {
+          Object.defineProperty(runtimeHome, 'sendMessage', { value: sendMessageImplementation, configurable: true, writable: true });
+        }
+        interposeNativeEvent(nativeChrome.runtime.onConnect, onConnectEvent);
+        interposeNativeEvent(nativeChrome.runtime.onMessage, onMessageEvent);
+        // Verification: a silent no-op defineProperty (gap 3's shape on the
+        // own-fixed members) leaves the native method in place, which the
+        // readback below surfaces instead of trusting.
+        if (nativeChrome.runtime.connect !== implementation) interpositionOk = false;
+        if (nativeChrome.runtime.sendMessage !== sendMessageImplementation) interpositionOk = false;
+        const onConnectAdd = nativeChrome.runtime.onConnect && nativeChrome.runtime.onConnect.addListener;
+        if (!onConnectAdd || !onConnectAdd.__mybroInterposed) interpositionOk = false;
+      } catch (_) {
+        interpositionOk = false;
+      }
+      api.browserInstall = !nativeBrowser ? 'browser-absent' :
+        (interpositionOk ? 'browser-native-shimmed' : 'browser-native-interposition-failed');
       api.localPortsInstall = globalThis.chrome === chromeProxy ? 'chrome-proxy' : 'proxy-install-failed';
       return globalThis.chrome === chromeProxy;
     }
@@ -1015,7 +1866,6 @@
     onConnectEvent.addListener = function (fn) {
       baseAddListener(fn);
       reportListeners();
-      dispatchBufferedEvents();
     };
     onConnectEvent.removeListener = function (fn) {
       baseRemoveListener(fn);
@@ -1026,11 +1876,9 @@
     // the worker's own scripts evaluate, because the listeners only exist
     // then. The broker's flush can arrive during shim eval — before the
     // vendor worker even started — so in a worker these events buffer until
-    // the wrapper reports vendor eval completion (__mybroWorkerReady) or the
-    // first onConnect listener registers, whichever comes first. Pages
+    // the wrapper reports vendor eval completion (__mybroWorkerReady). Pages
     // dispatch immediately: their listeners exist before any connect can
-    // target them, and a module worker without the wrapper still flushes at
-    // its first listener.
+    // target them.
     // Broker-pushed events: a new incoming port, a message on one of this
     // context's port ends, a far-end teardown.
     api.addEventListener('runtime', 'onConnect', function (info) {
@@ -1038,7 +1886,7 @@
       enqueueOrRun(function () {
         const port = createPort(typeof info.name === 'string' ? info.name : '', info.portId, info.sender || undefined);
         portsById.set(info.portId, port);
-        onConnectEvent._fire([port], null);
+        fireOnConnect(port);
       });
     });
     api.addEventListener('runtime', 'portMessage', function (info) {
