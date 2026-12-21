@@ -235,9 +235,17 @@
     try {
       const reconnect = new BroadcastChannel('mybro-reconnect');
       reconnect.onmessage = function () {
-        if (!port) {
-          try { connect(); } catch (_) { /* the browser's fallback covers a refused nudge */ }
-        }
+        try {
+          // The browser nudges only after delivery is already in doubt. In the
+          // idle-close shape port is null; in the zombie shape it still exists
+          // even though the process stopped answering it, so the revive signal
+          // must replace that channel rather than accepting it as proof of life.
+          if (port) {
+            try { port.disconnect(); } catch (_) { /* a zombie need not answer its own close */ }
+            handleDisconnect();
+          }
+          connect();
+        } catch (_) { /* the browser's fallback covers a refused nudge */ }
       };
     } catch (_) { /* no BroadcastChannel — the browser falls back to restarting */ }
   }
@@ -271,6 +279,14 @@
     listeners.add(listener);
     return function () { listeners.delete(listener); };
   };
+
+  // Browser-owned demand liveness probe. Broker-initiated event pushes are
+  // otherwise fire-and-forget, so this ping is the one message the shim answers
+  // without depending on any extension listener. It is never periodic: the
+  // broker sends it only when a connect or event push needs the worker now.
+  api.addEventListener('mybro', 'ping', function (info) {
+    api.call('mybro', 'pong', { token: info && info.token }).catch(function () {});
+  });
 
   api.isWorker = isWorker;
   api.tag = tag;
@@ -423,7 +439,15 @@
       eventsOpen = true;
       while (eventBuffer.length) eventBuffer.shift()();
     };
-    if (isWorker) globalThis.__mybroWorkerReady = dispatchBufferedEvents;
+    if (isWorker) {
+      globalThis.__mybroWorkerReady = function () {
+        dispatchBufferedEvents();
+        // Eval completion is the point at which even an empty listener set
+        // becomes authoritative; without this final report the broker would
+        // keep treating a listenerless worker as unknown forever.
+        reportListeners();
+      };
+    }
     const enqueueOrRun = function (fn) {
       if (eventsOpen) fn();
       else eventBuffer.push(fn);
@@ -473,7 +497,15 @@
       if (onConnectEvent._listeners.size > 0) events.push('runtime.onConnect');
       if (notificationsOnClicked._listeners.size > 0) events.push('notifications.onClicked');
       if (idleOnStateChanged._listeners.size > 0) events.push('idle.onStateChanged');
-      api.call('runtime', 'reportListeners', { events: events }).catch(function () {});
+      api.call('runtime', 'reportListeners', {
+        events: events,
+        // An early worker report is boot evidence, not authoritative absence:
+        // the vendor file may not have reached its listener registrations yet.
+        // The broker treats only a settled report as a negative answer. The
+        // first onConnect registration is itself settlement for the connect
+        // path; worker eval completion covers workers with no such listener.
+        bootComplete: !isWorker || eventsOpen || onConnectEvent._listeners.size > 0,
+      }).catch(function () {});
     }
 
     // chrome.offscreen: WebKit knows no such namespace at all (probe-measured),

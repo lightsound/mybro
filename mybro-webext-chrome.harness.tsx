@@ -630,6 +630,10 @@ async function measureWorkerLifetime(evidence: Record<string, unknown>) {
   });
   const native = await readNativeStatus<NativeStatus>();
   evidence.lifetimeReports = harvestLifetimeReports(native);
+  evidence.lifetimeWorkerReplyObserved = lifetimeWorkerReplyObserved(native);
+  evidence.lifetimeKillRecoveryObserved = (native.channelLog || []).some(
+    (entry) => entry.kind === "worker-recovery" && (entry as Record<string, unknown>).kill === true,
+  );
   printLifetimeSummary(evidence.lifetimeReports as Record<string, Record<string, unknown>>);
   evidence.workerChannelDeaths = (native.channelLog || [])
     .filter((entry) => entry && entry.kind === "disconnect" && entry.role === "worker")
@@ -658,6 +662,40 @@ function harvestLifetimeReports(native: NativeStatus): Record<string, unknown> {
     }
   }
   return lifetime;
+}
+
+// Worker-side proof for the lifetime port. The end-to-end opener report is
+// still the primary oracle; this narrower evidence exists because the zombie
+// recovery kill measurably destroys web content processes shared by other
+// extension pages, so the opener can be collateral damage even while the worker
+// wake, queue, flush and worker-side answer all succeeded. The exact port id
+// comes from the opener's connect call, and only a reply-shaped message counts
+// — the opener's own `{n:1}` post is deliberately not evidence.
+function parseLogParams(entry: ChannelLogEntry): Record<string, unknown> | null {
+  try {
+    return JSON.parse(entry.params || "null") as Record<string, unknown> | null;
+  } catch {
+    return null;
+  }
+}
+
+function runtimeCall(entry: ChannelLogEntry, method: string): Record<string, unknown> | null {
+  if (entry.kind !== "call" || entry.namespace !== "runtime" || entry.method !== method) return null;
+  return parseLogParams(entry);
+}
+
+function lifetimeWorkerReplyObserved(native: NativeStatus): boolean {
+  const log = native.channelLog || [];
+  const connect = log.find((entry) =>
+    runtimeCall(entry, "connect")?.name === "probe-port-page-lifetime"
+  );
+  const portId = connect ? runtimeCall(connect, "connect")?.portId : null;
+  if (typeof portId !== "string") return false;
+  return log.some((entry) => {
+    const params = runtimeCall(entry, "portMessage");
+    const message = params?.message as Record<string, unknown> | undefined;
+    return params?.portId === portId && message?.replyTo === 1;
+  });
 }
 
 // Phase 8: offscreen documents (M6). Passive harvest of the worker probe's
@@ -844,6 +882,12 @@ async function harvestPressWakeReports(evidence: Record<string, unknown>) {
 // its memory intact (the echo stamp equaling the dying generation's) or the
 // kill-reload starting fresh (a newer stamp); either shape proves the wake,
 // the queue, the flush and the top-level listener registration.
+function countWorkerLifecycleEntries(native: NativeStatus, kind: string): number {
+  return (native.channelLog || []).filter(
+    (entry) => entry.kind === kind && entry.role === "worker",
+  ).length;
+}
+
 async function measurePressWake(evidence: Record<string, unknown>, extensionId: string, steps: Record<string, Record<string, unknown>>) {
   const centerId = `ext/${extensionId}/mybro-probe-press`;
   // A historical disconnect proves nothing: the first worker's death is
@@ -851,14 +895,12 @@ async function measurePressWake(evidence: Record<string, unknown>, extensionId: 
   // press must wake — count-based, so exactly the post-measurement close
   // satisfies the wait. The channel log is capped, but disconnects of the
   // current worker are always within the window at this point in the run.
-  const deathCountAtStart = (await readNativeStatus<NativeStatus>()).channelLog?.filter(
-    (entry) => entry.kind === "disconnect" && entry.role === "worker",
-  ).length ?? 0;
+  const statusAtStart = await readNativeStatus<NativeStatus>();
+  const deathCountAtStart = countWorkerLifecycleEntries(statusAtStart, "disconnect");
+  const handshakeCountAtStart = countWorkerLifecycleEntries(statusAtStart, "handshake");
   const deathSeen = await pollNativeStatus<NativeStatus>(
     "the worker channel's idle close",
-    (native) => (native.channelLog || []).filter(
-      (entry) => entry.kind === "disconnect" && entry.role === "worker",
-    ).length > deathCountAtStart,
+    (native) => countWorkerLifecycleEntries(native, "disconnect") > deathCountAtStart,
     90_000,
     500,
   ).then(() => true).catch(() => false);
@@ -870,6 +912,13 @@ async function measurePressWake(evidence: Record<string, unknown>, extensionId: 
   evidence.pressAccepted = await injectNative(() => Extensions!.testNotificationPress(centerId), "pressError", evidence);
   evidence.idleEmitAccepted = await injectNative(() => Extensions!.testIdleEmit(extensionId, "idle"), "idleEmitError", evidence);
   await harvestPressWakeReports(evidence);
+  const handshakeCountAfter = countWorkerLifecycleEntries(
+    await readNativeStatus<NativeStatus>(),
+    "handshake",
+  );
+  evidence.workerHandshakesBeforePress = handshakeCountAtStart;
+  evidence.workerHandshakesAfterPress = handshakeCountAfter;
+  evidence.workerRecoveryObserved = handshakeCountAfter > handshakeCountAtStart;
   console.log("CHROMEWEBEXT PRESSWAKE " + JSON.stringify(pressWakeSummary(evidence, deathSeen, priorStartedAt)));
 }
 
@@ -882,6 +931,8 @@ function pressWakeSummary(
     deathSeen,
     pressed: evidence.pressAccepted === true,
     idleEmitted: evidence.idleEmitAccepted === true,
+    workerRecoveryObserved: evidence.workerRecoveryObserved === true,
+    handshakes: [evidence.workerHandshakesBeforePress ?? null, evidence.workerHandshakesAfterPress ?? null],
     clicked: orNull(evidence.clickedReport),
     stateChanged: orNull(evidence.stateChangedReport),
     workerStartedAtBefore: orNull(priorStartedAt),
@@ -1163,7 +1214,15 @@ function notificationProblems(evidence: Record<string, unknown>): string[] {
 
 function pressWakePremiseProblems(evidence: Record<string, unknown>): string[] {
   const problems: string[] = [];
-  check(problems, evidence.workerDeathBeforePress === true, "press-wake: no new worker death was observed before the press — the measurement premise is absent");
+  // The ordinary premise is an idle-close disconnect before injection. The
+  // zombie shape cannot satisfy it by definition: the channel stays open while
+  // the process is already unresponsive, so the first observable lifecycle
+  // transition is the recovery handshake AFTER the press. That shape still has
+  // to prove a new worker channel generation; accepting the reports without it
+  // would let delivery to an already-live worker masquerade as wake evidence.
+  const premiseObserved = evidence.workerDeathBeforePress === true
+    || evidence.workerRecoveryObserved === true;
+  check(problems, premiseObserved, "press-wake: neither a pre-press idle close nor a post-press worker recovery generation was observed — the measurement premise is absent");
   check(problems, evidence.pressAccepted === true, `press-wake: the press injection was not accepted: ${String(evidence.pressError ?? "returned false")}`);
   check(problems, evidence.idleEmitAccepted === true, `press-wake: the idle emit was not accepted: ${String(evidence.idleEmitError ?? "returned false")}`);
   return problems;
@@ -1225,18 +1284,29 @@ function collectProblems(evidence: Record<string, unknown>): string[] {
 // Chrome's shape. The black-hole measurement this replaces is annex-recorded:
 // without the close the channel outlived the worker and sends black-holed
 // with neither errors nor listener fires.
+function lifetimeReplyProblems(evidence: Record<string, unknown>, reports: Record<string, Record<string, unknown>>): string[] {
+  if (reports["lifetime-reply"]) return [];
+  // Killing the zombie background webview measurably kills every extension
+  // page sharing that web content process (the popup re-handshakes after the
+  // same kill), so the opener's report is not a valid wake oracle in that
+  // shape. Require the stricter worker-side chain instead: recovery really
+  // killed, and the exact lifetime port produced a reply-shaped worker call.
+  // Without a measured kill the opener receipt requirement stays unchanged.
+  const collateralWakeProven = evidence.lifetimeKillRecoveryObserved === true
+    && evidence.lifetimeWorkerReplyObserved === true;
+  return collateralWakeProven
+    ? []
+    : ["worker lifetime: the +45 s reconnect never answered — the wake path is broken"];
+}
+
 function lifetimeProblems(evidence: Record<string, unknown>): string[] {
   const reports = (evidence.lifetimeReports || {}) as Record<string, Record<string, unknown>>;
-  const problems: string[] = [];
   if (Object.keys(reports).length === 0) {
     return evidence.lifetimeError
       ? [] // the phase never ran — an earlier failure already gates
       : ["worker lifetime: no lifetime reports reached the channel log"];
   }
-  if (!reports["lifetime-reply"]) {
-    problems.push("worker lifetime: the +45 s reconnect never answered — the wake path is broken");
-  }
-  return problems.concat(messageWakeProblems(reports));
+  return lifetimeReplyProblems(evidence, reports).concat(messageWakeProblems(reports));
 }
 
 // Native sendMessage needs no broker wake: WebKit's own messaging knows

@@ -50,6 +50,12 @@ struct ChannelState {
     /// Runtime events this context reported listeners for (the shim reports
     /// on every change); the local-port broker delivers by them.
     listeners: std::collections::HashSet<String>,
+    /// Whether this channel's first listener report arrived at all.
+    listeners_reported: bool,
+    /// Whether the newest report describes a settled worker boot. Early worker
+    /// reports can be empty merely because the vendor file has not reached its
+    /// registrations yet; only a settled report is authoritative absence.
+    listeners_boot_complete: bool,
 }
 
 thread_local! {
@@ -107,6 +113,15 @@ fn log_channel(entry: serde_json::Value) {
     }
 }
 
+/// Adds a concise browser-owned measurement event to the same fixture-gated
+/// log the harness already reads. Local-port recovery evidence must cross in
+/// this log because the harness process cannot read the trace file; this is
+/// still measurement infrastructure only and records nothing outside fixture
+/// mode.
+pub(super) fn log_measurement(entry: serde_json::Value) {
+    log_channel(entry);
+}
+
 pub(super) fn channel_log_json() -> serde_json::Value {
     let log = CHANNEL_LOG
         .lock()
@@ -124,12 +139,22 @@ pub(super) fn channel_log_len() -> usize {
 
 /// Records the listener report of one channel (the shim re-reports on
 /// every change; the newest report replaces, never merges).
-pub(super) fn set_channel_listeners(key: usize, events: &[String]) {
+pub(super) fn set_channel_listeners(key: usize, events: &[String], boot_complete: bool) {
     CHANNELS.with(|slot| {
         if let Some(state) = slot.borrow_mut().get_mut(&key) {
             state.listeners = events.iter().cloned().collect();
+            state.listeners_reported = true;
+            state.listeners_boot_complete = boot_complete;
         }
     });
+}
+
+pub(super) fn channel_listeners_settled(key: usize) -> bool {
+    CHANNELS.with(|slot| {
+        slot.borrow()
+            .get(&key)
+            .is_some_and(|state| state.listeners_reported && state.listeners_boot_complete)
+    })
 }
 
 pub(super) fn channel_has_listener(key: usize, event: &str) -> bool {
@@ -303,6 +328,9 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                 "role": role,
             }));
             trace(&format!("handshake key={key} role={role}"));
+            if role == "worker" {
+                super::local_ports::note_worker_inbound(key);
+            }
             if role == "worker"
                 && let Some(extension_id) = extension_id.as_deref()
             {
@@ -392,6 +420,9 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
     let (result, error) = match channel_info {
         None => (None, Some("the channel is not registered".to_owned())),
         Some((extension_id, role)) => {
+            if role.as_deref() == Some("worker") {
+                super::local_ports::note_worker_inbound(key);
+            }
             if namespace == "offscreen" {
                 // The offscreen surface owns its replies end to end because
                 // createDocument answers at navigation completion, long past
@@ -401,6 +432,11 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                 return;
             }
             match (namespace, method) {
+                ("mybro", "pong") => {
+                    let token = params.get("token").and_then(|v| v.as_str()).unwrap_or("");
+                    super::local_ports::worker_pong(key, &extension_id, token);
+                    (Some(serde_json::json!({ "ok": true })), None)
+                }
                 ("mybro", "echo") => (
                     Some(serde_json::json!({
                         "echo": params,
@@ -425,11 +461,16 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                                 .collect::<Vec<_>>()
                         })
                         .unwrap_or_default();
+                    let boot_complete = params
+                        .get("bootComplete")
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(role.as_deref() != Some("worker"));
                     super::local_ports::report_listeners(
                         key,
                         &extension_id,
                         role.as_deref(),
                         &events,
+                        boot_complete,
                     );
                     (Some(serde_json::json!({ "ok": true })), None)
                 }
@@ -662,6 +703,8 @@ pub(super) fn connect_port(port: &AnyObject, context: &AnyObject) {
                 tag: None,
                 role: None,
                 listeners: std::collections::HashSet::new(),
+                listeners_reported: false,
+                listeners_boot_complete: false,
             },
         );
     });

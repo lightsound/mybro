@@ -12,19 +12,46 @@
 //! absent, matching Chrome), so they stay native exactly as Lilo leaves them.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use super::native_channel;
+
+/// Initial demand-driven liveness windows, recorded in trace lines so the
+/// harness evidence can tune them. The worst legitimate reply latency measured
+/// under popup-open contention is sub-second; two seconds is already outside
+/// the healthy shape without being a periodic keepalive.
+const WORKER_FRESHNESS: Duration = Duration::from_millis(2_000);
+const WORKER_PING_DEADLINE_NS: i64 = 2_000_000_000;
+const ZOMBIE_SUPERVISE_NS: i64 = 2_500_000_000;
 
 struct LocalPort {
     /// The opener's channel key; the port dies with it.
     opener: usize,
     /// Channel keys of the receiving ends, opener excluded.
     receivers: HashSet<usize>,
-    /// Set while a worker wake is in flight for this port: the opener's
-    /// messages queue behind the onConnect in the worker-bound ordered
-    /// queue, and the worker becomes a receiver when its channel flushes.
+    /// Set while a worker wake or responsiveness probe is in flight for this
+    /// port: the opener's messages queue behind the onConnect in the
+    /// worker-bound ordered queue, and the worker becomes a receiver when its
+    /// channel flushes.
     worker_pending: bool,
+}
+
+/// Demand-driven responsiveness state for one worker channel generation. The
+/// key is the channel key, so a superseded generation's state dies with the
+/// channel sweep and recovery can never restart-loop a replacement.
+#[derive(Default)]
+struct WorkerResponsiveness {
+    /// Latest inbound worker activity. It is a freshness hint, not proof of
+    /// current life; only a demand ping's pong causally proves responsiveness.
+    last_inbound: Option<Instant>,
+    /// The single outstanding demand ping, if any. An event flood shares it.
+    ping_token: Option<String>,
+    /// Zombie recovery is currently in flight for this generation.
+    recovery_active: bool,
+    /// The in-place kill has already started; after it a late pong belongs to
+    /// the dying generation and must not flush its queue into the corpse.
+    kill_started: bool,
 }
 
 thread_local! {
@@ -42,10 +69,16 @@ thread_local! {
     /// triggered the wake and every port message behind it, in order, flushed
     /// when the worker's channel handshakes. Ordering is the whole point —
     /// a single ordered queue is the only correct shape.
-    static PENDING_WORKER_EVENTS: RefCell<HashMap<String, Vec<serde_json::Value>>> = RefCell::new(HashMap::new());
+    static PENDING_WORKER_EVENTS: RefCell<HashMap<String, VecDeque<serde_json::Value>>> = RefCell::new(HashMap::new());
     /// Extensions whose wake retry chain is running: one chain each, so a
-    /// second push while one supervises never multiplies timers.
+    /// second push while one supervises never multiplies timers. Zombie
+    /// supervision entries carry their generation key in the token string.
     static WAKE_RETRIES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// Per-worker-channel responsiveness state. Entries are removed by
+    /// channel death/supersede, so a stale timeout can never kill a new
+    /// generation merely because it arrived while the old probe was pending.
+    static WORKER_RESPONSIVENESS: RefCell<HashMap<usize, WorkerResponsiveness>> = RefCell::new(HashMap::new());
+    static WORKER_PING_COUNTER: RefCell<u64> = const { RefCell::new(0) };
 }
 
 fn log_port(event: &str) {
@@ -59,12 +92,16 @@ pub(super) fn report_listeners(
     extension_id: &str,
     role: Option<&str>,
     events: &[String],
+    boot_complete: bool,
 ) {
     log_port(&format!(
-        "report_listeners key={key} ext={extension_id} role={role:?} events={events:?}"
+        "report_listeners key={key} ext={extension_id} role={role:?} events={events:?} boot={boot_complete}"
     ));
-    native_channel::set_channel_listeners(key, events);
-    if role == Some("worker") {
+    native_channel::set_channel_listeners(key, events, boot_complete);
+    // Only a settled worker report survives the channel. Persisting the early
+    // boot report would turn "vendor eval has not reached registration yet"
+    // into authoritative absence for every later wake decision.
+    if role == Some("worker") && boot_complete {
         WORKER_LISTENERS.with(|slot| {
             slot.borrow_mut()
                 .insert(extension_id.to_owned(), events.iter().cloned().collect());
@@ -74,6 +111,208 @@ pub(super) fn report_listeners(
 
 fn channel_listening(key: usize, event: &str) -> bool {
     native_channel::channel_has_listener(key, event)
+}
+
+/// Every inbound worker message is freshness evidence. It is deliberately not
+/// sufficient liveness proof forever: the zombie shape is that these messages
+/// stop while the outbound port remains open, so operations that need delivery
+/// still probe once the freshness window expires.
+pub(super) fn note_worker_inbound(key: usize) {
+    WORKER_RESPONSIVENESS.with(|slot| {
+        slot.borrow_mut().entry(key).or_default().last_inbound = Some(Instant::now());
+    });
+}
+
+/// The worker shim's answer to the browser-owned demand ping. Any pong on
+/// this channel is causal proof that the event loop processed the ping — the
+/// token match is diagnostic because a legitimately late pong can arrive after
+/// its deadline entry was cleared. A pong after the kill decision belongs to
+/// the dying generation and must not flush events into it.
+pub(super) fn worker_pong(key: usize, extension_id: &str, token: &str) {
+    let state = WORKER_RESPONSIVENESS.with(|slot| {
+        let mut states = slot.borrow_mut();
+        let health = states.get_mut(&key)?;
+        let expected = health.ping_token.clone();
+        let kill_started = health.kill_started;
+        if !kill_started {
+            health.ping_token = None;
+            health.recovery_active = false;
+        }
+        Some((expected, kill_started))
+    });
+    let Some((expected, kill_started)) = state else {
+        log_port(&format!(
+            "worker pong key={key} ext={extension_id}: unknown channel"
+        ));
+        return;
+    };
+    let matched = expected.as_deref() == Some(token);
+    if kill_started {
+        log_port(&format!(
+            "worker pong key={key} ext={extension_id}: late after kill, not flushing"
+        ));
+        return;
+    }
+    log_port(&format!(
+        "worker pong key={key} ext={extension_id}: matched={matched}, flushing"
+    ));
+    native_channel::log_measurement(serde_json::json!({
+        "kind": "worker-pong",
+        "extensionId": extension_id,
+        "key": key,
+        "matched": matched,
+    }));
+    worker_channel_ready(key, extension_id);
+}
+
+fn worker_events_queued(extension_id: &str) -> bool {
+    PENDING_WORKER_EVENTS.with(|slot| {
+        slot.borrow()
+            .get(extension_id)
+            .is_some_and(|events| !events.is_empty())
+    })
+}
+
+/// Whether a worker channel is fresh enough to use without first queueing
+/// behind a demand probe. A queued event blocks every later send even when the
+/// worker becomes fresh again, because overtaking would reorder the stream.
+fn worker_sendable_now(extension_id: &str, key: usize) -> bool {
+    if worker_events_queued(extension_id) {
+        return false;
+    }
+    WORKER_RESPONSIVENESS.with(|slot| {
+        slot.borrow().get(&key).is_some_and(|health| {
+            !health.recovery_active
+                && !health.kill_started
+                && health.ping_token.is_none()
+                && health
+                    .last_inbound
+                    .is_some_and(|at| at.elapsed() <= WORKER_FRESHNESS)
+        })
+    })
+}
+
+fn ping_envelope(token: &str) -> serde_json::Value {
+    serde_json::json!({
+        "namespace": "mybro",
+        "event": "ping",
+        "args": [{ "token": token }],
+    })
+}
+
+/// Starts the single demand probe for one worker generation. There is no
+/// wall-clock cadence here: callers reach this only because a connect or event
+/// push needs the worker now, and an event flood shares the same outstanding
+/// ping rather than multiplying probes.
+fn engage_worker_probe(extension_id: &str, key: usize, reason: &str) {
+    let token = WORKER_RESPONSIVENESS.with(|slot| {
+        let mut states = slot.borrow_mut();
+        let health = states.entry(key).or_default();
+        if health.kill_started || health.recovery_active || health.ping_token.is_some() {
+            None
+        } else {
+            let next = WORKER_PING_COUNTER.with(|counter| {
+                let mut counter = counter.borrow_mut();
+                *counter += 1;
+                *counter
+            });
+            let token = format!("worker-probe-{next}");
+            health.ping_token = Some(token.clone());
+            Some(token)
+        }
+    });
+    let Some(token) = token else {
+        return;
+    };
+    log_port(&format!(
+        "worker probe ext={extension_id} key={key} reason={reason} token={token} freshness-ms={} deadline-ms={}",
+        WORKER_FRESHNESS.as_millis(),
+        WORKER_PING_DEADLINE_NS / 1_000_000,
+    ));
+    native_channel::log_measurement(serde_json::json!({
+        "kind": "worker-probe",
+        "extensionId": extension_id,
+        "key": key,
+        "reason": reason,
+        "freshnessMs": WORKER_FRESHNESS.as_millis(),
+        "deadlineMs": WORKER_PING_DEADLINE_NS / 1_000_000,
+    }));
+    if !send_envelope(key, ping_envelope(&token)) {
+        log_port(&format!(
+            "worker probe ext={extension_id} key={key}: ping channel missing"
+        ));
+    }
+    let extension_for_timer = extension_id.to_owned();
+    let token_for_timer = token.clone();
+    let _ = dispatch2::DispatchQueue::main().after(
+        dispatch2::DispatchTime::NOW.time(WORKER_PING_DEADLINE_NS),
+        move || worker_ping_deadline(&extension_for_timer, key, &token_for_timer),
+    );
+}
+
+fn worker_ping_deadline(extension_id: &str, key: usize, token: &str) {
+    let declare = WORKER_RESPONSIVENESS.with(|slot| {
+        let mut states = slot.borrow_mut();
+        let Some(health) = states.get_mut(&key) else {
+            return false;
+        };
+        if health.ping_token.as_deref() != Some(token) {
+            return false;
+        }
+        health.ping_token = None;
+        if health.recovery_active || health.kill_started {
+            return false;
+        }
+        health.recovery_active = true;
+        true
+    });
+    if !declare {
+        return;
+    }
+    log_port(&format!(
+        "worker zombie-declared ext={extension_id} key={key}: ping silence deadline-ms={} supervise-ms={}",
+        WORKER_PING_DEADLINE_NS / 1_000_000,
+        ZOMBIE_SUPERVISE_NS / 1_000_000,
+    ));
+    native_channel::log_measurement(serde_json::json!({
+        "kind": "worker-zombie-declared",
+        "extensionId": extension_id,
+        "key": key,
+        "deadlineMs": WORKER_PING_DEADLINE_NS / 1_000_000,
+        "superviseMs": ZOMBIE_SUPERVISE_NS / 1_000_000,
+    }));
+    // Revival first, always: a suspended-but-alive worker can still hold
+    // decrypted vault state, and the broadcast reconnect preserves it. The
+    // load/kill restart is reserved for silence after this nudge.
+    super::nudge_worker(extension_id);
+    supervise_zombie_wake(extension_id, key);
+}
+
+/// Sends to a proven-responsive worker or queues behind a demand probe. The
+/// crucial boundary is that channel existence alone is never delivery proof:
+/// an unproven channel receives no event payload, so the zombie black-hole
+/// cannot eat it before recovery starts.
+fn send_or_queue_worker_event(
+    extension_id: &str,
+    key: usize,
+    envelope: serde_json::Value,
+    operation: &str,
+) -> bool {
+    if worker_sendable_now(extension_id, key) {
+        if send_envelope(key, envelope.clone()) {
+            log_port(&format!("{operation}: live-worker send key={key}"));
+            return true;
+        }
+        log_port(&format!(
+            "{operation}: live-worker channel missing key={key}, queueing"
+        ));
+    }
+    enqueue_worker_event(extension_id, envelope);
+    engage_worker_probe(extension_id, key, operation);
+    log_port(&format!(
+        "{operation}: queued behind worker probe key={key}"
+    ));
+    true
 }
 
 /// Pushes a namespace event to the extension's worker in Chrome's event-wake
@@ -101,10 +340,12 @@ pub(super) fn push_worker_event(extension_id: &str, event: &str, args: serde_jso
     });
     if let Some(key) = live_worker_key(extension_id) {
         if channel_listening(key, event) {
-            log_port(&format!(
-                "push_worker_event {event}: live-worker send key={key}"
-            ));
-            return send_envelope(key, envelope);
+            return send_or_queue_worker_event(
+                extension_id,
+                key,
+                envelope,
+                &format!("push_worker_event {event}"),
+            );
         }
         log_port(&format!(
             "push_worker_event {event}: live worker not listening"
@@ -140,18 +381,6 @@ pub(super) fn push_worker_event(extension_id: &str, event: &str, args: serde_jso
     false
 }
 
-/// The zombie-window bridge, harness-measured in run 2 of the M7 harness:
-/// the idle-close protocol makes the worker's death observable, but WebKit
-/// keeps the worker object alive briefly after the channel closes, and
-/// loadBackgroundContent on a worker WebKit still considers running is a
-/// no-op — a press landing 145 ms after the close never started anything.
-/// The reaper finishes within seconds (the M5 lifetime wake at +12 s
-/// always worked), so the wake retries while the queue holds unflushed
-/// events: the handshake emptying the queue is exactly the condition that
-/// stops the chain, and a queue flushed for any other reason (the
-/// extension unloading) ends it the same way. One chain per extension —
-/// the in-flight flag is the difference between supervision and a timer
-/// multiplication bug.
 /// One verification per wake, Lilo's ensureResponsive shape scaled to the
 /// push path: the nudge reconnects inside ~100 ms when the zombie lives, so
 /// 2.5 s of silence means neither it nor the load reached a worker, and the
@@ -161,50 +390,99 @@ pub(super) fn push_worker_event(extension_id: &str, event: &str, args: serde_jso
 /// storage surviving. No third chance: a worker that still does not connect
 /// keeps its events queued for the next wake, and the harness records the
 /// boundary rather than the browser pretending. The in-flight set keeps one
-/// verification per extension no matter how many events queue behind it.
+/// verification per wake/generation no matter how many events queue behind it.
 fn supervise_wake(extension_id: &str) {
-    let inserted = WAKE_RETRIES.with(|slot| slot.borrow_mut().insert(extension_id.to_owned()));
+    schedule_supervision(extension_id.to_owned(), extension_id, None);
+}
+
+fn supervise_zombie_wake(extension_id: &str, zombie_key: usize) {
+    schedule_supervision(
+        format!("zombie:{extension_id}:{zombie_key}"),
+        extension_id,
+        Some(zombie_key),
+    );
+}
+
+fn schedule_supervision(retry_token: String, extension_id: &str, zombie_key: Option<usize>) {
+    let inserted = WAKE_RETRIES.with(|slot| slot.borrow_mut().insert(retry_token.clone()));
     if !inserted {
         return;
     }
     let extension_id = extension_id.to_owned();
     let _ = dispatch2::DispatchQueue::main().after(
-        dispatch2::DispatchTime::NOW.time(2_500_000_000),
+        dispatch2::DispatchTime::NOW.time(ZOMBIE_SUPERVISE_NS),
         move || {
             WAKE_RETRIES.with(|slot| {
-                slot.borrow_mut().remove(&extension_id);
+                slot.borrow_mut().remove(&retry_token);
             });
-            if live_worker_key(&extension_id).is_some() {
+            supervise_wake_outcome(&extension_id, zombie_key);
+        },
+    );
+}
+
+fn supervise_wake_outcome(extension_id: &str, zombie_key: Option<usize>) {
+    let current_worker = live_worker_key(extension_id);
+    match zombie_key {
+        None => {
+            if current_worker.is_some() {
                 log_port(&format!(
                     "supervise_wake {extension_id}: worker connected, no kill"
                 ));
                 return;
             }
-            let still_queued = PENDING_WORKER_EVENTS.with(|slot| {
-                slot.borrow()
-                    .get(&extension_id)
-                    .is_some_and(|events| !events.is_empty())
-            });
-            if !still_queued {
-                return;
-            }
-            // Lilo's loadStartedAt guard, translated: a load genuinely in
-            // flight is a booting worker, and killing it mid-evaluation
-            // segfaults the process — the verification exists only for the
-            // wedged zombie, whose load answered inside milliseconds.
-            if super::background_load_in_flight(&extension_id) {
+        }
+        Some(zombie_key) => {
+            // The ordinary wake path correctly treats any connected worker as
+            // success. Zombie recovery cannot: the corpse itself is connected.
+            // Success here means a DIFFERENT generation superseded it, while
+            // the same key remaining live is precisely the state to kill.
+            if current_worker.is_some_and(|key| key != zombie_key) {
                 log_port(&format!(
-                    "supervise_wake {extension_id}: load in flight, no kill"
+                    "supervise_wake {extension_id}: zombie generation superseded, no kill"
                 ));
                 return;
             }
-            let killed = super::kill_background_process(&extension_id);
-            log_port(&format!(
-                "supervise_wake {extension_id}: kill={killed}, reloading"
-            ));
-            super::load_background_content(&extension_id);
-        },
-    );
+        }
+    }
+    let still_queued = PENDING_WORKER_EVENTS.with(|slot| {
+        slot.borrow()
+            .get(extension_id)
+            .is_some_and(|events| !events.is_empty())
+    });
+    if !still_queued {
+        log_port(&format!(
+            "supervise_wake {extension_id}: queue flushed, no kill"
+        ));
+        return;
+    }
+    // Lilo's loadStartedAt guard, translated: a load genuinely in
+    // flight is a booting worker, and killing it mid-evaluation
+    // segfaults the process — the verification exists only for the
+    // wedged zombie, whose load answered inside milliseconds.
+    if super::background_load_in_flight(extension_id) {
+        log_port(&format!(
+            "supervise_wake {extension_id}: load in flight, no kill"
+        ));
+        return;
+    }
+    if let Some(key) = zombie_key {
+        WORKER_RESPONSIVENESS.with(|slot| {
+            if let Some(health) = slot.borrow_mut().get_mut(&key) {
+                health.kill_started = true;
+            }
+        });
+    }
+    let killed = super::kill_background_process(extension_id);
+    log_port(&format!(
+        "supervise_wake {extension_id}: zombie-key={zombie_key:?} kill={killed}, reloading"
+    ));
+    native_channel::log_measurement(serde_json::json!({
+        "kind": "worker-recovery",
+        "extensionId": extension_id,
+        "zombieKey": zombie_key,
+        "kill": killed,
+    }));
+    super::load_background_content(extension_id);
 }
 
 fn enqueue_worker_event(extension_id: &str, envelope: serde_json::Value) {
@@ -212,7 +490,7 @@ fn enqueue_worker_event(extension_id: &str, envelope: serde_json::Value) {
         slot.borrow_mut()
             .entry(extension_id.to_owned())
             .or_default()
-            .push(envelope);
+            .push_back(envelope);
     });
 }
 
@@ -265,26 +543,67 @@ fn send_envelope(key: usize, envelope: serde_json::Value) -> bool {
 /// events go in arrival order — onConnect strictly before the messages the
 /// opener posted meanwhile.
 pub(super) fn worker_channel_ready(key: usize, extension_id: &str) {
-    let port_ids = PENDING_WORKER_PORTS.with(|slot| slot.borrow_mut().remove(extension_id));
-    if let Some(port_ids) = port_ids {
+    // Ports stay in the pending registry until the whole ordered queue accepts
+    // its sends. A stall therefore remains recoverable by the next generation
+    // instead of half-committing the port membership while its onConnect is
+    // still queued.
+    let port_ids = PENDING_WORKER_PORTS.with(|slot| slot.borrow().get(extension_id).cloned());
+    if let Some(port_ids) = &port_ids {
         PORTS.with(|slot| {
             let mut ports = slot.borrow_mut();
             for port_id in port_ids {
-                if let Some(port) = ports.get_mut(&port_id) {
+                if let Some(port) = ports.get_mut(port_id) {
                     port.receivers.insert(key);
-                    port.worker_pending = false;
                 }
             }
         });
     }
     let pending = PENDING_WORKER_EVENTS.with(|slot| slot.borrow_mut().remove(extension_id));
-    let Some(pending) = pending else {
+    let Some(mut pending) = pending else {
+        if port_ids.is_some() {
+            PENDING_WORKER_PORTS.with(|slot| slot.borrow_mut().remove(extension_id));
+            if let Some(port_ids) = port_ids {
+                PORTS.with(|slot| {
+                    let mut ports = slot.borrow_mut();
+                    for port_id in port_ids {
+                        if let Some(port) = ports.get_mut(&port_id) {
+                            port.worker_pending = false;
+                        }
+                    }
+                });
+            }
+        }
         return;
     };
     log_port(&format!("flushing {} pending worker events", pending.len()));
-    for envelope in pending {
-        if !send_envelope(key, envelope) {
-            return;
+    while let Some(envelope) = pending.pop_front() {
+        if send_envelope(key, envelope.clone()) {
+            continue;
+        }
+        // A flush is not a loss boundary: the channel can disappear exactly
+        // while recovery is probing it. Put the unsent suffix back in order so
+        // the next wake/probe owns it instead of silently dropping events.
+        pending.push_front(envelope);
+        let remaining = pending.len();
+        PENDING_WORKER_EVENTS.with(|slot| {
+            slot.borrow_mut().insert(extension_id.to_owned(), pending);
+        });
+        log_port(&format!(
+            "worker event flush stalled key={key}: {remaining} events requeued"
+        ));
+        return;
+    }
+    if port_ids.is_some() {
+        PENDING_WORKER_PORTS.with(|slot| slot.borrow_mut().remove(extension_id));
+        if let Some(port_ids) = port_ids {
+            PORTS.with(|slot| {
+                let mut ports = slot.borrow_mut();
+                for port_id in port_ids {
+                    if let Some(port) = ports.get_mut(&port_id) {
+                        port.worker_pending = false;
+                    }
+                }
+            });
         }
     }
 }
@@ -308,41 +627,96 @@ pub(super) fn connect(
     sender_url: Option<&str>,
 ) -> serde_json::Value {
     let envelope = connect_envelope(port_id, name, extension_id, sender_url);
+    let worker_key = live_worker_key(extension_id);
 
-    let scan: Vec<(usize, bool, bool)> = native_channel::channels_of_extension(extension_id)
-        .into_iter()
-        .map(|key| {
-            (
-                key,
-                key == opener,
-                channel_listening(key, "runtime.onConnect"),
-            )
-        })
-        .collect();
+    let scan: Vec<(usize, bool, bool, bool, bool)> =
+        native_channel::channels_of_extension(extension_id)
+            .into_iter()
+            .map(|key| {
+                (
+                    key,
+                    key == opener,
+                    channel_listening(key, "runtime.onConnect"),
+                    Some(key) == worker_key,
+                    native_channel::channel_listeners_settled(key),
+                )
+            })
+            .collect();
     log_port(&format!(
         "connect scan ext={extension_id} opener={opener} candidates={scan:?}"
     ));
     let receivers: HashSet<usize> = scan
         .iter()
-        .filter(|(_, is_opener, listening)| !is_opener && *listening)
-        .map(|(key, _, _)| *key)
+        .filter(|(_, is_opener, listening, is_worker, _)| !is_opener && *listening && !*is_worker)
+        .map(|(key, _, _, _, _)| *key)
         .collect();
 
-    // A worker that never ran has reported nothing: the missing report is
-    // not authoritative, so the wake decision treats it as listening (Lilo's
-    // measured shape — an unreported worker hears every port and declines
-    // what it does not take) but only when background content exists at
-    // all. Once a report exists it is authoritative either way.
-    let worker_report = WORKER_LISTENERS.with(|slot| slot.borrow().get(extension_id).cloned());
-    let worker_expected = match worker_report {
-        Some(events) => events.contains("runtime.onConnect"),
-        None => super::has_background_content(extension_id),
+    // Listener state has two different unknowns. A worker that never ran has
+    // no extension-level report at all (Lilo's first-run shape), and a freshly
+    // handshaken worker can have a channel whose first report is still in the
+    // boot pipeline. Neither is a negative answer: the first engages the wake
+    // path, the second joins the same queue/probe path instead of being scanned
+    // as an authoritative absence. Once THIS channel's report exists it is
+    // authoritative for this generation.
+    let worker_expected = match worker_key {
+        Some(key) => {
+            if native_channel::channel_listeners_settled(key) {
+                channel_listening(key, "runtime.onConnect")
+            } else {
+                log_port(&format!(
+                    "connect ext={extension_id}: worker listener report unknown key={key}, treating as wake candidate"
+                ));
+                super::has_background_content(extension_id)
+            }
+        }
+        None => {
+            let worker_report =
+                WORKER_LISTENERS.with(|slot| slot.borrow().get(extension_id).cloned());
+            match worker_report {
+                Some(events) => events.contains("runtime.onConnect"),
+                None => super::has_background_content(extension_id),
+            }
+        }
     };
-    let worker_wakes = live_worker_key(extension_id).is_none()
-        && worker_expected
-        && super::load_background_content(extension_id);
 
-    if receivers.is_empty() && !worker_wakes {
+    let mut worker_pending = false;
+    let mut worker_direct = None;
+    if worker_expected {
+        if let Some(key) = worker_key {
+            if worker_sendable_now(extension_id, key) {
+                worker_direct = Some(key);
+            } else {
+                enqueue_worker_event(extension_id, envelope.clone());
+                PENDING_WORKER_PORTS.with(|slot| {
+                    slot.borrow_mut()
+                        .entry(extension_id.to_owned())
+                        .or_default()
+                        .push(port_id.to_owned());
+                });
+                worker_pending = true;
+                engage_worker_probe(extension_id, key, "connect");
+            }
+        } else if super::load_background_content(extension_id) {
+            // The same zombie window the push path measures applies to
+            // connects: a popup opening seconds after the worker's idle close
+            // otherwise wedges exactly the way run 4 measured. Nudge first — a
+            // revived worker keeps its memory, which for a connecting user
+            // interface is the difference between the vault still unlocked and
+            // a cold start.
+            super::nudge_worker(extension_id);
+            enqueue_worker_event(extension_id, envelope.clone());
+            PENDING_WORKER_PORTS.with(|slot| {
+                slot.borrow_mut()
+                    .entry(extension_id.to_owned())
+                    .or_default()
+                    .push(port_id.to_owned());
+            });
+            worker_pending = true;
+            supervise_wake(extension_id);
+        }
+    }
+
+    if receivers.is_empty() && worker_direct.is_none() && !worker_pending {
         log_port("connect refused: no receiver");
         return serde_json::json!({ "failed": "Receiving end does not exist" });
     }
@@ -353,21 +727,24 @@ pub(super) fn connect(
             delivered.insert(*key);
         }
     }
-    if worker_wakes {
-        // The same zombie window the push path measures applies to connects:
-        // a popup opening seconds after the worker's idle close otherwise
-        // wedges exactly the way run 4 measured. Nudge first — a revived
-        // worker keeps its memory, which for a connecting user interface is
-        // the difference between the vault still unlocked and a cold start.
-        super::nudge_worker(extension_id);
-        enqueue_worker_event(extension_id, envelope);
-        PENDING_WORKER_PORTS.with(|slot| {
-            slot.borrow_mut()
-                .entry(extension_id.to_owned())
-                .or_default()
-                .push(port_id.to_owned());
-        });
-        supervise_wake(extension_id);
+    if let Some(key) = worker_direct {
+        if send_envelope(key, envelope.clone()) {
+            delivered.insert(key);
+        } else {
+            // The channel vanished between the scan and the send. Keep the
+            // connect ordered behind recovery exactly as if it had been found
+            // unproven in the scan.
+            enqueue_worker_event(extension_id, envelope.clone());
+            PENDING_WORKER_PORTS.with(|slot| {
+                slot.borrow_mut()
+                    .entry(extension_id.to_owned())
+                    .or_default()
+                    .push(port_id.to_owned());
+            });
+            delivered.remove(&key);
+            worker_pending = true;
+            engage_worker_probe(extension_id, key, "connect-send-missing");
+        }
     }
     let delivered_count = delivered.len();
     PORTS.with(|slot| {
@@ -376,12 +753,12 @@ pub(super) fn connect(
             LocalPort {
                 opener,
                 receivers: delivered,
-                worker_pending: worker_wakes,
+                worker_pending,
             },
         );
     });
     log_port(&format!(
-        "port {port_id} open: {delivered_count} immediate receivers, worker wake {worker_wakes}"
+        "port {port_id} open: {delivered_count} immediate receivers, worker wake {worker_pending}"
     ));
     serde_json::json!({ "ok": true })
 }
@@ -454,6 +831,9 @@ pub(super) fn port_disconnect(port_id: &str, initiated_by: usize) {
 /// a dead receiver prunes out — the worker's death included, because Chrome
 /// disconnects a stopped worker's ports rather than freezing them.
 pub(super) fn channel_died(dead_key: usize) {
+    WORKER_RESPONSIVENESS.with(|slot| {
+        slot.borrow_mut().remove(&dead_key);
+    });
     let affected: Vec<(String, usize)> = PORTS.with(|slot| {
         slot.borrow()
             .iter()
