@@ -1254,6 +1254,29 @@ function messageWakeProblems(reports: Record<string, Record<string, unknown>>): 
   return [];
 }
 
+// The webnav differential evidence, distilled whole because PASS never
+// carries the raw log: every worker-webnav echo reduced to its
+// scheme/event/shape keys, so whether http(s) navigations fire is standing
+// evidence rather than a per-run excavation.
+function distillWebnavEvents(channelLog: { kind?: string; params?: string }[]): unknown[] {
+  return channelLog
+    .filter((entry) => entry.kind === "call" && (entry.params || "").includes("worker-webnav"))
+    .map((entry) => {
+      try {
+        const params = JSON.parse(entry.params || "{}") as Record<string, unknown>;
+        return {
+          kind: params.kind,
+          step: params.step,
+          urlScheme: params.urlScheme,
+          transitionType: params.transitionType,
+          frameId: params.frameId,
+        };
+      } catch {
+        return { parseError: true };
+      }
+    });
+}
+
 async function run() {
   const evidence: Record<string, unknown> = {};
   try {
@@ -1279,6 +1302,7 @@ async function run() {
     evidence.problems = problems;
     const finalNative = await readNativeStatus<NativeStatus>();
     evidence.channelLogSize = (finalNative.channelLog || []).length;
+    evidence.webnavEvents = distillWebnavEvents(finalNative.channelLog || []);
     // The webExtensionController association of every registered tab decides
     // whether WebKit can generate webNavigation events for it at all (the
     // webprocess reporting proxy exists only for pages created with the

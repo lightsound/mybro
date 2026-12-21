@@ -436,13 +436,19 @@ try {
         const ev = wn[eventName];
         if (!ev || typeof ev.addListener !== "function") return;
         ev.addListener(function (details) {
-          if (seen[eventName]) return;
-          seen[eventName] = true;
+          // Dedupe per scheme, not per event: the first firing is almost
+          // always the extension page's own navigation, and keying on the
+          // event name alone hid whether http(s) navigations ever fire —
+          // the exact question this measurement exists to answer.
+          const scheme = details && details.url ? String(details.url).split(":")[0] : "unknown";
+          const seenKey = eventName + ":" + scheme;
+          if (seen[seenKey]) return;
+          seen[seenKey] = true;
           report("worker-webnav", eventName, {
             detailsKeys: details ? Object.keys(details).sort() : null,
             tabIdType: details ? typeof details.tabId : "no-details",
             frameId: details ? details.frameId : undefined,
-            urlScheme: details && details.url ? String(details.url).split(":")[0] : undefined,
+            urlScheme: scheme,
             transitionType: details ? details.transitionType : undefined,
             transitionQualifiersType: details ? typeof details.transitionQualifiers : "absent",
           });
