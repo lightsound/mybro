@@ -86,6 +86,11 @@ fn channel_listening(key: usize, event: &str) -> bool {
 /// False when nothing live or wakeable took it, so the caller can tell a
 /// delivered press from one nobody heard.
 pub(super) fn push_worker_event(extension_id: &str, event: &str, args: serde_json::Value) -> bool {
+    // Entry tracing exists because run 3 of the webNavigation measurement
+    // showed the press intake logging its line and then nothing — every
+    // branch below logs except the live-worker one, so a silent push is
+    // indistinguishable from a push that never ran without these.
+    log_port(&format!("push_worker_event {event}: entered"));
     let Some((namespace, name)) = event.split_once('.') else {
         return false;
     };
@@ -96,6 +101,9 @@ pub(super) fn push_worker_event(extension_id: &str, event: &str, args: serde_jso
     });
     if let Some(key) = live_worker_key(extension_id) {
         if channel_listening(key, event) {
+            log_port(&format!(
+                "push_worker_event {event}: live-worker send key={key}"
+            ));
             return send_envelope(key, envelope);
         }
         log_port(&format!(

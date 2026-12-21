@@ -243,6 +243,15 @@ async function measureContent(evidence: Record<string, unknown>) {
   const contentBeacon = [...beacons].reverse().find(isContentBeacon);
   evidence.contentFacts = contentFactsOf(contentBeacon);
   evidence.contentBeaconKinds = beacons.map((beacon) => beacon.kind);
+
+  // webNavigation measurement: the first target load happens before the
+  // worker exists, and every later same-url load reports only the loading
+  // bit — a distinct-url navigation with the worker provably alive is the
+  // only shape that can tell "events never fire" apart from "same-url
+  // transitions generate nothing". No assertions: the worker's webnav
+  // reports are harvested with the channel log at the end.
+  web.load({ src: `${ORIGIN}${TARGET_PATH}?nav=second` });
+  await sleep(2500);
 }
 
 function isContentBeacon(beacon: Record<string, unknown>): boolean {
@@ -658,7 +667,31 @@ function harvestLifetimeReports(native: NativeStatus): Record<string, unknown> {
 // step's outcome is printed even when absent — silence is the measurement.
 async function measureOffscreen(evidence: Record<string, unknown>) {
   status.set("CHROMEWEBEXT measuring-offscreen");
-  const native = await readNativeStatus<NativeStatus>();
+  // Transport-scale diagnostics for the echo-loss investigation: the echoes
+  // provably reach the native log (dispatch tracing), so whether they reach
+  // THIS read is decided by what the status string carries. Byte count,
+  // entry count, and the offscreen-echo count inside this exact payload
+  // isolate serialization and transport from the filter logic.
+  let native: NativeStatus;
+  try {
+    const { raw, parsed } = await readStatusAwaitingEchoes("worker-offscreen", 12_000);
+    evidence.offscreenStatusBytes = raw.length;
+    const log = parsed.channelLog || [];
+    evidence.offscreenLogEntries = log.length;
+    evidence.offscreenEchoesInPayload = log.filter(
+      (entry) => entry.kind === "call" && (entry.params || "").includes("worker-offscreen"),
+    ).length;
+    evidence.offscreenStatusThread = (parsed as Record<string, unknown>).statusThread;
+    evidence.offscreenChannelLogLen = (parsed as Record<string, unknown>).channelLogLen;
+    console.log(
+      `CHROMEWEBEXT HARVEST-DIAG bytes=${raw.length} entries=${log.length} offscreenEchoes=${evidence.offscreenEchoesInPayload}`,
+    );
+    native = parsed;
+  } catch (error) {
+    evidence.offscreenStatusError = error instanceof Error ? error.message : String(error);
+    console.log(`CHROMEWEBEXT HARVEST-DIAG error=${evidence.offscreenStatusError}`);
+    throw error;
+  }
   const steps: Record<string, Record<string, unknown>> = {};
   for (const report of parseRounds(native, "worker-offscreen")) {
     if (typeof report.step === "string") steps[report.step] = report;
@@ -690,8 +723,48 @@ function offscreenSummary(steps: Record<string, Record<string, unknown>>, beacon
 // only after the worker provably died, so the clicked report arriving from
 // a NEWER worker is the end-to-end proof of the wake path Bitwarden's
 // lockflow depends on.
+// The worker measurement echoes of one generation land at fixed offsets
+// from its eval (+6s offscreen, +8s notifications, +10s idle), and the
+// phases run in the same order — so each phase's one-shot read systematically
+// raced the writes it looked for (run17 measured the notifications echo
+// landing 1-2 s after its phase's read). Poll for the kind's arrival so
+// absence evidence means "no generation ever reported", not "the read raced
+// the writes".
+async function pollForWorkerEchoes(kind: string, timeoutMs: number) {
+  await pollNativeStatus<NativeStatus>(
+    `any ${kind} echo in the channel log`,
+    (native) => channelCalls(native, kind).length > 0,
+    timeoutMs,
+    400,
+  ).catch(() => null);
+}
+
+// The measurement echoes land when a worker generation survives its fixed
+// eval-offset timer (+6/+8/+10 s), which does not race-align with the phase
+// order in every run — a one-shot read can honestly precede the first
+// surviving generation's writes. Poll briefly so absence evidence means "no
+// generation ever reported", not "the read raced the writes". Measured in
+// the run9-run17 investigation where exactly that race masqueraded as worker
+// silence. Returns the final raw status string and its parse together, so
+// transport-scale diagnostics (byte counts) stay available to the caller.
+async function readStatusAwaitingEchoes(kind: string, timeoutMs: number) {
+  if (!Extensions) throw new Error("fixture diagnostics module is not registered");
+  const readOnce = async () => {
+    const raw = await Extensions!.testStatus();
+    return { raw, parsed: JSON.parse(raw) as NativeStatus };
+  };
+  let result = await readOnce();
+  const deadline = Date.now() + timeoutMs;
+  while (channelCalls(result.parsed, kind).length === 0 && Date.now() < deadline) {
+    await sleep(500);
+    result = await readOnce();
+  }
+  return result;
+}
+
 async function measureNotifications(evidence: Record<string, unknown>, extensionId: string) {
   status.set("CHROMEWEBEXT measuring-notifications");
+  await pollForWorkerEchoes("worker-notifications", 20_000);
   const native = await readNativeStatus<NativeStatus>();
   const steps = harvestSteps(native, "worker-notifications");
   evidence.notificationSteps = steps;
@@ -821,6 +894,7 @@ function pressWakeSummary(
 // idle), and the watch's own registration surfaces in the press-wake leg.
 async function measureIdle(evidence: Record<string, unknown>) {
   status.set("CHROMEWEBEXT measuring-idle");
+  await pollForWorkerEchoes("worker-idle", 20_000);
   const native = await readNativeStatus<NativeStatus>();
   const steps = harvestSteps(native, "worker-idle", "state-changed");
   evidence.idleSteps = steps;
@@ -1205,6 +1279,12 @@ async function run() {
     evidence.problems = problems;
     const finalNative = await readNativeStatus<NativeStatus>();
     evidence.channelLogSize = (finalNative.channelLog || []).length;
+    // The webExtensionController association of every registered tab decides
+    // whether WebKit can generate webNavigation events for it at all (the
+    // webprocess reporting proxy exists only for pages created with the
+    // association), so it belongs in the standing evidence rather than the
+    // failure-only capture.
+    evidence.tabDiagnostics = (finalNative as { tabs?: unknown }).tabs;
     reportOutcome(evidence, problems);
   } catch (error) {
     await reportFailure(evidence, error);
@@ -1212,7 +1292,22 @@ async function run() {
 }
 
 function reportOutcome(evidence: Record<string, unknown>, problems: string[]) {
-  details.set(`CHROMEWEBEXT DETAILS ${JSON.stringify(evidence)}`);
+  // The test runner's output capture truncates any single rendered text near
+  // four thousand characters, and the evidence JSON is far larger — whole
+  // measurements were invisible in every harvested run log until they were
+  // split. Chunked emission keeps every byte on disk; analysis reassembles
+  // by stripping the prefix and concatenating in index order.
+  const serialized = JSON.stringify(evidence);
+  const chunkSize = 3000;
+  const chunks: string[] = [];
+  for (let offset = 0; offset < serialized.length; offset += chunkSize) {
+    chunks.push(serialized.slice(offset, offset + chunkSize));
+  }
+  chunks.forEach((chunk, index) => {
+    console.log(`CHROMEWEBEXT DETAILS[${index}/${chunks.length}] ${chunk}`);
+  });
+  console.log(`CHROMEWEBEXT DETAILS-END chunks=${chunks.length} bytes=${serialized.length}`);
+  details.set(`CHROMEWEBEXT DETAILS chunks=${chunks.length} bytes=${serialized.length}`);
   if (problems.length > 0) {
     status.set(`CHROMEWEBEXT FAIL ${oneLine(problems.join("; "))}`);
     return;

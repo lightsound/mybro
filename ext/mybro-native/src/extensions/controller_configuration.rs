@@ -2,7 +2,7 @@ use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
 
 use super::{EXTENSION_RUNTIME, webkit_types::WKWebExtensionController};
 
-fn current_controller() -> Option<Retained<WKWebExtensionController>> {
+pub(crate) fn current_controller() -> Option<Retained<WKWebExtensionController>> {
     EXTENSION_RUNTIME.with(|slot| {
         slot.borrow()
             .as_ref()
@@ -18,8 +18,14 @@ pub(crate) fn attach_to_configuration(config: &AnyObject) {
         return;
     }
     let Some(controller) = current_controller() else {
+        // Decisive for the webNavigation silence measurement: a normal-tab
+        // webview created before the runtime exists never reports navigation
+        // events, because WebKit copies the controller reference exactly once
+        // at WKWebView init.
+        super::trace("attach_to_configuration: no controller yet, webview unattached");
         return;
     };
+    super::trace("attach_to_configuration: controller attached");
     // SAFETY: documented WKWebViewConfiguration.webExtensionController
     // (macOS 15.4+); `config` is a live main-thread WKWebViewConfiguration
     // and `controller` is a checked WKWebExtensionController.

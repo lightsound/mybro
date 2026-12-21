@@ -153,11 +153,6 @@ impl FixtureState {
     }
 }
 
-/// Wakes one extension's worker through WebKit's `loadBackgroundContent`,
-/// the documented explicit-start API Lilo's BackgroundSupervisor is built
-/// on. Returns whether the wake was even attempted — a missing context or a
-/// WebKit without the selector degrades to no-wake, and the caller answers
-/// as though no receiver existed rather than pretending.
 thread_local! {
     /// Per-extension background-load state, Lilo's loadStartedAt guard:
     /// unloading or killing a background mid-evaluation segfaults the worker
@@ -186,6 +181,11 @@ pub(super) fn background_load_in_flight(extension_id: &str) -> bool {
     })
 }
 
+/// Wakes one extension's worker through WebKit's `loadBackgroundContent`,
+/// the documented explicit-start API Lilo's BackgroundSupervisor is built
+/// on. Returns whether the wake was even attempted — a missing context or a
+/// WebKit without the selector degrades to no-wake, and the caller answers
+/// as though no receiver existed rather than pretending.
 pub(super) fn load_background_content(extension_id: &str) -> bool {
     BACKGROUND_LOADS.with(|slot| {
         slot.borrow_mut().insert(
@@ -310,7 +310,7 @@ pub(super) fn nudge_worker(extension_id: &str) {
         // SAFETY: evaluateJavaScript is documented WKWebView API; a nil
         // completion is permitted. The view is the background's own, so the
         // script runs on the extension origin the worker shares.
-        let _: () = msg_send![&*view, evaluateJavaScript: &*source completionHandler: std::ptr::null::<AnyObject>()];
+        let _: () = msg_send![&*view, evaluateJavaScript: &*source, completionHandler: std::ptr::null::<AnyObject>()];
     }
     trace(&format!("nudge_worker {extension_id}"));
 }
@@ -659,6 +659,8 @@ fn status_json() -> String {
             "loadedIds": runtime.loaded.keys().collect::<Vec<_>>(),
             "pendingIds": runtime.pending.keys().collect::<Vec<_>>(),
             "store": store_diagnostics(),
+            "channelLogLen": native_channel::channel_log_len(),
+            "statusThread": format!("{:?}", std::thread::current().id()),
             "channelLog": native_channel::channel_log_json(),
             "probeBeacons": probe_beacon_lines(),
             // The machine's real idle clock, so the harness compares

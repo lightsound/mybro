@@ -54,27 +54,72 @@ struct ChannelState {
 
 thread_local! {
     static CHANNELS: RefCell<HashMap<usize, ChannelState>> = RefCell::new(HashMap::new());
-    static CHANNEL_LOG: RefCell<Vec<serde_json::Value>> = const { RefCell::new(Vec::new()) };
 }
+
+/// Measured in the run9-run15 harvest investigation: as a `thread_local`,
+/// the log was invisible-or-partial depending on which thread the status
+/// reader landed on — reads in one run oscillated 170 → 0 → 228 entries
+/// while writes grew monotonically on the main thread. The log is
+/// measurement infrastructure only (fixture-gated below, never recording in
+/// production), so it lives in one process-wide slot behind a mutex instead:
+/// any thread's write is visible to any thread's read, and the lock is never
+/// contended in production because nothing is recorded there at all.
+static CHANNEL_LOG: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
 
 /// The harness-visible channel log is measurement infrastructure and exists
 /// only in fixture mode: in production the channel carries extension data
 /// that must never be observable, so nothing is recorded at all.
 fn log_channel(entry: serde_json::Value) {
     if !super::test_fixture_configured() {
+        trace(&format!(
+            "log-skipped-ungated kind={}",
+            entry.get("kind").and_then(|v| v.as_str()).unwrap_or("?")
+        ));
         return;
     }
-    CHANNEL_LOG.with(|slot| {
-        let mut log = slot.borrow_mut();
-        if log.len() >= 100 {
-            log.remove(0);
-        }
-        log.push(entry);
-    });
+    let mut log = CHANNEL_LOG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Measured in the run5-run8 silence investigation: a 100-entry cap
+    // evicts the worker measurement echoes (they land seconds into the
+    // run) under the later messaging/lifetime traffic long before the
+    // harvest reads the log, making live workers look silent. The log
+    // exists only in fixture mode, so the memory cost of a larger bound
+    // is measurement-only; eviction stays as a runaway guard.
+    if log.len() >= 4000 {
+        log.remove(0);
+    }
+    let kind = entry
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("?")
+        .to_owned();
+    let is_echo = entry
+        .get("params")
+        .and_then(|v| v.as_str())
+        .is_some_and(|p| p.contains("worker-offscreen"));
+    log.push(entry);
+    if is_echo || kind == "call" {
+        trace(&format!(
+            "log-written len={} kind={kind} echo={is_echo}",
+            log.len()
+        ));
+    }
 }
 
 pub(super) fn channel_log_json() -> serde_json::Value {
-    CHANNEL_LOG.with(|slot| serde_json::Value::Array(slot.borrow().clone()))
+    let log = CHANNEL_LOG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    serde_json::Value::Array(log.clone())
+}
+
+/// The length alone, for cross-checking the harvest against the write trace.
+pub(super) fn channel_log_len() -> usize {
+    CHANNEL_LOG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .len()
 }
 
 /// Records the listener report of one channel (the shim re-reports on
@@ -261,6 +306,43 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
             if role == "worker"
                 && let Some(extension_id) = extension_id.as_deref()
             {
+                // A new worker generation supersedes every older worker
+                // channel of the same extension. WebKit's zombie window keeps
+                // a dead generation's process — and so its message port —
+                // alive indefinitely, and without this sweep the broker's
+                // live_worker_key can resolve to the corpse: measured in
+                // run17's press-wake leg, where the pressed notification's
+                // clicked/stateChanged events were pushed into the previous
+                // generation's never-closed channel and vanished, the wake
+                // path never engaging because a "live" worker key existed.
+                let stale = CHANNELS.with(|slot| {
+                    let mut borrowed = slot.borrow_mut();
+                    let stale: Vec<usize> = borrowed
+                        .iter()
+                        .filter_map(|(other_key, state)| {
+                            (*other_key != key
+                                && state.extension_id == extension_id
+                                && state.role.as_deref() == Some("worker"))
+                            .then_some(*other_key)
+                        })
+                        .collect();
+                    for other_key in &stale {
+                        borrowed.remove(other_key);
+                        trace(&format!(
+                            "superseded worker channel key={other_key} by key={key}"
+                        ));
+                    }
+                    stale
+                });
+                // Supersede is death adjudication: the older generation's
+                // ports must die with it exactly as if its channel had
+                // closed, or pages stay connected to a corpse (Chrome
+                // disconnects a stopped worker's ports rather than freezing
+                // them). channel_died borrows CHANNELS itself, so it runs
+                // outside the sweep's borrow.
+                for other_key in stale {
+                    super::local_ports::channel_died(other_key);
+                }
                 super::local_ports::worker_channel_ready(key, extension_id);
             }
         }
@@ -285,6 +367,10 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
             .get(&key)
             .map(|state| state.extension_id.clone())
     });
+    trace(&format!(
+        "dispatch key={key} ns={namespace} method={method} params={}",
+        &params_text[..params_text.len().min(160)]
+    ));
     log_channel(serde_json::json!({
         "kind": "call",
         "extensionId": extension_id,
@@ -292,6 +378,8 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
         "method": method,
         "params": if params_text.len() > 8192 { format!("{}…", &params_text[..8192]) } else { params_text },
     }));
+    // Dispatch visibility for the echo-loss investigation: the raw port
+    // traffic is already traced, this names what each inbound message was.
 
     // The borrow ends before dispatch: broker calls re-enter CHANNELS
     // (reportListeners writes listener state; connect may push events through

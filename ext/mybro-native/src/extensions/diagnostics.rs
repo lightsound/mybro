@@ -2,7 +2,7 @@ use objc2::{DefinedClass, msg_send, rc::Retained};
 use objc2_foundation::NSURL;
 use serde_json::json;
 
-use super::{TabRegistry, services::services_result};
+use super::{TabRegistry, controller_configuration::current_controller, services::services_result};
 
 pub(super) fn tab_diagnostics(registry: &TabRegistry) -> Vec<serde_json::Value> {
     let active = registry.active_tab();
@@ -25,6 +25,30 @@ pub(super) fn tab_diagnostics(registry: &TabRegistry) -> Vec<serde_json::Value> 
                 // SAFETY: WKWebView's documented pageZoom getter.
                 unsafe { msg_send![&**web, pageZoom] }
             });
+            // webNavigation event generation is keyed on the webview
+            // configuration's webExtensionController association (WebKit
+            // creates the reporting webprocess proxy only for pages whose
+            // creation parameters carry it), so the association is direct
+            // evidence of why navigation events can or cannot fire.
+            let controller = current_controller();
+            let controller_attached: Option<bool> = web.as_ref().map(|web| {
+                // SAFETY: WKWebView.configuration and
+                // WKWebViewConfiguration.webExtensionController are documented
+                // getters; identity comparison against the live controller.
+                unsafe {
+                    let config: Retained<objc2::runtime::AnyObject> = msg_send![&**web, configuration];
+                    let attached: Option<Retained<objc2::runtime::AnyObject>> =
+                        msg_send![&config, webExtensionController];
+                    match (&attached, &controller) {
+                        (Some(attached), Some(controller)) => {
+                            Retained::as_ptr(attached)
+                                == Retained::as_ptr(controller).cast::<objc2::runtime::AnyObject>()
+                        }
+                        (None, _) => false,
+                        (Some(_), None) => true,
+                    }
+                }
+            });
             json!({
                 "index": index,
                 "orderKey": order_key.is_finite().then_some(order_key),
@@ -36,6 +60,7 @@ pub(super) fn tab_diagnostics(registry: &TabRegistry) -> Vec<serde_json::Value> 
                 "webAlive": web.is_some(),
                 "url": url.map(|url| url.absoluteString().map_or_else(String::new, |text| text.to_string())),
                 "pageZoom": zoom,
+                "webExtensionControllerAttached": controller_attached,
             })
         })
         .collect()

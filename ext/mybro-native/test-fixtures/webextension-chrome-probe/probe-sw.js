@@ -240,6 +240,9 @@ try {
             isolatedValue: scriptingApi && scriptingApi.ExecutionWorld ? scriptingApi.ExecutionWorld.ISOLATED : undefined,
             webNavigationType: typeof chrome.webNavigation,
             webNavigationKeys: chrome.webNavigation ? Object.keys(chrome.webNavigation).sort() : null,
+            webNavigationGetFrameType: chrome.webNavigation ? typeof chrome.webNavigation.getFrame : "no-namespace",
+            webNavigationGetAllFramesType: chrome.webNavigation ? typeof chrome.webNavigation.getAllFrames : "no-namespace",
+            webNavigationOnCommittedType: chrome.webNavigation ? typeof chrome.webNavigation.onCommitted : "no-namespace",
             webRequestType: typeof chrome.webRequest,
             privacyType: typeof chrome.privacy,
           });
@@ -265,6 +268,70 @@ try {
           });
         } catch (error) {
           mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "bitwarden-variant-threw", error: String(error) });
+        }
+        // webNavigation method semantics, measured exactly as Lilo's patch
+        // layer describes them: WebKit rejects where Chrome resolves null.
+        // Valid frame, absent frame and absent tab are the three shapes the
+        // corrective layer must translate.
+        try {
+          var wn = chrome.webNavigation || null;
+          if (wn && typeof wn.getFrame === "function") {
+            chrome.webNavigation.getFrame({ tabId: sender.tab.id, frameId: 0 }, function (frame) {
+              var le = chrome.runtime.lastError ? String(chrome.runtime.lastError.message || chrome.runtime.lastError) : null;
+              mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+                kind: "webnav-getframe-valid",
+                lastError: le,
+                frameType: typeof frame,
+                frameKeys: frame ? Object.keys(frame).sort() : null,
+                frameId: frame ? frame.frameId : undefined,
+                url: frame ? frame.url : undefined,
+              });
+            });
+            chrome.webNavigation.getFrame({ tabId: sender.tab.id, frameId: 424242 }, function (frame) {
+              var le = chrome.runtime.lastError ? String(chrome.runtime.lastError.message || chrome.runtime.lastError) : null;
+              mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+                kind: "webnav-getframe-absent-frame",
+                lastError: le,
+                frameType: typeof frame,
+                frameValue: frame === null ? "null" : typeof frame,
+              });
+            });
+            chrome.webNavigation.getFrame({ tabId: 99999999, frameId: 0 }, function (frame) {
+              var le = chrome.runtime.lastError ? String(chrome.runtime.lastError.message || chrome.runtime.lastError) : null;
+              mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+                kind: "webnav-getframe-absent-tab",
+                lastError: le,
+                frameType: typeof frame,
+                frameValue: frame === null ? "null" : typeof frame,
+              });
+            });
+          } else {
+            mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "webnav-getframe-missing", methodType: wn ? typeof wn.getFrame : "no-namespace" });
+          }
+          if (wn && typeof wn.getAllFrames === "function") {
+            chrome.webNavigation.getAllFrames({ tabId: sender.tab.id }, function (frames) {
+              var le = chrome.runtime.lastError ? String(chrome.runtime.lastError.message || chrome.runtime.lastError) : null;
+              mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+                kind: "webnav-getallframes-valid",
+                lastError: le,
+                count: frames ? frames.length : undefined,
+                firstKeys: frames && frames[0] ? Object.keys(frames[0]).sort() : null,
+              });
+            });
+            chrome.webNavigation.getAllFrames({ tabId: 99999999 }, function (frames) {
+              var le = chrome.runtime.lastError ? String(chrome.runtime.lastError.message || chrome.runtime.lastError) : null;
+              mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+                kind: "webnav-getallframes-absent-tab",
+                lastError: le,
+                framesType: typeof frames,
+                framesValue: frames === null ? "null" : Array.isArray(frames) ? "array" : typeof frames,
+              });
+            });
+          } else {
+            mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "webnav-getallframes-missing", methodType: wn ? typeof wn.getAllFrames : "no-namespace" });
+          }
+        } catch (error) {
+          mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "webnav-methods-threw", error: String(error) });
         }
       } else {
         mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "scripting-skipped-no-tab" });
@@ -357,6 +424,71 @@ try {
       });
     }
   } catch (error) { /* same */ }
+  // webNavigation native-event measurement: what details WebKit actually
+  // delivers, first-fire per event. Chrome's shape carries transitionType
+  // and transitionQualifiers on onCommitted and never reports extension
+  // pages past commit — the keys present here decide the corrective layer.
+  try {
+    const wn = typeof chrome !== "undefined" ? chrome.webNavigation : null;
+    if (wn) {
+      const seen = {};
+      ["onBeforeNavigate", "onCommitted", "onDOMContentLoaded", "onCompleted", "onErrorOccurred"].forEach(function (eventName) {
+        const ev = wn[eventName];
+        if (!ev || typeof ev.addListener !== "function") return;
+        ev.addListener(function (details) {
+          if (seen[eventName]) return;
+          seen[eventName] = true;
+          report("worker-webnav", eventName, {
+            detailsKeys: details ? Object.keys(details).sort() : null,
+            tabIdType: details ? typeof details.tabId : "no-details",
+            frameId: details ? details.frameId : undefined,
+            urlScheme: details && details.url ? String(details.url).split(":")[0] : undefined,
+            transitionType: details ? details.transitionType : undefined,
+            transitionQualifiersType: details ? typeof details.transitionQualifiers : "absent",
+          });
+        });
+      });
+      // Differential firing measurement: webRequest events are dispatched
+      // from the UI process directly (WebPageProxy resource-load hooks),
+      // webNavigation events are reported by the navigating webprocess. One
+      // firing without the other isolates which half of the chain is dead.
+      try {
+        const wr = chrome.webRequest;
+        if (wr && wr.onBeforeRequest && typeof wr.onBeforeRequest.addListener === "function") {
+          wr.onBeforeRequest.addListener(function (details) {
+            if (seen["webrequest-fired"]) return;
+            seen["webrequest-fired"] = true;
+            report("worker-webrequest", "onBeforeRequest", {
+              detailsKeys: details ? Object.keys(details).sort() : null,
+              urlScheme: details && details.url ? String(details.url).split(":")[0] : undefined,
+              type: details ? details.type : undefined,
+            });
+          }, { urls: ["http://127.0.0.1/*"] });
+        } else {
+          report("worker-webrequest", "registration-skipped", { shape: wr ? typeof wr.onBeforeRequest : "no-namespace" });
+        }
+      } catch (error) {
+        report("worker-webrequest", "registration-threw", { error: String(error) });
+      }
+      // Native-direct registration comparison: the shim view is an
+      // Object.create over the native namespace, so the prototype chain still
+      // reaches the raw object. Registering one listener on the raw native
+      // event decides whether silence is the shim wrapper or upstream WebKit.
+      try {
+        const nativeWn = Object.getPrototypeOf(wn);
+        if (nativeWn && nativeWn.onCommitted && typeof nativeWn.onCommitted.addListener === "function" && nativeWn !== wn) {
+          nativeWn.onCommitted.addListener(function (details) {
+            if (seen["native-direct-committed"]) return;
+            seen["native-direct-committed"] = true;
+            report("worker-webnav-native", "onCommitted", {
+              detailsKeys: details ? Object.keys(details).sort() : null,
+              urlScheme: details && details.url ? String(details.url).split(":")[0] : undefined,
+            });
+          });
+        }
+      } catch (error) { /* absence is acceptable evidence */ }
+    }
+  } catch (error) { /* registration failure surfaces in absence */ }
 })();
 
 // Offscreen measurement (M6): presence, creation, messaging, clipboard write
@@ -364,6 +496,10 @@ try {
 // initial connect measurements and far ahead of the idle close; its traffic
 // is ordinary channel activity the idle timer already accounts for.
 function mybroProbeOffscreen() {
+  // BISECT-BEACON: timer-fire evidence on the channel-independent HTTP path —
+  // deciding whether the silence is dead timers (worker suspended) or a dead
+  // channel (echoes lost) without touching the measurement itself.
+  try { mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "seq-fired-offscreen", workerStartedAt: workerStartedAt, firedAt: Date.now() }); } catch (error) { /* beacon absence is not the measurement */ }
   const shim = globalThis.__mybroShimCore;
   const runtime = typeof chrome !== "undefined" ? chrome.runtime : null;
   const report = function (step, obj) {
@@ -438,6 +574,10 @@ setTimeout(mybroProbeOffscreen, 6000);
 // is the round-trip evidence. Buttons are declared on the persistent one so
 // their degradation is measured rather than assumed.
 function mybroProbeNotifications() {
+  // BISECT-BEACON: timer-fire evidence on the channel-independent HTTP path —
+  // deciding whether the silence is dead timers (worker suspended) or a dead
+  // channel (echoes lost) without touching the measurement itself.
+  try { mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "seq-fired-notifications", workerStartedAt: workerStartedAt, firedAt: Date.now() }); } catch (error) { /* beacon absence is not the measurement */ }
   const shim = globalThis.__mybroShimCore;
   const report = function (step, obj) {
     if (!shim || typeof shim.call !== "function") return;
@@ -510,6 +650,10 @@ setTimeout(mybroProbeNotifications, 8000);
 // during the run when nobody touches the machine — the transition is real
 // evidence, not a simulation.
 function mybroProbeIdle() {
+  // BISECT-BEACON: timer-fire evidence on the channel-independent HTTP path —
+  // deciding whether the silence is dead timers (worker suspended) or a dead
+  // channel (echoes lost) without touching the measurement itself.
+  try { mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", { kind: "seq-fired-idle", workerStartedAt: workerStartedAt, firedAt: Date.now() }); } catch (error) { /* beacon absence is not the measurement */ }
   const shim = globalThis.__mybroShimCore;
   const report = function (step, obj) {
     if (!shim || typeof shim.call !== "function") return;
