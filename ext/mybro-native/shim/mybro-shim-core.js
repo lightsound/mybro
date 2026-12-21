@@ -768,6 +768,165 @@
         return scriptingFallbackView;
       };
 
+      // --- webNavigation corrective layer -------------------------------
+      // Measured on macOS 27 (probe beacons webnav-getframe-*): WebKit
+      // implements getFrame/getAllFrames and the five core events natively,
+      // but answers a missing tab or frame with a lastError rejection where
+      // Chrome resolves null/[] — Lilo's shipped patch layer documents the
+      // same mismatch. Bitwarden wraps these calls in bare promises, so a
+      // rejection shape it never expects poisons overlay frame resolution.
+      // The layer also synthesizes onCommitted's transitionType — WebKit
+      // omits it and Bitwarden filters reloads on it — and filters
+      // extension-page navigations out of the events Chrome never reports
+      // them on, both Lilo's measured shapes. What cannot be honestly
+      // synthesized stays absent: 'reload' never appears because neither
+      // WebKit nor the shim can tell a reload apart from a fresh load.
+      const extensionPageScheme = /^(chrome|webkit)-extension:/i;
+
+      function webNavTransformCommitted(details) {
+        if (!details || typeof details !== 'object') return details;
+        if (details.transitionType !== undefined) return details;
+        const synthetic = { transitionType: details.frameId === 0 ? 'link' : 'auto_subframe', transitionQualifiers: [] };
+        for (const key in details) synthetic[key] = details[key];
+        return synthetic;
+      }
+
+      function webNavWrapCommitted(listener) {
+        return function (details) {
+          listener(webNavTransformCommitted(details));
+        };
+      }
+
+      function webNavDropExtensionPages(listener) {
+        return function (details) {
+          if (details && details.url && extensionPageScheme.test(String(details.url))) return;
+          listener(details);
+        };
+      }
+
+      // One wrapper per extension listener, registered on the native event,
+      // so removeListener/hasListener keep Chrome's identity semantics while
+      // the details fly through the transform. Extra addListener arguments
+      // (Chrome's URL filters) pass through to the native registration.
+      function wrapWebNavEvent(nativeEvent, wrapListener) {
+        if (!nativeEvent || typeof nativeEvent.addListener !== 'function') return nativeEvent;
+        const wrappers = new Map();
+        return {
+          addListener: function (listener) {
+            if (typeof listener !== 'function' || wrappers.has(listener)) return;
+            const wrapped = wrapListener ? wrapListener(listener) : listener;
+            wrappers.set(listener, wrapped);
+            const args = [wrapped];
+            for (let i = 1; i < arguments.length; i++) args.push(arguments[i]);
+            return nativeEvent.addListener.apply(nativeEvent, args);
+          },
+          removeListener: function (listener) {
+            const wrapped = wrappers.get(listener);
+            if (!wrapped) return;
+            wrappers.delete(listener);
+            return nativeEvent.removeListener.call(nativeEvent, wrapped);
+          },
+          hasListener: function (listener) {
+            return wrappers.has(listener);
+          },
+          hasListeners: function () {
+            return wrappers.size > 0;
+          },
+        };
+      }
+
+      function nullishFrameError(message) {
+        return typeof message === 'string' &&
+          (message.endsWith('Frame not found.') || message.endsWith('Main frame not found.') || message.endsWith('Tab not found.'));
+      }
+
+      // WebKit invokes the callback with undefined plus lastError where
+      // Chrome resolves null; the wrapper converts the not-found shapes and
+      // leaves genuine failures untouched. The promise path maps the same
+      // way for callback-free callers.
+      function wrapGetFrame(nativeGetFrame, namespace) {
+        return function (details, callback) {
+          if (typeof callback !== 'function') {
+            try {
+              return Promise.resolve(nativeGetFrame.call(namespace, details)).then(function (frame) {
+                if (frame && typeof frame === 'object' && frame.frameId === undefined && details && typeof details.frameId === 'number') {
+                  const copy = { frameId: details.frameId };
+                  for (const key in frame) copy[key] = frame[key];
+                  return copy;
+                }
+                return frame === undefined ? null : frame;
+              });
+            } catch (error) {
+              return Promise.reject(error);
+            }
+          }
+          return nativeGetFrame.call(namespace, details, function (frame) {
+            const lastError = nativeChrome.runtime && nativeChrome.runtime.lastError;
+            if (frame === undefined && nullishFrameError(lastError && (lastError.message || String(lastError)))) {
+              callback(null);
+              return;
+            }
+            if (frame && typeof frame === 'object' && frame.frameId === undefined && details && typeof details.frameId === 'number') {
+              const copy = { frameId: details.frameId };
+              for (const key in frame) copy[key] = frame[key];
+              callback(copy);
+              return;
+            }
+            callback(frame);
+          });
+        };
+      }
+
+      function wrapGetAllFrames(nativeGetAllFrames, namespace) {
+        return function (details, callback) {
+          if (typeof callback !== 'function') {
+            try {
+              return Promise.resolve(nativeGetAllFrames.call(namespace, details)).then(function (frames) {
+                return frames === undefined ? null : frames;
+              });
+            } catch (error) {
+              return Promise.reject(error);
+            }
+          }
+          return nativeGetAllFrames.call(namespace, details, function (frames) {
+            const lastError = nativeChrome.runtime && nativeChrome.runtime.lastError;
+            if (frames === undefined && nullishFrameError(lastError && (lastError.message || String(lastError)))) {
+              // Chrome answers a live tab with no frames as []; a discarded
+              // tab's main frame shape needs the tab's url, which the shim
+              // cannot see honestly — null is the conservative answer.
+              callback(null);
+              return;
+            }
+            callback(frames);
+          });
+        };
+      }
+
+      let webNavigationFallbackView = null;
+      const webNavigationViewOf = function (nativeWebNavigation) {
+        if (!nativeWebNavigation || typeof nativeWebNavigation !== 'object') return nativeWebNavigation;
+        if (webNavigationFallbackView) return webNavigationFallbackView;
+        const overrides = {};
+        if (typeof nativeWebNavigation.getFrame === 'function') {
+          overrides.getFrame = { value: wrapGetFrame(nativeWebNavigation.getFrame, nativeWebNavigation), configurable: true, writable: true, enumerable: true };
+        }
+        if (typeof nativeWebNavigation.getAllFrames === 'function') {
+          overrides.getAllFrames = { value: wrapGetAllFrames(nativeWebNavigation.getAllFrames, nativeWebNavigation), configurable: true, writable: true, enumerable: true };
+        }
+        if (nativeWebNavigation.onCommitted) {
+          overrides.onCommitted = { value: wrapWebNavEvent(nativeWebNavigation.onCommitted, webNavWrapCommitted), configurable: true, writable: true, enumerable: true };
+        }
+        ['onBeforeNavigate', 'onDOMContentLoaded', 'onCompleted', 'onErrorOccurred'].forEach(function (eventName) {
+          if (!nativeWebNavigation[eventName]) return;
+          overrides[eventName] = {
+            value: wrapWebNavEvent(nativeWebNavigation[eventName], webNavDropExtensionPages),
+            configurable: true, writable: true, enumerable: true,
+          };
+        });
+        webNavigationFallbackView = Object.create(nativeWebNavigation, overrides);
+        return webNavigationFallbackView;
+      };
+
       const chromeProxy = new Proxy(nativeChrome, {
         // Feature detection with `in` must agree with the get trap below:
         // `"notifications" in chrome` never triggers a proxy's get, so
@@ -800,6 +959,9 @@
           }
           if (prop === 'scripting') {
             return scriptingViewOf(nativeValue);
+          }
+          if (prop === 'webNavigation') {
+            return webNavigationViewOf(nativeValue);
           }
           return nativeValue;
         },
