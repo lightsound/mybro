@@ -222,6 +222,33 @@ function mybroProbeContexts(kind) {
   round();
 }
 
+// Worker keepalive faithful to real extension popups (Bitwarden's popup
+// converses with the worker continuously): the first sendMessage crossing a
+// suspension boundary wakes the worker through the proven wake path, and
+// each beat re-arms that path through the popup-open window. Without it the
+// worker lawfully suspends mid-window — WebKit's 30 s one-shot unload timer
+// is not reset by API queries like getContexts, Chrome resets it on API
+// activity — and the worker-side getContexts measurement starves, which was
+// the run19/run21 flake shape. The beats themselves are unreported by
+// design: their evidence is the worker's own rounds resuming.
+(function mybroProbeWorkerHeartbeat() {
+  const runtime = typeof chrome !== "undefined" ? chrome.runtime : null;
+  if (!runtime || typeof runtime.sendMessage !== "function") return;
+  let beats = 0;
+  const beat = function () {
+    beats += 1;
+    try {
+      runtime.sendMessage({ type: "mybro-probe-echo", from: "popup-heartbeat" }, function () {
+        try { void chrome.runtime.lastError; } catch (_) { /* the callback firing at all is the signal */ }
+      });
+    } catch (error) { /* a throwing beat belongs to the messaging phase's evidence */ }
+    if (beats < 24) {
+      setTimeout(beat, 1500);
+    }
+  };
+  setTimeout(beat, 1200);
+})();
+
 const facts = mybroProbeFacts("popup");
 facts.echoChain = mybroProbeEchoChain("popup", facts);
 mybroProbeContexts("popup");

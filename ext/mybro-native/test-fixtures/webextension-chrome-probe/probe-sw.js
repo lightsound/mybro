@@ -142,7 +142,20 @@ function mybroProbeWorkerContextsRound(seq) {
     }
     return;
   }
+  const askedAt = Date.now();
+  // Hang watchdog: a getContexts promise that neither resolves nor rejects
+  // within 2 s is the direct evidence of the call itself wedging — the
+  // silent-rounds alternative explanations are process death (the round-tick
+  // beacons stop too) and echo-channel loss (beacons continue). One report
+  // per round at most, and late resolutions still report normally.
+  let settled = false;
+  setTimeout(function () {
+    if (!settled) {
+      shim.call("mybro", "echo", { kind: "worker-contexts", seq: seq, hang: true, ms: Date.now() - askedAt }).catch(function () {});
+    }
+  }, 2000);
   runtime.getContexts({}).then(function (contexts) {
+    settled = true;
     shim.call("mybro", "echo", {
       kind: "worker-contexts",
       seq: seq,
@@ -150,17 +163,34 @@ function mybroProbeWorkerContextsRound(seq) {
       count: contexts.length,
       types: contexts.map(function (entry) { return entry.contextType; }),
       popupPresent: contexts.some(function (entry) { return entry.contextType === "POPUP"; }),
+      ms: Date.now() - askedAt,
       installDiagnostic: shim.getContextsInstall || null,
     }).catch(function () {});
   }).catch(function (error) {
+    settled = true;
     shim.call("mybro", "echo", { kind: "worker-contexts", seq: seq, error: String(error) }).catch(function () {});
   });
 }
 var mybroWorkerContextSeq = 0;
 function mybroProbeWorkerContexts() {
   mybroWorkerContextSeq += 1;
+  // Channel-independent liveness proof, generation-stamped: the tick fires
+  // whether or not getContexts resolves and whether or not the echo channel
+  // survives, so its absence in the beacon stream is the worker's death
+  // certificate and its presence with missing echoes is the channel's. Every
+  // fourth round only — per-round ticking flooded the beacon transport past
+  // ~10 rapid posts in run23 and the flood itself became measurement noise.
+  if (mybroWorkerContextSeq % 4 === 1) {
+    mybroProbeBeacon("http://127.0.0.1:18082/probe-beacon", {
+      kind: "worker-round-tick", seq: mybroWorkerContextSeq, workerStartedAt: workerStartedAt,
+    });
+  }
   mybroProbeWorkerContextsRound(mybroWorkerContextSeq);
-  if (mybroWorkerContextSeq < 16) {
+  // 240 rounds cover two minutes per generation: the popup measurement
+  // window must never starve merely because a healthy worker hit an
+  // emission cap — that was part of the run19/21 flake shape. Echo volume
+  // stays bounded because generations are short-lived in practice.
+  if (mybroWorkerContextSeq < 240) {
     setTimeout(mybroProbeWorkerContexts, 500);
   }
 }
