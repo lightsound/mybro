@@ -122,7 +122,7 @@ fn screen_locked() -> bool {
         if raw.is_null() {
             return false;
         }
-        let locked = {
+        {
             // `Copy` in the name is the create rule: owned, released on drop.
             let dictionary: CFDictionary<CFString, core_foundation::base::CFType> =
                 CFDictionary::wrap_under_create_rule(raw);
@@ -138,8 +138,7 @@ fn screen_locked() -> bool {
                 // in the CF hierarchy: compare against the true singleton.
                 core_foundation::boolean::CFBoolean::wrap_under_get_rule(value as _).into()
             }
-        };
-        locked
+        }
     }
 }
 
