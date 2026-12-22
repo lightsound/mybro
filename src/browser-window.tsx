@@ -257,109 +257,6 @@ function GripPill(props: { testID: string }) {
   );
 }
 
-function ToolGripStrip(props: { windowId: WindowId; panel: string }) {
-  return (
-    <View
-      testID={`win:${props.windowId}:tool-strip:${props.panel}`}
-      accessibilityLabel={TOOL_TITLES[props.panel] ?? props.panel}
-      class="items-center justify-center"
-      style={{ height: 12, width: 60, backgroundColor: "transparent", cursor: "grab" }}
-    >
-      <GripPill testID={`win:${props.windowId}:tool-grip:${props.panel}`} />
-    </View>
-  );
-}
-
-export function BrowserWindow(props: { windowId: WindowId }) {
-  const nshWindow = currentWindow();
-  const model = modelOf(props.windowId);
-  if (!model) throw new Error(`mybro: browser window '${props.windowId}' is not registered`);
-  const ctx: BrowserWindowContext = { id: props.windowId, nshWindow, model };
-  const ownTabDrag = () => tabDragForWindow(ctx.id);
-  const ownSpaceDrag = () => spaceDragForWindow(ctx.id);
-  const windowPanelsOptions = computed(() => panelsOptionsForSpace(ctx.model.activeSpaceId()));
-  const dockDragging = () => dockDragActiveForWindow(ctx.id);
-
-  effect(() => {
-    const digits: Record<string, () => void> = {};
-    for (let i = 1; i <= 9; i++) {
-      digits[`mod+${i}`] = () => nthTab(ctx.id, i);
-      digits[`ctrl+${i}`] = () => nthSpace(ctx.id, i);
-    }
-    const unbind = keymap.bind({
-      "mod+l": () => focusAddressBarActive(ctx.id),
-      "mod+w": () => closeActiveOrSleep(ctx.id),
-      "ctrl+tab": () => cycleTab(ctx.id, 1),
-      "ctrl+shift+tab": () => cycleTab(ctx.id, -1),
-      "mod+[": () => webCommand(ctx.id, "back"),
-      "mod+]": () => webCommand(ctx.id, "forward"),
-      "mod+r": () => webCommand(ctx.id, "reload"),
-      "mod+plus": () => zoomFocusedTab(ctx.id, "in"),
-      "mod+minus": () => zoomFocusedTab(ctx.id, "out"),
-      "mod+0": () => zoomFocusedTab(ctx.id, "reset"),
-      ...digits,
-    }, { scope: "window" });
-    return () => unbind();
-  });
-
-  effect(() => {
-    if (!booted() || ctx.model.closing || windowModels()[ctx.id] !== ctx.model) return;
-    ensureDefaultBrowserWindowLayout(ctx.model);
-    scheduleSave();
-  });
-
-  // islands: every panel floats on a muted canvas, so each rounded surface
-  // reads as its own area (the jetbrains islands separation)
-  // a browser panel's group is focused when the group that contains it in
-  // the center tree is the tracked focused group. read inside JSX expressions:
-  // component bodies themselves are not reactive in NSH
-  const panelInFocusedGroup = (key: string) => {
-    const l = ctx.model.layout();
-    const fg = ctx.model.focusedGroupId();
-    if (!l || fg == null) return false;
-    return findGroupOfPanel(centerOf(l), key)?.id === fg;
-  };
-
-  const renderPanel = (panel: { id: string }) => {
-    const key = panel.id;
-    const tid = tabIdOf(key);
-    const inner = tid ? <ViewportPanel tabId={tid} window={ctx.model} /> : toolPanelElement(key, ctx.model);
-    return (
-      <View
-        class="flex-1 flex-col"
-        style={{ backgroundColor: "#ccd5e0", position: "relative" }}
-        onTouchStart={() => {
-          if (!tid) return;
-          const l = ctx.model.layout();
-          if (!l) return;
-          for (const g of allGroupsInCenter(l)) {
-            if ((g.panels ?? []).includes(key)) { ctx.model.focusedGroupId.set(g.id); break; }
-          }
-        }}
-      >
-        {inner}
-        {/* lower three sides of the focused island's ring — the tab bar's
-            toolbar strip draws the top cap; both fragments live inside the
-            group's own layout, so resizing moves them in the same frame with
-            no measuring and no lag */}
-        <View
-          class="absolute inset-0"
-          testID={tid ? "focus-ring-sides" : undefined}
-          style={{
-            borderLeftWidth: 2,
-            borderRightWidth: 2,
-            borderBottomWidth: 2,
-            borderColor: tid && panelInFocusedGroup(key) ? "#3b82f6" : "transparent",
-            borderBottomLeftRadius: ISLAND_RADIUS,
-            borderBottomRightRadius: ISLAND_RADIUS,
-            pointerEvents: "none",
-          }}
-        />
-      </View>
-    );
-  };
-
-
 // the drag follower's icon: the page's favicon, its host's /favicon.ico
 // convention, or a letter — mirroring the favorites grid, minus the title
 function DragIcon(props: { tabId: string }) {
@@ -385,188 +282,10 @@ function DragIcon(props: { tabId: string }) {
   return <Image src={src()} style={{ width: 20, height: 20, borderRadius: 4 }} />;
 }
 
-  const renderTab = (tab: DockTab) => {
-    const key = tab.panel;
-    const tid = tabIdOf(key);
-    // browser panels never show horizontal tab ui — the vertical tab list is
-    // their ui — but the first one keeps a zero-width twelve-point spacer so
-    // the tab bar row itself remains as the island's top inset. tool panels
-    // get a slim grab strip with a small visible grip
-    if (tid) {
-      if (tab.index !== 0) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
-      return <View style={{ height: 12, width: 0, backgroundColor: "transparent" }} />;
-    }
-    return <ToolGripStrip windowId={ctx.id} panel={tab.panel} />;
-  };
-
-  const titleStrip = (testID: string) => (
-    <TitleBar testID={testID}>
-      <View class="flex-1 flex-row items-start pl-1 h-8" style={{ paddingTop: WINDOW_PADDING }}>
-        <Text class="text-xs font-semibold text-muted-foreground">MyBro</Text>
-      </View>
-    </TitleBar>
-  );
-
-  const dockAreaCompact = () => {
-    const width = browserWindowContentWidth(ctx.nshWindow);
-    return width != null && width - WINDOW_PADDING * 2 < COMPACT_DOCK_WIDTH;
-  };
-
-  const leftDockCoversControls = () => {
-    const left = ctx.model.layout()?.left;
-    return !dockAreaCompact() && left?.open !== false && dockNodeHasVisiblePanels(left?.layout, windowPanelsOptions());
-  };
-
-  const renderDock = (dock: DockInfo) => {
-    if (dock.placement !== "left") return <View style={{ width: 0, height: 0 }} />;
-    return titleStrip("traffic-light-titlebar");
-  };
-
-  const panelTitle = (key: string): string => {
-    const tid = tabIdOf(key);
-    if (!tid) return TOOL_TITLES[key] ?? key;
-    const t = tabs()[tid];
-    return t ? (t.title || t.url || "New tab") : "?";
-  };
-
-  // the browser group's toolbar is empty chrome, but unlike a tab it grows
-  // into the whole width the zero-width tabs leave in the bar. that makes it
-  // both the browser handle and the one place inside DockArea's own layout
-  // that can draw the ring's top cap without measuring
-  const renderToolbar = (tab: DockTab) => {
-    const tid = tabIdOf(tab.panel);
-    if (!tid) return <View style={{ width: 0, height: 0 }} />;
-    return (
-      <View
-        testID="focus-ring-cap"
-        {...viewportHandleDragHandlers(ctx.id, tid, () => ctx.model.selectedTabIds())}
-        onPress={() => ctx.model.focusedGroupId.set(tab.group)}
-        class="items-center justify-center"
-        style={{
-          height: 12,
-          borderTopWidth: 2,
-          borderLeftWidth: 2,
-          borderRightWidth: 2,
-          borderColor: ctx.model.focusedGroupId() === tab.group ? "#3b82f6" : "transparent",
-          borderTopLeftRadius: ISLAND_RADIUS,
-          borderTopRightRadius: ISLAND_RADIUS,
-          cursor: "grab",
-        }}
-      >
-        <GripPill testID={`win:${ctx.id}:browser-grip`} />
-      </View>
-    );
-  };
-
-  const renderDragPreview = (tab: DockTab) => {
-    // the preview exists exactly while the native dock drag does: its render
-    // scope is the only JS-observable drag lifecycle (see dnd.ts)
-    dockDragPreviewStarted(ctx.id);
-    cleanup(() => dockDragPreviewEnded(ctx.id));
-    return (
-      <View class="px-3 py-1.5 rounded-lg bg-popover border border-border opacity-90">
-        <Text class="text-xs text-popover-foreground" style={{ numberOfLines: 1 }}>
-          {panelTitle(tab.panel)}
-        </Text>
-      </View>
-    );
-  };
-
-  const renderDropIndicator = (ind: DockDropIndicator) => {
-    const arrow =
-      ind.side === "left" ? "◀" :
-      ind.side === "right" ? "▶" :
-      ind.side === "top" ? "▲" :
-      ind.side === "bottom" ? "▼" : "⊕";
-    return (
-      <View class="flex-1 items-center justify-center">
-        <View class="w-10 h-10 rounded-full bg-primary/80 items-center justify-center" style={{ cursor: "grabbing" }}>
-          <Text class="text-base text-primary-foreground">{arrow}</Text>
-        </View>
-      </View>
-    );
-  };
-
+// tab drag overlay: drop highlight + pointer-following preview (hit-test excluded)
+function TabDragOverlay(props: { windowId: WindowId }) {
+  const ownTabDrag = () => tabDragForWindow(props.windowId);
   return (
-    <View class="size-full" style={{ cursor: dockDragging() ? "grabbing" : "default" }}>
-    <View class="flex-1" style={{ padding: WINDOW_PADDING, backgroundColor: "#ccd5e0" }}>
-    <If when={!leftDockCoversControls()}>
-      {titleStrip("window-titlebar")}
-    </If>
-    <View class="flex-1" style={{ minHeight: 0 }}>
-    <If
-      when={booted() && !!ctx.model.layout()}
-      else={
-        <View class="flex-1 items-center justify-center bg-background">
-          <Text class="text-muted-foreground">MyBro starting…</Text>
-        </View>
-      }
-    >
-    <DockArea
-      class="size-full"
-      layout={ctx.model.layout()}
-      panels={windowPanelsOptions()}
-      onLayoutChange={(e) => {
-        ctx.model.layout.set(e.layout);
-        scheduleSave();
-      }}
-      onPanelActiveChange={({ panel, active }) => {
-        if (!active) return;
-        const tid = tabIdOf(panel);
-        if (tid) {
-          batch(() => {
-            touchTabMru(tid);
-            updateTab(tid, { lastActiveAt: Date.now() });
-            const ll = ctx.model.layout();
-            if (ll) {
-              for (const g of allGroupsInCenter(ll)) {
-                if ((g.panels ?? []).includes(panel)) {
-                  ctx.model.focusedGroupId.set(g.id);
-                  break;
-                }
-              }
-            }
-          });
-        }
-      }}
-      onPanelRemove={({ panel }) => {
-        const tid = tabIdOf(panel);
-        if (!tid) return;
-        const t = tabs()[tid];
-        // if we removed it for sleep, the entity is already marked sleeping — keep it.
-        // otherwise the user closed it via the dock UI: delete the entity (normal tabs only).
-        if (t && !t.sleeping) {
-          if (t.kind === "normal") {
-            // same end state as closeTab: the dock closed it, so ⇧⌘T must know
-            finalizeClosedTab(tid);
-          } else {
-            // pinned/favorite removed by user gesture: treat as sleep
-            sleepTab(tid);
-          }
-        }
-      }}
-      handleClass="bg-transparent"
-      tabBarClass="flex-row bg-transparent"
-      groupStyle={{ margin: 4, borderRadius: ISLAND_RADIUS, backgroundColor: "#ffffff", overflow: "hidden" }}
-      tabClass=""
-      dropIndicatorClass="bg-primary/15 border-2 border-primary rounded-lg"
-      renderDropIndicator={renderDropIndicator}
-      renderDragPreview={renderDragPreview}
-      renderTab={renderTab}
-      renderToolbar={renderToolbar}
-      renderDock={renderDock}
-      renderPanel={renderPanel}
-    />
-    </If>
-    </View>
-    </View>
-    {/* cursor blanket: a transparent layer that keeps the cursor grabbing across every panel
-        boundary (web contents, inputs and buttons would otherwise win cursor resolution) */}
-    <If when={dockDragging() || ownTabDrag() != null || ownSpaceDrag() != null}>
-      <View class="absolute inset-0" style={{ zIndex: 998, cursor: "grabbing" }} />
-    </If>
-    <CommandPaletteOverlay window={ctx.model} />
-    {/* tab drag overlay: drop highlight + pointer-following preview (hit-test excluded) */}
     <If when={ownTabDrag() != null}>
       <View class="absolute inset-0" style={{ zIndex: 999, pointerEvents: "none" }}>
         <If when={ownTabDrag()?.target != null}>
@@ -606,8 +325,14 @@ function DragIcon(props: { tabId: string }) {
         </View>
       </View>
     </If>
-    {/* space drag overlay: the same pointer-following chip as the tab drag's,
-        carrying the space's icon (hit-test excluded) */}
+  );
+}
+
+// space drag overlay: the same pointer-following chip as the tab drag's,
+// carrying the space's icon (hit-test excluded)
+function SpaceDragOverlay(props: { windowId: WindowId }) {
+  const ownSpaceDrag = () => spaceDragForWindow(props.windowId);
+  return (
     <If when={ownSpaceDrag() != null}>
       <View class="absolute inset-0" style={{ zIndex: 999, pointerEvents: "none" }}>
         <View
@@ -623,6 +348,304 @@ function DragIcon(props: { tabId: string }) {
         </View>
       </View>
     </If>
+  );
+}
+
+function bindBrowserWindowKeymap(ctx: BrowserWindowContext): () => void {
+  const digits: Record<string, () => void> = {};
+  for (let i = 1; i <= 9; i++) {
+    digits[`mod+${i}`] = () => nthTab(ctx.id, i);
+    digits[`ctrl+${i}`] = () => nthSpace(ctx.id, i);
+  }
+  return keymap.bind({
+    "mod+l": () => focusAddressBarActive(ctx.id),
+    "mod+w": () => closeActiveOrSleep(ctx.id),
+    "ctrl+tab": () => cycleTab(ctx.id, 1),
+    "ctrl+shift+tab": () => cycleTab(ctx.id, -1),
+    "mod+[": () => webCommand(ctx.id, "back"),
+    "mod+]": () => webCommand(ctx.id, "forward"),
+    "mod+r": () => webCommand(ctx.id, "reload"),
+    "mod+plus": () => zoomFocusedTab(ctx.id, "in"),
+    "mod+minus": () => zoomFocusedTab(ctx.id, "out"),
+    "mod+0": () => zoomFocusedTab(ctx.id, "reset"),
+    ...digits,
+  }, { scope: "window" });
+}
+
+// point a browser panel's group at the panel being pressed: the press target
+// is inside exactly one center group, which becomes the focused one
+function focusGroupOfPanelKey(ctx: BrowserWindowContext, key: string) {
+  const l = ctx.model.layout();
+  if (!l) return;
+  for (const g of allGroupsInCenter(l)) {
+    if ((g.panels ?? []).includes(key)) { ctx.model.focusedGroupId.set(g.id); break; }
+  }
+}
+
+// a browser panel's group is focused when the group that contains it in
+// the center tree is the tracked focused group. read inside JSX expressions:
+// component bodies themselves are not reactive in NSH
+function panelInFocusedGroup(ctx: BrowserWindowContext, key: string): boolean {
+  const l = ctx.model.layout();
+  const fg = ctx.model.focusedGroupId();
+  if (!l || fg == null) return false;
+  return findGroupOfPanel(centerOf(l), key)?.id === fg;
+}
+
+function renderBrowserPanel(ctx: BrowserWindowContext, panel: { id: string }) {
+  const key = panel.id;
+  const tid = tabIdOf(key);
+  const inner = tid ? <ViewportPanel tabId={tid} window={ctx.model} /> : toolPanelElement(key, ctx.model);
+  return (
+    <View
+      class="flex-1 flex-col"
+      style={{ backgroundColor: "#ccd5e0", position: "relative" }}
+      onTouchStart={() => {
+        if (!tid) return;
+        focusGroupOfPanelKey(ctx, key);
+      }}
+    >
+      {inner}
+      {/* lower three sides of the focused island's ring — the tab bar's
+          toolbar strip draws the top cap; both fragments live inside the
+          group's own layout, so resizing moves them in the same frame with
+          no measuring and no lag */}
+      <View
+        class="absolute inset-0"
+        testID={tid ? "focus-ring-sides" : undefined}
+        style={{
+          borderLeftWidth: 2,
+          borderRightWidth: 2,
+          borderBottomWidth: 2,
+          borderColor: tid && panelInFocusedGroup(ctx, key) ? "#3b82f6" : "transparent",
+          borderBottomLeftRadius: ISLAND_RADIUS,
+          borderBottomRightRadius: ISLAND_RADIUS,
+          pointerEvents: "none",
+        }}
+      />
+    </View>
+  );
+}
+
+function renderBrowserTab(ctx: BrowserWindowContext, tab: DockTab) {
+  const key = tab.panel;
+  const tid = tabIdOf(key);
+  // browser panels never show horizontal tab ui — the vertical tab list is
+  // their ui — but the first one keeps a zero-width twelve-point spacer so
+  // the tab bar row itself remains as the island's top inset. tool panels
+  // get a slim grab strip with a small visible grip
+  if (tid) {
+    if (tab.index !== 0) return <View style={{ width: 0, height: 0, overflow: "hidden" }} />;
+    return <View style={{ height: 12, width: 0, backgroundColor: "transparent" }} />;
+  }
+  return <ToolGripStrip windowId={ctx.id} panel={tab.panel} />;
+}
+
+// the browser group's toolbar is empty chrome, but unlike a tab it grows
+// into the whole width the zero-width tabs leave in the bar. that makes it
+// both the browser handle and the one place inside DockArea's own layout
+// that can draw the ring's top cap without measuring
+function renderBrowserToolbar(ctx: BrowserWindowContext, tab: DockTab) {
+  const tid = tabIdOf(tab.panel);
+  if (!tid) return <View style={{ width: 0, height: 0 }} />;
+  return (
+    <View
+      testID="focus-ring-cap"
+      {...viewportHandleDragHandlers(ctx.id, tid, () => ctx.model.selectedTabIds())}
+      onPress={() => ctx.model.focusedGroupId.set(tab.group)}
+      class="items-center justify-center"
+      style={{
+        height: 12,
+        borderTopWidth: 2,
+        borderLeftWidth: 2,
+        borderRightWidth: 2,
+        borderColor: ctx.model.focusedGroupId() === tab.group ? "#3b82f6" : "transparent",
+        borderTopLeftRadius: ISLAND_RADIUS,
+        borderTopRightRadius: ISLAND_RADIUS,
+        cursor: "grab",
+      }}
+    >
+      <GripPill testID={`win:${ctx.id}:browser-grip`} />
+    </View>
+  );
+}
+
+function browserPanelTitle(key: string): string {
+  const tid = tabIdOf(key);
+  if (!tid) return TOOL_TITLES[key] ?? key;
+  const t = tabs()[tid];
+  return t ? (t.title || t.url || "New tab") : "?";
+}
+
+function renderBrowserDragPreview(ctx: BrowserWindowContext, tab: DockTab) {
+  // the preview exists exactly while the native dock drag does: its render
+  // scope is the only JS-observable drag lifecycle (see dnd.ts)
+  dockDragPreviewStarted(ctx.id);
+  cleanup(() => dockDragPreviewEnded(ctx.id));
+  return (
+    <View class="px-3 py-1.5 rounded-lg bg-popover border border-border opacity-90">
+      <Text class="text-xs text-popover-foreground" style={{ numberOfLines: 1 }}>
+        {browserPanelTitle(tab.panel)}
+      </Text>
+    </View>
+  );
+}
+
+function renderBrowserDropIndicator(ind: DockDropIndicator) {
+  const arrow =
+    ind.side === "left" ? "◀" :
+    ind.side === "right" ? "▶" :
+    ind.side === "top" ? "▲" :
+    ind.side === "bottom" ? "▼" : "⊕";
+  return (
+    <View class="flex-1 items-center justify-center">
+      <View class="w-10 h-10 rounded-full bg-primary/80 items-center justify-center" style={{ cursor: "grabbing" }}>
+        <Text class="text-base text-primary-foreground">{arrow}</Text>
+      </View>
+    </View>
+  );
+}
+
+function titleStrip(testID: string) {
+  return (
+    <TitleBar testID={testID}>
+      <View class="flex-1 flex-row items-start pl-1 h-8" style={{ paddingTop: WINDOW_PADDING }}>
+        <Text class="text-xs font-semibold text-muted-foreground">MyBro</Text>
+      </View>
+    </TitleBar>
+  );
+}
+
+function renderBrowserDock(dock: DockInfo) {
+  if (dock.placement !== "left") return <View style={{ width: 0, height: 0 }} />;
+  return titleStrip("traffic-light-titlebar");
+}
+
+// the dock's own activation is already a focus signal: mark the tab most
+// recently used and move the tracked focus onto the group hosting it
+function noteDockPanelActivated(ctx: BrowserWindowContext, panel: string) {
+  const tid = tabIdOf(panel);
+  if (!tid) return;
+  batch(() => {
+    touchTabMru(tid);
+    updateTab(tid, { lastActiveAt: Date.now() });
+    focusGroupOfPanelKey(ctx, panel);
+  });
+}
+
+// if we removed it for sleep, the entity is already marked sleeping — keep it.
+// otherwise the user closed it via the dock UI: delete the entity (normal
+// tabs only), treating pinned/favorite removal as sleep.
+function noteDockPanelRemoved(panel: string) {
+  const tid = tabIdOf(panel);
+  if (!tid) return;
+  const t = tabs()[tid];
+  if (!t || t.sleeping) return;
+  if (t.kind === "normal") {
+    // same end state as closeTab: the dock closed it, so ⇧⌘T must know
+    finalizeClosedTab(tid);
+  } else {
+    sleepTab(tid);
+  }
+}
+
+function ToolGripStrip(props: { windowId: WindowId; panel: string }) {
+  return (
+    <View
+      testID={`win:${props.windowId}:tool-strip:${props.panel}`}
+      accessibilityLabel={TOOL_TITLES[props.panel] ?? props.panel}
+      class="items-center justify-center"
+      style={{ height: 12, width: 60, backgroundColor: "transparent", cursor: "grab" }}
+    >
+      <GripPill testID={`win:${props.windowId}:tool-grip:${props.panel}`} />
+    </View>
+  );
+}
+
+export function BrowserWindow(props: { windowId: WindowId }) {
+  const nshWindow = currentWindow();
+  const model = modelOf(props.windowId);
+  if (!model) throw new Error(`mybro: browser window '${props.windowId}' is not registered`);
+  const ctx: BrowserWindowContext = { id: props.windowId, nshWindow, model };
+  const ownTabDrag = () => tabDragForWindow(ctx.id);
+  const ownSpaceDrag = () => spaceDragForWindow(ctx.id);
+  const windowPanelsOptions = computed(() => panelsOptionsForSpace(ctx.model.activeSpaceId()));
+  const dockDragging = () => dockDragActiveForWindow(ctx.id);
+
+  effect(() => {
+    const unbind = bindBrowserWindowKeymap(ctx);
+    return () => unbind();
+  });
+
+  effect(() => {
+    if (!booted() || ctx.model.closing || windowModels()[ctx.id] !== ctx.model) return;
+    ensureDefaultBrowserWindowLayout(ctx.model);
+    scheduleSave();
+  });
+
+  // islands: every panel floats on a muted canvas, so each rounded surface
+  // reads as its own area (the jetbrains islands separation)
+  const dockAreaCompact = () => {
+    const width = browserWindowContentWidth(ctx.nshWindow);
+    return width != null && width - WINDOW_PADDING * 2 < COMPACT_DOCK_WIDTH;
+  };
+
+  const leftDockCoversControls = () => {
+    const left = ctx.model.layout()?.left;
+    return !dockAreaCompact() && left?.open !== false && dockNodeHasVisiblePanels(left?.layout, windowPanelsOptions());
+  };
+
+  return (
+    <View class="size-full" style={{ cursor: dockDragging() ? "grabbing" : "default" }}>
+    <View class="flex-1" style={{ padding: WINDOW_PADDING, backgroundColor: "#ccd5e0" }}>
+    <If when={!leftDockCoversControls()}>
+      {titleStrip("window-titlebar")}
+    </If>
+    <View class="flex-1" style={{ minHeight: 0 }}>
+    <If
+      when={booted() && !!ctx.model.layout()}
+      else={
+        <View class="flex-1 items-center justify-center bg-background">
+          <Text class="text-muted-foreground">MyBro starting…</Text>
+        </View>
+      }
+    >
+    <DockArea
+      class="size-full"
+      layout={ctx.model.layout()}
+      panels={windowPanelsOptions()}
+      onLayoutChange={(e) => {
+        ctx.model.layout.set(e.layout);
+        scheduleSave();
+      }}
+      onPanelActiveChange={({ panel, active }) => {
+        if (!active) return;
+        noteDockPanelActivated(ctx, panel);
+      }}
+      onPanelRemove={({ panel }) => noteDockPanelRemoved(panel)}
+      handleClass="bg-transparent"
+      tabBarClass="flex-row bg-transparent"
+      groupStyle={{ margin: 4, borderRadius: ISLAND_RADIUS, backgroundColor: "#ffffff", overflow: "hidden" }}
+      tabClass=""
+      dropIndicatorClass="bg-primary/15 border-2 border-primary rounded-lg"
+      renderDropIndicator={renderBrowserDropIndicator}
+      renderDragPreview={(tab) => renderBrowserDragPreview(ctx, tab)}
+      renderTab={(tab) => renderBrowserTab(ctx, tab)}
+      renderToolbar={(tab) => renderBrowserToolbar(ctx, tab)}
+      renderDock={renderBrowserDock}
+      renderPanel={(panel) => renderBrowserPanel(ctx, panel)}
+    />
+    </If>
+    </View>
+    </View>
+    {/* cursor blanket: a transparent layer that keeps the cursor grabbing across every panel
+        boundary (web contents, inputs and buttons would otherwise win cursor resolution) */}
+    <If when={dockDragging() || ownTabDrag() != null || ownSpaceDrag() != null}>
+      <View class="absolute inset-0" style={{ zIndex: 998, cursor: "grabbing" }} />
+    </If>
+    <CommandPaletteOverlay window={ctx.model} />
+    <TabDragOverlay windowId={ctx.id} />
+    <SpaceDragOverlay windowId={ctx.id} />
     </View>
   );
 }

@@ -370,11 +370,33 @@ function IconBtn(props: { label: string; onPress: () => void; dim?: boolean }) {
 
 // scroll/favicon/title reports share one shape: a single entity field that
 // only patches when the value actually moved (scroll gets a noise threshold)
+// a Map, not a record: the type string is page-controlled and must never
+// resolve through the object prototype chain
+const ENTITY_PATCHERS = new Map<string, (m: any, tt: any) => Record<string, unknown> | null>([
+  ["scroll", (m, tt) =>
+    typeof m.y === "number" && Math.abs((tt.scrollY ?? 0) - m.y) > 4 ? { scrollY: m.y } : null],
+  ["favicon", (m, tt) =>
+    typeof m.url === "string" && tt.favicon !== m.url ? { favicon: m.url } : null],
+  ["title", (m, tt) =>
+    typeof m.title === "string" && tt.title !== m.title ? { title: m.title } : null],
+]);
+
 function entityPatchFor(m: any, tt: any): Record<string, unknown> | null {
-  if (m.type === "scroll" && typeof m.y === "number" && Math.abs((tt.scrollY ?? 0) - m.y) > 4) return { scrollY: m.y };
-  if (m.type === "favicon" && typeof m.url === "string" && tt.favicon !== m.url) return { favicon: m.url };
-  if (m.type === "title" && typeof m.title === "string" && tt.title !== m.title) return { title: m.title };
-  return null;
+  return typeof m.type === "string" ? ENTITY_PATCHERS.get(m.type)?.(m, tt) ?? null : null;
+}
+
+function mediaMessageHandled(tabId: string, m: any, web: () => { injectJavaScript(script: string): void } | null): boolean {
+  if (m.type !== "media") return false;
+  handleMediaMessage(tabId, m);
+  if (mutedTabs().has(tabId)) applyTabMute(web(), true);
+  return true;
+}
+
+function findCountMessageHandled(m: any, findCount: { set(v: number): void }, findPos: { set(v: number): void }): boolean {
+  if (m.type !== "findcount" || typeof m.count !== "number") return false;
+  findCount.set(m.count);
+  if (typeof m.pos === "number") findPos.set(m.pos);
+  return true;
 }
 
 // one postMessage payload from a viewport's page: bare types are the scroll,
@@ -395,16 +417,8 @@ function handlePageMessage(
     handleWebNavMessage(tabId, m, navHooks);
     return;
   }
-  if (m.type === "media") {
-    handleMediaMessage(tabId, m);
-    if (mutedTabs().has(tabId)) applyTabMute(web(), true);
-    return;
-  }
-  if (m.type === "findcount" && typeof m.count === "number") {
-    findCount.set(m.count);
-    if (typeof m.pos === "number") findPos.set(m.pos);
-    return;
-  }
+  if (mediaMessageHandled(tabId, m, web)) return;
+  if (findCountMessageHandled(m, findCount, findPos)) return;
   const tt = tab();
   const patch = tt ? entityPatchFor(m, tt) : null;
   if (patch) updateTab(tabId, patch);
@@ -660,6 +674,15 @@ function makePageNavHooks(
   };
 }
 
+const VAULT_FILL_FAILURE_NOTICES = new Map<string, string>([
+  ["owner-auth-unavailable", "Password fill is unavailable because device authentication is unavailable"],
+  ["owner-auth-busy", "Another authentication prompt is already open"],
+  ["owner-auth-failed", "Device authentication failed"],
+  ["no-login-fields", "No login fields found"],
+  ["origin-changed", "Fill stopped because the site changed"],
+  ["origin-mismatch", "Fill stopped because the site changed"],
+]);
+
 function vaultFillNotice(event: MyBroWebViewVaultState): string | null {
   if (event.action === "fillNoMatch") {
     return event.reason === "unsupported-origin"
@@ -668,21 +691,7 @@ function vaultFillNotice(event: MyBroWebViewVaultState): string | null {
   }
   if (event.action === "filled") return "Password filled";
   if (event.action !== "fillFailed") return null;
-  switch (event.reason) {
-    case "owner-auth-unavailable":
-      return "Password fill is unavailable because device authentication is unavailable";
-    case "owner-auth-busy":
-      return "Another authentication prompt is already open";
-    case "owner-auth-failed":
-      return "Device authentication failed";
-    case "no-login-fields":
-      return "No login fields found";
-    case "origin-changed":
-    case "origin-mismatch":
-      return "Fill stopped because the site changed";
-    default:
-      return "Password could not be filled";
-  }
+  return VAULT_FILL_FAILURE_NOTICES.get(event.reason ?? "") ?? "Password could not be filled";
 }
 
 // persistent and label-driven on purpose: in nsh 0.10.0's macOS backend
@@ -725,6 +734,233 @@ function clearViewportRuntimeState(tabId: string, vaultNoticeTimer: any) {
 function handleLiveMediaCapture(tabId: string, event: MyBroWebViewMediaCapture, live: boolean) {
   if (!live) return;
   handleMediaCaptureEvent(tabId, event);
+}
+
+// the in-page find wiring of one viewport. the query/count/position/composing
+// signals are linked to the open edge so reopening starts clean; the scan
+// debounce timer and the enter keybindings stay module-global because the
+// single global find bar can only be open for one tab at a time. effects
+// register on the caller's owner exactly as inline ones would.
+function setupFindInPage(args: { tabId: string; web: () => MyBroWebViewRef | null }) {
+  // Boolean memoization keeps repeated mod+f object writes from resetting find state.
+  const findOpen = computed(() => findBar().open && findBar().tabId === args.tabId);
+  function resetWhenFindOpenChanges<T>(value: T) {
+    findOpen();
+    return value;
+  }
+  const findQuery = linkedSignal(() => resetWhenFindOpenChanges(""));
+  const findCount = linkedSignal(() => resetWhenFindOpenChanges(0));
+  const findPos = linkedSignal(() => resetWhenFindOpenChanges(0));
+  // an input method's composition in the find field: the input unmounting on
+  // close can cost the end event, so the flag shares the query's reset edge
+  // rather than trusting the event stream alone
+  const findComposing = linkedSignal(() => resetWhenFindOpenChanges(false));
+  const findTextW = signal(0);
+  const findFieldW = signal(240);
+  let findFieldRef: any = null;
+  // the in-page engine bootstraps itself once per page and reports count+pos
+  const findExec = (op: string) => {
+    findExecHook?.(op);
+    try { args.web()?.injectJavaScript(FIND_BOOTSTRAP + "\nwindow.__mybroFind." + op); } catch {}
+  };
+  const doFind = () => {
+    const q = findQuery();
+    if (!q) { findExec("clear()"); return; }
+    findExec("run(" + JSON.stringify(q) + ")");
+  };
+  const stepFind = (dir: 1 | -1) => {
+    if (!findQuery()) return;
+    findExec("step(" + dir + ")");
+  };
+  const clearFind = () => findExec("clear()");
+  // every open/close edge (esc, button, keymap, switching tabs) drops the
+  // highlights and the pending scan: a scan due then belongs to the closed bar
+  let wasOpen = false;
+  effect(() => {
+    const open = findOpen();
+    if (open !== wasOpen) {
+      if (findScanTimer) { clearTimeout(findScanTimer); findScanTimer = null; }
+      clearFind();
+    }
+    wasOpen = open;
+  });
+
+  // marked text reaches onChange before the commit on macOS; the scan waits
+  // for the composition end instead of repainting the page on every
+  // composing keystroke
+  const onQueryChange = (value: string) => {
+    findQuery.set(value);
+    if (findComposing()) return;
+    if (findScanTimer) clearTimeout(findScanTimer);
+    findScanTimer = setTimeout(doFind, 150);
+  };
+
+  const onCompositionChange = (composing: boolean) => {
+    findComposing.set(composing);
+    // a scan debounced before the composition started would scan
+    // the pre-composition query mid-composition
+    if (findScanTimer) { clearTimeout(findScanTimer); findScanTimer = null; }
+    // the committed text is already in the query when the end
+    // event arrives, so one scan covers the whole composition
+    if (!composing) doFind();
+  };
+
+  // the input's submit eats shift+return as a plain return, so both
+  // directions are bound here while focused; "always" reaches into
+  // the input, and the newest binding wins over the app-wide one
+  const bindStepKeys = () => {
+    unbindFindKeys?.();
+    unbindFindKeys = keymap.bind({
+      "enter": () => (findPos() === 0 ? doFind() : stepFind(1)),
+      "shift+enter": () => stepFind(-1),
+    }, { when: "always" });
+  };
+  const unbindStepKeys = () => { unbindFindKeys?.(); unbindFindKeys = null; };
+
+  const submitFind = () => (findPos() === 0 ? doFind() : stepFind(1));
+  const closeFind = () => { clearFind(); findBar.set({ tabId: null, open: false }); };
+
+  return {
+    findOpen, findQuery, findCount, findPos, findComposing, findTextW, findFieldW,
+    doFind, stepFind, clearFind, onQueryChange, onCompositionChange,
+    bindStepKeys, unbindStepKeys, submitFind, closeFind,
+    setFieldRef: (r: any) => { findFieldRef = r; },
+    fieldRef: () => findFieldRef,
+  };
+}
+
+// per-viewport address bar: navigation buttons, the url/search field and the
+// split controls. every dynamic read stays inside JSX expressions, which are
+// the reactive positions in NSH
+function ViewportAddressBar(props: {
+  tabId: string;
+  win: BrowserWindowModel;
+  nav: () => WebViewNavigation | null;
+  editing: { (): string | null; set(v: string | null): void };
+  web: () => MyBroWebViewRef | null;
+  submit: (text: string) => void;
+  assignAddrInput: (r: any) => void;
+}) {
+  const { tabId, win, nav, editing, web, submit } = props;
+  const splitBeside = (axis: "horizontal" | "vertical") => {
+    const nid = splitViewportWithNewTab(tabId, axis);
+    if (nid) setTimeout(() => { try { addrRefs.get(nid)?.focus?.(); } catch {} }, 100);
+  };
+  return (
+    <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-background">
+      <IconBtn label="◀" dim={!nav()?.canGoBack} onPress={() => nav()?.canGoBack && web()?.goBack()} />
+      <IconBtn label="▶" dim={!nav()?.canGoForward} onPress={() => nav()?.canGoForward && web()?.goForward()} />
+      <IconBtn label={nav()?.loading ? "✕" : "⟳"} onPress={() => (nav()?.loading ? web()?.stopLoading() : web()?.reload())} />
+      <View class="flex-1">
+        <Input
+          ref={keyedRef(addrRefs, tabId, props.assignAddrInput)}
+          class="h-7 px-2 text-sm rounded-md bg-muted text-foreground"
+          value={editing() ?? displayUrl(nav()?.url ?? tabs()[tabId]?.url ?? "")}
+          placeholder="Search or enter address"
+          testID="addr"
+          selectTextOnFocus
+          autoCorrect={false}
+          autoCapitalize="none"
+          submitBehavior="blurAndSubmit"
+          onChange={(e) => editing.set(e.value)}
+          onSubmit={(e) => submit(e.text)}
+        />
+      </View>
+      {(() => { const l = win.layout(); return l && allGroupsInCenter(l).length > 1; })() && (
+        <IconBtn label="⧉" onPress={() => {
+          const l = win.layout();
+          if (!l) return;
+          const g = findGroupOfPanel(centerOf(l), panelKey(tabId));
+          if (g) unsplitGroup(win.id, g.id as number);
+        }} />
+      )}
+      <IconBtn label="◫" onPress={() => splitBeside("horizontal")} />
+      <IconBtn label="⬒" onPress={() => splitBeside("vertical")} />
+    </View>
+  );
+}
+
+type FindInPage = ReturnType<typeof setupFindInPage>;
+
+// the measuring probe and mirror text exist because the count sits inside the
+// field without overlapping the query: the input's own content size trims
+// trailing whitespace, so an invisible mirror's layout measures it instead
+function FindMeasureProbe(props: { find: FindInPage }) {
+  return (
+    <View
+      ref={(r) => {
+        if (!r) return;
+        setTimeout(async () => {
+          try {
+            const [m, p] = await Promise.all([props.find.fieldRef()?.measure(), r.measure()]);
+            if (m && p) {
+              const w = p.pagePosition.x - m.pagePosition.x;
+              if (w > 40) props.find.findFieldW.set(w);
+            }
+          } catch {}
+        }, 60);
+      }}
+      style={{ position: "absolute", right: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
+    />
+  );
+}
+
+function FindInPageBar(props: { find: FindInPage }) {
+  const find = props.find;
+  return (
+    <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-muted" captureKeys={["escape"]}>
+      <View
+        class="flex-1"
+        style={{ position: "relative" }}
+        ref={(r) => { find.setFieldRef(r); }}
+      >
+        <FindMeasureProbe find={find} />
+        <Input
+          class="h-6 px-2 text-sm rounded bg-background text-foreground"
+          placeholder="Find in page"
+          testID="find-in-page-input"
+          onContentSizeChange={(e) => find.findTextW.set(e.size.width)}
+          autoFocus
+          defaultValue=""
+          submitBehavior="submit"
+          onChange={(e) => find.onQueryChange(e.value)}
+          onCompositionChange={(e) => find.onCompositionChange(e.composing)}
+          onSubmit={() => find.submitFind()}
+          onKeyPress={(e) => {
+            // a bare escape in a field reaches key_press before AppKit spends it on blur
+            if (e.key === "Escape") find.closeFind();
+          }}
+          onFocus={() => find.bindStepKeys()}
+          onBlur={() => find.unbindStepKeys()}
+        />
+        {/* invisible mirror of the query: its layout measures trailing whitespace too,
+            which the input's own content size trims (the count then overlapped the text) */}
+        <Text
+          class="text-sm"
+          style={{ position: "absolute", left: 0, top: -100, opacity: 0, pointerEvents: "none" }}
+          onTextLayout={(e) => {
+            const w = e.lines[0]?.bounds?.size?.width;
+            if (typeof w === "number" && isFinite(w)) find.findTextW.set(w);
+          }}
+        >
+          {find.findQuery() || " "}
+        </Text>
+        {find.findQuery() && (
+          <Text
+            class="text-xs text-muted-foreground"
+            style={{
+              position: "absolute",
+              left: Math.min(10 + find.findTextW() + 6, find.findFieldW() - 44),
+              top: 5, opacity: 0.7, fontVariant: ["tabular-nums"], pointerEvents: "none",
+            }}
+          >
+            {find.findCount() === 0 ? "0/0" : `${find.findPos()}/${find.findCount()}`}
+          </Text>
+        )}
+      </View>
+      <IconBtn label="✕" onPress={() => find.closeFind()} />
+    </View>
+  );
 }
 
 export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel }) {
@@ -838,49 +1074,11 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
     }
   };
 
-  // Boolean memoization keeps repeated mod+f object writes from resetting find state.
-  const findOpen = computed(() => findBar().open && findBar().tabId === tabId);
   const zoom = () => pageZoomOf(tab()?.zoom);
-  function resetWhenFindOpenChanges<T>(value: T) {
-    findOpen();
-    return value;
-  }
-  const findQuery = linkedSignal(() => resetWhenFindOpenChanges(""));
-  const findCount = linkedSignal(() => resetWhenFindOpenChanges(0));
-  const findPos = linkedSignal(() => resetWhenFindOpenChanges(0));
-  // an input method's composition in the find field: the input unmounting on
-  // close can cost the end event, so the flag shares the query's reset edge
-  // rather than trusting the event stream alone
-  const findComposing = linkedSignal(() => resetWhenFindOpenChanges(false));
-  const findTextW = signal(0);
-  const findFieldW = signal(240);
-  let findFieldRef: any = null;
-  // the in-page engine bootstraps itself once per page and reports count+pos
-  const findExec = (op: string) => {
-    findExecHook?.(op);
-    try { web?.injectJavaScript(FIND_BOOTSTRAP + "\nwindow.__mybroFind." + op); } catch {}
-  };
-  const doFind = () => {
-    const q = findQuery();
-    if (!q) { findExec("clear()"); return; }
-    findExec("run(" + JSON.stringify(q) + ")");
-  };
-  const stepFind = (dir: 1 | -1) => {
-    if (!findQuery()) return;
-    findExec("step(" + dir + ")");
-  };
-  const clearFind = () => findExec("clear()");
-  // every open/close edge (esc, button, keymap, switching tabs) drops the
-  // highlights and the pending scan: a scan due then belongs to the closed bar
-  let wasOpen = false;
-  effect(() => {
-    const open = findOpen();
-    if (open !== wasOpen) {
-      if (findScanTimer) { clearTimeout(findScanTimer); findScanTimer = null; }
-      clearFind();
-    }
-    wasOpen = open;
-  });
+  const find = setupFindInPage({ tabId, web: () => web });
+  const findOpen = find.findOpen;
+  const findCount = find.findCount;
+  const findPos = find.findPos;
 
   // in-flight downloads, playback state and crash-recovery attempts are runtime
   // state of this panel: they end with it
@@ -911,136 +1109,17 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
       style={{ flex: 1, overflow: "hidden" }}
     >
       {/* per-viewport address bar */}
-      <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-background">
-        <IconBtn label="◀" dim={!nav()?.canGoBack} onPress={() => nav()?.canGoBack && web?.goBack()} />
-        <IconBtn label="▶" dim={!nav()?.canGoForward} onPress={() => nav()?.canGoForward && web?.goForward()} />
-        <IconBtn label={nav()?.loading ? "✕" : "⟳"} onPress={() => (nav()?.loading ? web?.stopLoading() : web?.reload())} />
-        <View class="flex-1">
-          <Input
-            ref={keyedRef(addrRefs, tabId, (r) => { addrInput = r; })}
-            class="h-7 px-2 text-sm rounded-md bg-muted text-foreground"
-            value={editing() ?? displayUrl(nav()?.url ?? tab()?.url ?? "")}
-            placeholder="Search or enter address"
-            testID="addr"
-            selectTextOnFocus
-            autoCorrect={false}
-            autoCapitalize="none"
-            submitBehavior="blurAndSubmit"
-            onChange={(e) => editing.set(e.value)}
-            onSubmit={(e) => submit(e.text)}
-          />
-        </View>
-        {(() => { const l = win.layout(); return l && allGroupsInCenter(l).length > 1; })() && (
-          <IconBtn label="⧉" onPress={() => {
-            const l = win.layout();
-            if (!l) return;
-            const g = findGroupOfPanel(centerOf(l), panelKey(tabId));
-            if (g) unsplitGroup(win.id, g.id as number);
-          }} />
-        )}
-        <IconBtn label="◫" onPress={() => {
-          const nid = splitViewportWithNewTab(tabId, "horizontal");
-          if (nid) setTimeout(() => { try { addrRefs.get(nid)?.focus?.(); } catch {} }, 100);
-        }} />
-        <IconBtn label="⬒" onPress={() => {
-          const nid = splitViewportWithNewTab(tabId, "vertical");
-          if (nid) setTimeout(() => { try { addrRefs.get(nid)?.focus?.(); } catch {} }, 100);
-        }} />
-      </View>
+      <ViewportAddressBar
+        tabId={tabId}
+        win={win}
+        nav={nav}
+        editing={editing}
+        web={() => web}
+        submit={submit}
+        assignAddrInput={(r) => { addrInput = r; }}
+      />
       {/* find bar */}
-      {findOpen() && (
-        <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-muted" captureKeys={["escape"]}>
-          <View
-            class="flex-1"
-            style={{ position: "relative" }}
-            ref={(r) => { findFieldRef = r; }}
-          >
-            <View
-              ref={(r) => {
-                if (!r) return;
-                setTimeout(async () => {
-                  try {
-                    const [m, p] = await Promise.all([findFieldRef?.measure(), r.measure()]);
-                    if (m && p) {
-                      const w = p.pagePosition.x - m.pagePosition.x;
-                      if (w > 40) findFieldW.set(w);
-                    }
-                  } catch {}
-                }, 60);
-              }}
-              style={{ position: "absolute", right: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: "none" }}
-            />
-            <Input
-              class="h-6 px-2 text-sm rounded bg-background text-foreground"
-              placeholder="Find in page"
-              testID="find-in-page-input"
-              onContentSizeChange={(e) => findTextW.set(e.size.width)}
-              autoFocus
-              defaultValue=""
-              submitBehavior="submit"
-              onChange={(e) => {
-                findQuery.set(e.value);
-                // marked text reaches onChange before the commit on macOS; the
-                // scan waits for the composition end instead of repainting the
-                // page on every composing keystroke
-                if (findComposing()) return;
-                if (findScanTimer) clearTimeout(findScanTimer);
-                findScanTimer = setTimeout(doFind, 150);
-              }}
-              onCompositionChange={(e) => {
-                findComposing.set(e.composing);
-                // a scan debounced before the composition started would scan
-                // the pre-composition query mid-composition
-                if (findScanTimer) { clearTimeout(findScanTimer); findScanTimer = null; }
-                // the committed text is already in the query when the end
-                // event arrives, so one scan covers the whole composition
-                if (!e.composing) doFind();
-              }}
-              onSubmit={() => (findPos() === 0 ? doFind() : stepFind(1))}
-              onKeyPress={(e) => {
-                // a bare escape in a field reaches key_press before AppKit spends it on blur
-                if (e.key === "Escape") { clearFind(); findBar.set({ tabId: null, open: false }); }
-              }}
-              onFocus={() => {
-                // the input's submit eats shift+return as a plain return, so both
-                // directions are bound here while focused; "always" reaches into
-                // the input, and the newest binding wins over the app-wide one
-                unbindFindKeys?.();
-                unbindFindKeys = keymap.bind({
-                  "enter": () => (findPos() === 0 ? doFind() : stepFind(1)),
-                  "shift+enter": () => stepFind(-1),
-                }, { when: "always" });
-              }}
-              onBlur={() => { unbindFindKeys?.(); unbindFindKeys = null; }}
-            />
-            {/* invisible mirror of the query: its layout measures trailing whitespace too,
-                which the input's own content size trims (the count then overlapped the text) */}
-            <Text
-              class="text-sm"
-              style={{ position: "absolute", left: 0, top: -100, opacity: 0, pointerEvents: "none" }}
-              onTextLayout={(e) => {
-                const w = e.lines[0]?.bounds?.size?.width;
-                if (typeof w === "number" && isFinite(w)) findTextW.set(w);
-              }}
-            >
-              {findQuery() || " "}
-            </Text>
-            {findQuery() && (
-              <Text
-                class="text-xs text-muted-foreground"
-                style={{
-                  position: "absolute",
-                  left: Math.min(10 + findTextW() + 6, findFieldW() - 44),
-                  top: 5, opacity: 0.7, fontVariant: ["tabular-nums"], pointerEvents: "none",
-                }}
-              >
-                {findCount() === 0 ? "0/0" : `${findPos()}/${findCount()}`}
-              </Text>
-            )}
-          </View>
-          <IconBtn label="✕" onPress={() => { clearFind(); findBar.set({ tabId: null, open: false }); }} />
-        </View>
-      )}
+      {findOpen() && <FindInPageBar find={find} />}
       {/* web content */}
       <View class="flex-1 relative">
         <MyBroWebView

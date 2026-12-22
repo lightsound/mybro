@@ -197,6 +197,41 @@ function auxClickRow(tabId: string, e: AuxClickEvent) {
   else sleepTab(tabId);
 }
 
+// the row's context menu assembles from the live selection, the clipboard's
+// paste-expansion urls and the window active space's close-others candidates.
+// a right-clicked row joins the selection when none is
+async function openTabRowMenu(win: BrowserWindowModel, tabId: string, e: any) {
+  if (!win.selectedTabIds().has(tabId) && win.selectedTabIds().size === 0) {
+    win.selectedTabIds.set(new Set([tabId]));
+  }
+  const ids = [...(win.selectedTabIds().has(tabId) ? win.selectedTabIds() : [tabId])];
+  const n = Math.max(1, ids.length);
+  const kind = tabs()[tabId]?.kind;
+  const clip = (await Clipboard.readText()) ?? "";
+  const pasteCount = urlsOfClipboardText(clip).length;
+  // "other tabs" are the window active space's normal tabs outside the kept set;
+  // pinned and favorite tabs are never touched
+  const hasOtherNormals = Object.values(tabs()).some(
+    (t) => t.kind === "normal" && t.spaceId === win.activeSpaceId() && !ids.includes(t.id)
+  );
+  const pasteBelow = async () => {
+    const text = await Clipboard.readText();
+    if (!text) return;
+    const urls = urlsOfClipboardText(text);
+    if (urls.length) createTabsBelow(urls, tabId, win.id);
+  };
+  Menu.popup([
+    ...clipboardMenuItems(n, ids, pasteCount, pasteBelow),
+    { type: "separator" },
+    pinMenuItem(n, ids, kind, win),
+    muteMenuItem(tabId),
+    addFavoritesMenuItem(ids),
+    { label: "Duplicate Tab", onSelect: () => duplicateTab(tabId) },
+    ...sleepCloseItems(n, ids, tabId, kind, win),
+    ...closeOthersItems(n, ids, hasOtherNormals, win),
+  ], e?.pagePosition);
+}
+
 function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
   const win = props.window;
   const t = () => tabs()[props.tabId];
@@ -213,38 +248,7 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
     return dragMovers(d).has(props.tabId);
   };
 
-  const openMenu = async (e: any) => {
-    // a right-clicked row joins the selection when none is
-    if (!win.selectedTabIds().has(props.tabId) && win.selectedTabIds().size === 0) {
-      win.selectedTabIds.set(new Set([props.tabId]));
-    }
-    const ids = [...(win.selectedTabIds().has(props.tabId) ? win.selectedTabIds() : [props.tabId])];
-    const n = Math.max(1, ids.length);
-    const kind = tabs()[props.tabId]?.kind;
-    const clip = (await Clipboard.readText()) ?? "";
-    const pasteCount = urlsOfClipboardText(clip).length;
-    // "other tabs" are the window active space's normal tabs outside the kept set;
-    // pinned and favorite tabs are never touched
-    const hasOtherNormals = Object.values(tabs()).some(
-      (t) => t.kind === "normal" && t.spaceId === win.activeSpaceId() && !ids.includes(t.id)
-    );
-    const pasteBelow = async () => {
-      const text = await Clipboard.readText();
-      if (!text) return;
-      const urls = urlsOfClipboardText(text);
-      if (urls.length) createTabsBelow(urls, props.tabId, win.id);
-    };
-    Menu.popup([
-      ...clipboardMenuItems(n, ids, pasteCount, pasteBelow),
-      { type: "separator" },
-      pinMenuItem(n, ids, kind, win),
-      muteMenuItem(props.tabId),
-      addFavoritesMenuItem(ids),
-      { label: "Duplicate Tab", onSelect: () => duplicateTab(props.tabId) },
-      ...sleepCloseItems(n, ids, props.tabId, kind, win),
-      ...closeOthersItems(n, ids, hasOtherNormals, win),
-    ], e?.pagePosition);
-  };
+  const openMenu = (e: any) => void openTabRowMenu(win, props.tabId, e);
 
   const hovered = signal(false);
   const onScreen = () => tabOnScreen(props.tabId, win.id);
