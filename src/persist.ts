@@ -284,12 +284,19 @@ function optionalSettingsOf(input: Record<string, any>): Pick<PersistedV5, "sear
   return out;
 }
 
+function persistedSpaceOf(raw: unknown): PersistedSpace | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.id !== "string" || typeof raw.name !== "string" || typeof raw.icon !== "string") return null;
+  return { id: raw.id, name: raw.name, icon: raw.icon };
+}
+
 function persistedSpacesOf(value: unknown): PersistedSpace[] | null {
   if (!Array.isArray(value) || !value.length) return null;
   const out: PersistedSpace[] = [];
   for (const raw of value) {
-    if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.name !== "string" || typeof raw.icon !== "string") return null;
-    out.push({ id: raw.id, name: raw.name, icon: raw.icon });
+    const space = persistedSpaceOf(raw);
+    if (!space) return null;
+    out.push(space);
   }
   return out;
 }
@@ -310,23 +317,27 @@ function persistedWindowOf(value: unknown): PersistedWindow | null {
   };
 }
 
+// the windows array is optional in the schema: absent means no imperative
+// windows, present means every row must validate
+function persistedWindowsOf(value: unknown): PersistedWindow[] | null {
+  if (value == null) return [];
+  if (!Array.isArray(value)) return null;
+  const windows: PersistedWindow[] = [];
+  for (const rawWindow of value) {
+    const window = persistedWindowOf(rawWindow);
+    if (!window) return null;
+    windows.push(window);
+  }
+  return windows;
+}
+
 function v5ShapeOf(input: unknown): PersistedV5 | null {
   if (!isRecord(input)) return null;
   const tabRecord = recordOrEmpty(input.tabs);
   const spaceRows = persistedSpacesOf(input.spaces);
   const ownerRecord = stringRecordOf(input.tabOwners);
-  if (!tabRecord || !spaceRows || !ownerRecord) return null;
-  let rawWindows: unknown[] = [];
-  if (input.windows != null) {
-    if (!Array.isArray(input.windows)) return null;
-    rawWindows = input.windows;
-  }
-  const windows: PersistedWindow[] = [];
-  for (const rawWindow of rawWindows) {
-    const window = persistedWindowOf(rawWindow);
-    if (!window) return null;
-    windows.push(window);
-  }
+  const windows = persistedWindowsOf(input.windows);
+  if (!tabRecord || !spaceRows || !ownerRecord || !windows) return null;
   return {
     tabs: tabRecord,
     spaces: spaceRows,

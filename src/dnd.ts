@@ -139,18 +139,23 @@ export function registerRef(refs: Map<string, ViewRef>, id: string): (r: ViewRef
 // the rows a drag would move: the dragged row's whole selection when it is
 // selected, constrained to its own section, else the row alone. the selection
 // is the snapshot captured from the window where the drag started.
+// the multi-selection case: every selected row sharing the dragged row's
+// section — kind and space both, since a drag never moves across sections.
+// null when the drag is not a selection drag at all.
+function selectionDragMovers(d: { tabId: string; selectedTabIds?: ReadonlySet<string> }, dragged: any): Set<string> | null {
+  const sel = d.selectedTabIds ?? new Set<string>();
+  if (!sel.has(d.tabId) || sel.size <= 1) return null;
+  const out = new Set<string>();
+  for (const x of Object.values(tabs())) {
+    if (sel.has(x.id) && x.kind === dragged.kind && x.spaceId === dragged.spaceId) out.add(x.id);
+  }
+  return out;
+}
+
 export function dragMovers(d: { tabId: string; selectedTabIds?: ReadonlySet<string> }): Set<string> {
   const t = tabs()[d.tabId];
   if (!t) return new Set([d.tabId]);
-  const sel = d.selectedTabIds ?? new Set<string>();
-  if (sel.has(d.tabId) && sel.size > 1) {
-    const out = new Set<string>();
-    for (const x of Object.values(tabs())) {
-      if (sel.has(x.id) && x.kind === t.kind && x.spaceId === t.spaceId) out.add(x.id);
-    }
-    return out;
-  }
-  return new Set([d.tabId]);
+  return selectionDragMovers(d, t) ?? new Set([d.tabId]);
 }
 
 function currentDragMovers(tabId: string): Set<string> {
@@ -614,6 +619,41 @@ function sameReorderTarget(a: { section: string; index: number } | null, b: { se
   return a.section === b.section && a.index === b.index;
 }
 
+// a drop on a viewport zone or the favorites grid: favorites convert every
+// mover, a join lands the dragged row in the group, the split zones open it
+// beside the group's active panel
+function dropTabOnTarget(windowId: WindowId, tabId: string, target: DragTargetInfo) {
+  if (target.kind === "favorite") { for (const id of currentDragMovers(tabId)) convertToFavorite(id); }
+  else if (target.kind === "join") moveTabToGroup(tabId, windowId, target.groupId);
+  else moveTabToSplit(tabId, windowId, target.groupId, target.kind);
+}
+
+// a drop inside the favorites strip: non-favorites convert first, then the
+// whole mover set reorders as one block
+function dropTabOnFavoriteReorder(tabId: string, index: number) {
+  const ids = [...currentDragMovers(tabId)];
+  const normies = ids.filter((id) => tabs()[id]?.kind !== "favorite");
+  for (const id of normies) convertToFavorite(id);
+  reorderFavorites(ids, index);
+}
+
+function dropTabOnReorder(windowId: WindowId, tabId: string, reorder: { section: string; index: number }) {
+  if (reorder.section === "favorite") {
+    dropTabOnFavoriteReorder(tabId, reorder.index);
+    return;
+  }
+  if (tabs()[tabId]?.kind === "favorite") {
+    convertToNormal(tabId, reorder.index, windowId);
+    return;
+  }
+  const movers = currentDragMovers(tabId);
+  reorderRowsWithinSection(
+    Object.values(tabs()).filter((x) => movers.has(x.id)).sort((a, b) => a.order - b.order).map((x) => x.id),
+    reorder.index,
+    windowId,
+  );
+}
+
 const tabDragSession = createDragSession<TabDragState, TabDragGeometry, TabDragHit, Set<string>>({
   state: tabDrag,
   position: tabDragPos,
@@ -637,27 +677,8 @@ const tabDragSession = createDragSession<TabDragState, TabDragGeometry, TabDragH
     return unchanged ? null : { ...drag, target, reorder };
   },
   drop: (windowId, tabId, { target, reorder }) => {
-    if (target) {
-      if (target.kind === "favorite") { for (const id of currentDragMovers(tabId)) convertToFavorite(id); }
-      else if (target.kind === "join") moveTabToGroup(tabId, windowId, target.groupId);
-      else moveTabToSplit(tabId, windowId, target.groupId, target.kind);
-    } else if (reorder) {
-      if (reorder.section === "favorite") {
-        const ids = [...currentDragMovers(tabId)];
-        const normies = ids.filter((id) => tabs()[id]?.kind !== "favorite");
-        for (const id of normies) convertToFavorite(id);
-        reorderFavorites(ids, reorder.index);
-      } else if (tabs()[tabId]?.kind === "favorite") {
-        convertToNormal(tabId, reorder.index, windowId);
-      } else {
-        const movers = currentDragMovers(tabId);
-        reorderRowsWithinSection(
-          Object.values(tabs()).filter((x) => movers.has(x.id)).sort((a, b) => a.order - b.order).map((x) => x.id),
-          reorder.index,
-          windowId,
-        );
-      }
-    }
+    if (target) dropTabOnTarget(windowId, tabId, target);
+    else if (reorder) dropTabOnReorder(windowId, tabId, reorder);
   },
 });
 
@@ -830,10 +851,13 @@ export async function measureSpaceDragGeometry(windowId: WindowId): Promise<Spac
   };
 }
 
+function insideSlackTerritory(r: DragRect, x: number, y: number): boolean {
+  return x >= r.x - SPACE_SLACK && x < r.x + r.w + SPACE_SLACK && y >= r.y - SPACE_SLACK && y < r.y + r.h + SPACE_SLACK;
+}
+
 export function hitTestSpaceReorder(geometry: SpaceDragGeometry, x: number, y: number, spaceId: string): number | null {
   if (!geometry.territory) return null;
-  const r = geometry.territory;
-  if (x < r.x - SPACE_SLACK || x >= r.x + r.w + SPACE_SLACK || y < r.y - SPACE_SLACK || y >= r.y + r.h + SPACE_SLACK) return null;
+  if (!insideSlackTerritory(geometry.territory, x, y)) return null;
   const index = gridInsertionIndex(x, y, geometry.grid, spaces().length - 1);
   // dropping back home changes nothing, so the preview stays out of it
   const home = countLeadingStationary(spaces(), (s) => s.id === spaceId);

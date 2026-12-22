@@ -457,20 +457,28 @@ export function MyBroWebView(props: MyBroWebViewProps) {
     },
   };
 
+  // the parsed reply's outcome: ok with a bounded value resolves, a
+  // structured error rejects with its code, anything else — missing status or
+  // an unbounded value — is the same invalid-result error malformed json is
+  const evaluationOutcomeOf = (reply: any): { value: any } | { error: Error } => {
+    if (reply?.status === "ok" && "value" in reply && boundedJson(reply.value)) {
+      return { value: reply.value };
+    }
+    if (reply?.status === "error") {
+      return { error: evaluationError(reply.code || "ERR_NSH_WEBVIEW_SCRIPT", reply.message || "WebView evaluation failed") };
+    }
+    return { error: evaluationError("ERR_NSH_WEBVIEW_SCRIPT", "the WebView returned an invalid result") };
+  };
+
   const evaluationReply = (e: { id: number; data: string }) => {
     const pending = evaluations.get(e.id);
     if (!pending) return;
     evaluations.delete(e.id);
     clearTimeout(pending.timer);
     try {
-      const reply = JSON.parse(e.data);
-      if (reply?.status === "ok" && "value" in reply && boundedJson(reply.value)) {
-        pending.resolve({ value: reply.value });
-      } else if (reply?.status === "error") {
-        pending.reject(evaluationError(reply.code || "ERR_NSH_WEBVIEW_SCRIPT", reply.message || "WebView evaluation failed"));
-      } else {
-        pending.reject(evaluationError("ERR_NSH_WEBVIEW_SCRIPT", "the WebView returned an invalid result"));
-      }
+      const outcome = evaluationOutcomeOf(JSON.parse(e.data));
+      if ("error" in outcome) pending.reject(outcome.error);
+      else pending.resolve({ value: outcome.value });
     } catch {
       pending.reject(evaluationError("ERR_NSH_WEBVIEW_SCRIPT", "the WebView returned an invalid result"));
     }
