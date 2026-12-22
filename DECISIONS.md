@@ -358,3 +358,18 @@ webnav.test.ts の installer 走査 lexer(tokenize/declaredIdentifiers/freeIdent
 ### 分解の終了条件について
 
 fallow の strict 閾値(cycl 10, カバレッジゼロ推定による CRAP=cycl² 実質)では、6つ以上の独立した証拠ゲートを持つ証拠インフラ関数は構造上 critical を脱しえない。夜間作業の会計原則として、**critical 件数をゼロにすることは目標ではなく、認知負荷の高い絡み合いを正直な単位に分けることが目標**だった。残りの critical はすべて「測定は超過するが分解すると悪化する」カテゴリに到達したため、baseline が設計どおり残余を記録する形で終了とする。
+
+## 2026-12-23: 第3ラウンド — 重複棚卸しと dedupe、および発見した inspect 非対称
+
+clone group 全件棚卸しを行い、偶発的重複3件のみ行動保存で解消した(extension flow ペアの本体共有・drag-dimming predicate の `tabDimmedByDrag` への統一・chrome harness の ExtensionsModule 再宣言の解消)。clone group は夜開始時 40 → 34。
+
+### 発見: update 系拡張フローは Chrome-compat inspect route を通らない
+
+`installPackageFromPathFlow`/`installExtensionFlow` は `inspectAnyPackage`(.crx なら `Extensions.inspectCrx` への dispatch)を使うが、`updatePackageFromPathFlow`/`updateExtensionFlow` は `Extensions.inspect` を直接呼ぶ。つまり **.crx パッケージの update は install 時と異なる検査経路を通る**既存挙動がある。行動変更はリファクタリングの範囲外のため保存し、コード内コメントに記した。意図的か latent な不整合かはユーザー判断案件。
+
+### 棚卸しで除去対象外と確定した重複
+
+- installer 間重複 — `.toString()` 直列化の自己完結性制約(構造的必然)
+- vaultcapture 内部の input 走査形 — セキュリティクリティカルな直列化 artifact 内でリスク不見合い
+- multiwindow fixture の production 镜像 — fixture の独立性として意図的
+- vault シナリオ骨格 — 証拠叙事としての意図的反復
