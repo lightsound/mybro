@@ -6,6 +6,11 @@
 
 - `WKWebView` `drawsBackground`: deliberate documented exception to the documented-only standard, matching official NSH upstream behavior in `nsh-platform-macos/src/native.rs` and long-stable since macOS 10.12. KVC is not selector-based and current WebKit exposes the implementation as private `_drawsBackground` rather than public selectors, so `respondsToSelector` cannot guard it. MyBro probes that private property's presence before both KVC writes (component creation and prewarm) and skips transparency if WebKit removes it; the residual risk that the property remains but KVC lookup semantics change is documented/accepted rather than hidden. Future audits should not re-flag this as an undocumented finding without new evidence.
 
+## NSH JSX fragment roots (measured 2026-12-23, headless macOS host)
+
+- Fragment-returning components do not mount: a component whose root is `<>...</>` renders nothing at all, and a fragment used inline inside a host element's children also fails to appear (measured with a probe app opened through the headless `open` test driver: `app.layout` of every fragment-child testID returned null and the screen was empty). The bundler accepts the syntax and evaluating the JSX produces a vnode, so the failure is silent at build and element-construction time.
+- Extraction refactors must therefore give every extracted component a single host-element or component root. Conditional visibility stays in the parent as a `cond && <Child/>` expression; it must not move inside the child as its root.
+
 ## NSH native component lifetime (measured)
 
 - Removing a webview row from the UI tree is not a reliable synchronous native-component destruction boundary. JS/native ownership and asynchronous initialization can keep the component or its inner `WebState` alive after the row disappears, so `Drop` alone must not be used as the browser-tab close signal.
