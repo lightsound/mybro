@@ -22,7 +22,17 @@ async function waitForHarnessLine(app: HarnessApp): Promise<string> {
 }
 
 test("bitwarden M9 round-1 census", async () => {
+  // This census measures a pinned real-store package prepared by
+  // mybro-webext-bitwarden.test.sh. Plain headless/CI discovery sees the test
+  // file without that wrapper environment; native status is the reliable gate
+  // because the app itself has no process.env capability for the fixture path.
   if (!Extensions) {
+    console.log("BITWARDEN SKIP: fixture environment is not configured");
+    return;
+  }
+  const status = JSON.parse(await Extensions.testStatus()) as { chromeProbeCrx?: unknown };
+  const fixtureConfigured = typeof status.chromeProbeCrx === "string" && status.chromeProbeCrx.length > 0;
+  if (!fixtureConfigured) {
     console.log("BITWARDEN SKIP: fixture environment is not configured");
     return;
   }
