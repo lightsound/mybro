@@ -249,12 +249,21 @@ export function installVaultCaptureBridge(win: any): void {
       }
       return { user: user, username: username, password: password };
     };
+    // The fill preconditions as one auditable chain, in exact priority order:
+    // shape, then origin (a missing/empty origin is a mismatch), then password.
+    // Every rejection fails closed before any field is touched.
+    var fillRejection = function(payload: any): string | null {
+      if (!payload || typeof payload !== "object") return "fill-error";
+      var expectedOrigin = typeof payload.origin === "string" ? lower(payload.origin) : "";
+      if (!expectedOrigin || canonicalPageOrigin() !== expectedOrigin) return "origin-mismatch";
+      if (typeof payload.password !== "string" || !payload.password) return "fill-error";
+      return null;
+    };
     var fillPayload = function(payload: any) {
       try {
-        if (!payload || typeof payload !== "object") return "fill-error";
-        var expectedOrigin = typeof payload.origin === "string" ? lower(payload.origin) : "";
-        if (!expectedOrigin || canonicalPageOrigin() !== expectedOrigin) return "origin-mismatch";
-        if (typeof payload.password !== "string" || !payload.password) return "fill-error";
+        var rejection = fillRejection(payload);
+        if (rejection) return rejection;
+        var expectedOrigin = lower(payload.origin);
         var targets = fillTargetsFor(payload);
         if (!targets) return "no-fields";
         // The native side re-checks WebKit's committed URL before dispatch;
