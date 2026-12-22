@@ -77,7 +77,7 @@ browser shell
   src/store.ts               tab/space/dock mutation verbs (highest-churn edit surface)
   src/state.ts               entities and root signals
   src/tree.ts                pure dock-layout tree operations
-  src/persist.ts             session snapshot, v4/v5 migration, incognito scrubbing
+  src/persist.ts             session snapshot, single-shape validation, incognito scrubbing
   windows-properties.test.ts seeded ownership/layout/persistence invariants
 
 windows and close protection

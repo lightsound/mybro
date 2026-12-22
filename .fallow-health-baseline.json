@@ -105,16 +105,16 @@
     },
     "mybro-webextension.harness.tsx": {
       "complexity_critical": {
-        "count": 4
+        "count": 2
       },
       "crap_critical": {
-        "count": 4
+        "count": 2
       },
       "crap_high": {
-        "count": 3
+        "count": 5
       },
       "crap_moderate": {
-        "count": 25
+        "count": 27
       }
     },
     "mybro-webextension.test.tsx": {
@@ -124,24 +124,27 @@
     },
     "mybro-webview.harness.tsx": {
       "complexity_critical": {
-        "count": 2
+        "count": 1
       },
       "crap_critical": {
-        "count": 2
+        "count": 1
       },
       "crap_high": {
         "count": 4
       },
       "crap_moderate": {
-        "count": 31
+        "count": 32
       }
     },
     "mybro-webview.test.tsx": {
-      "complexity_critical": {
+      "complexity_high": {
         "count": 1
       },
-      "crap_critical": {
-        "count": 1
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 2
       }
     },
     "persist.test.ts": {
@@ -191,7 +194,7 @@
         "count": 2
       },
       "crap_moderate": {
-        "count": 19
+        "count": 18
       }
     },
     "src/closeflow.ts": {
@@ -248,6 +251,11 @@
         "count": 7
       }
     },
+    "src/favicon.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
     "src/history.ts": {
       "crap_high": {
         "count": 1
@@ -281,7 +289,7 @@
     },
     "src/panels/favorites.tsx": {
       "crap_moderate": {
-        "count": 3
+        "count": 2
       }
     },
     "src/panels/mybro-webview.tsx": {
@@ -302,7 +310,7 @@
         "count": 3
       },
       "crap_moderate": {
-        "count": 11
+        "count": 10
       }
     },
     "src/panels/viewport.tsx": {
@@ -479,17 +487,14 @@
       }
     },
     "window-popup-matrix.harness.tsx": {
-      "complexity_critical": {
-        "count": 2
-      },
       "complexity_moderate": {
         "count": 1
       },
-      "crap_critical": {
-        "count": 2
+      "crap_high": {
+        "count": 1
       },
       "crap_moderate": {
-        "count": 5
+        "count": 9
       }
     }
   },
@@ -511,15 +516,15 @@
     "src/state.ts:high impact",
     "test-persistence-seed.ts:high impact",
     "src/panels/favorites.tsx:hidden coupling",
-    "src/vaultcapture.ts:high impact",
     "src/browser-window.tsx:untested risk",
-    "src/webnav.ts:high impact",
+    "src/vaultcapture.ts:high impact",
     "src/uistate.ts:untested risk",
-    "history.test.tsx:hidden coupling",
+    "src/webnav.ts:high impact",
     "multiwindow-real.test.ts:untested risk",
+    "history.test.tsx:hidden coupling",
     "sitesettings.test.ts:hidden coupling",
     "dock-grips.test.tsx:untested risk",
-    "mybro-webview.test.tsx:complexity"
+    "mybro-webview.test.tsx:untested risk"
   ],
   "file_lines_categories": true
 }
