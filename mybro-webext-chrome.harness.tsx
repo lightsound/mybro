@@ -922,22 +922,31 @@ async function injectNative(
 // window matches the lifetime measurement's observed wake latency with
 // generous margin, and the harvest tolerates absence — the gate, not the
 // harvest, owns the verdict.
-async function harvestPressWakeReports(evidence: Record<string, unknown>) {
+async function harvestPressWakeReports(
+  evidence: Record<string, unknown>,
+  clickedCountAtStart: number,
+  stateChangedCountAtStart: number,
+) {
   await pollNativeStatus<NativeStatus>(
     "the pressed notification's clicked report",
-    (native) => parseRounds(native, "worker-notifications").some((report) => report.step === "clicked"),
+    (native) => parseRounds(native, "worker-notifications").filter((report) => report.step === "clicked").length > clickedCountAtStart,
     20_000,
     400,
   ).catch(() => null);
   await pollNativeStatus<NativeStatus>(
     "the idle transition's state-changed report",
-    (native) => parseRounds(native, "worker-idle").some((report) => report.step === "state-changed"),
+    (native) => parseRounds(native, "worker-idle").filter((report) => report.step === "state-changed").length > stateChangedCountAtStart,
     10_000,
     400,
   ).catch(() => null);
   const after = await readNativeStatus<NativeStatus>();
-  evidence.clickedReport = parseRounds(after, "worker-notifications").find((report) => report.step === "clicked") || null;
-  evidence.stateChangedReport = parseRounds(after, "worker-idle").find((report) => report.step === "state-changed") || null;
+  // The newest matching report is the post-injection one once the count
+  // moved; without the move there is none, and the stale baseline reports
+  // must not stand in for it.
+  const clicked = parseRounds(after, "worker-notifications").filter((report) => report.step === "clicked");
+  const stateChanged = parseRounds(after, "worker-idle").filter((report) => report.step === "state-changed");
+  evidence.clickedReport = clicked.length > clickedCountAtStart ? clicked[clicked.length - 1] : null;
+  evidence.stateChangedReport = stateChanged.length > stateChangedCountAtStart ? stateChanged[stateChanged.length - 1] : null;
 }
 
 // The press-wake measurement creates the zombie premise deterministically
@@ -952,6 +961,44 @@ function countWorkerLifecycleEntries(native: NativeStatus, kind: string): number
   ).length;
 }
 
+// The wedge must never straddle WebKit's lawful 30 s background-content
+// unload. A generation wedged near +30 s of its life has its view torn
+// down by the platform before the ladder's own kill — kill=false then
+// leaves the busy-loop process surviving untorn, and every replacement
+// boot silently fails in the surviving-client shape (round 6's recorded
+// flake, reconstructed from the cumulative trace: passing executions
+// pressed at generation age ~2.5 s, failing ones at ~30 s). Three shapes
+// cover the same ladder without the race: a young generation is wedged
+// directly and killed well before the cliff, a post-cliff corpse takes
+// the wedge through probe/queue into the replacement the ladder boots,
+// and a mid-life generation needs only its death waited out. The 30 s
+// death is the measured platform behavior — extension API traffic never
+// re-arms the one-shot unload timer — so the wait is exact rather than
+// probabilistic, and a replacement generation appearing mid-wait
+// re-evaluates as young through its own ticks.
+function latestGenerationBirthMs(beacons: Array<Record<string, unknown>>): number | null {
+  const tick = [...beacons].reverse().find((beacon) => beacon.kind === "worker-round-tick");
+  return typeof tick?.workerStartedAt === "number" ? (tick.workerStartedAt as number) : null;
+}
+
+// Wedgable means the ladder's kill decision (~7 s after the wedge) cannot
+// straddle the generation's +30 s unload: young generations are killed far
+// before it, post-cliff corpses are already past it, and no observable
+// generation leaves the wedge to its own path.
+function generationIsWedgable(birthMs: number | null): boolean {
+  if (birthMs == null) return true;
+  const ageMs = Date.now() - birthMs;
+  return ageMs < 18_000 || ageMs >= 33_000;
+}
+
+async function waitOutMidlifeGeneration() {
+  const deadline = Date.now() + 20_000; // bounded: never stall the leg
+  while (Date.now() < deadline) {
+    if (generationIsWedgable(latestGenerationBirthMs(await readBeacons()))) return;
+    await sleep(1_000);
+  }
+}
+
 async function measurePressWake(evidence: Record<string, unknown>, extensionId: string, steps: Record<string, Record<string, unknown>>) {
   const centerId = `ext/${extensionId}/mybro-probe-press`;
   const statusAtStart = await readNativeStatus<NativeStatus>();
@@ -961,6 +1008,8 @@ async function measurePressWake(evidence: Record<string, unknown>, extensionId: 
   // from before the press carries it.
   const priorStartedAt = (steps.create || {}).workerStartedAt ?? null;
   evidence.pressWorkerStartedAtBefore = priorStartedAt;
+
+  await waitOutMidlifeGeneration();
 
   // Create the measured zombie shape deterministically: the fixture-only
   // control event wedges the worker event loop while its channel remains
@@ -975,10 +1024,14 @@ async function measurePressWake(evidence: Record<string, unknown>, extensionId: 
     "wedgeError",
     evidence,
   );
+  // The echo window covers both delivery shapes: direct into a live young
+  // worker answers inside milliseconds, while the post-cliff shape crosses
+  // the whole probe/zombie/replacement chain — ping silence, supervise,
+  // boot, flush — measured at 6–9 s before the echo can post.
   evidence.workerWedgeStarted = await pollNativeStatus<NativeStatus>(
     "the probe worker's wedge-start echo",
     (native) => channelCalls(native, "worker-wedge-started").length > wedgeCountAtStart,
-    8_000,
+    15_000,
     200,
   ).then(() => true).catch(() => false);
   // WORKER_FRESHNESS is two seconds. The wedge echo is itself inbound worker
@@ -990,9 +1043,17 @@ async function measurePressWake(evidence: Record<string, unknown>, extensionId: 
   const deathCountAtStart = countWorkerLifecycleEntries(statusAtStart, "disconnect");
   const deathSeen = countWorkerLifecycleEntries(await readNativeStatus<NativeStatus>(), "disconnect") > deathCountAtStart;
   evidence.workerDeathBeforePress = deathSeen;
+  // Baseline counts, not contents: the run's earlier phases emit their own
+  // state-changed reports (the boot-time ambient "active" most of all), and
+  // a whole-log search then harvests a stale report stamped by a dead
+  // generation — the false-failure shape where the replacement's correct
+  // report existed but the stale one was read first.
+  const reportBaseline = await readNativeStatus<NativeStatus>();
+  const clickedCountAtStart = parseRounds(reportBaseline, "worker-notifications").filter((report) => report.step === "clicked").length;
+  const stateChangedCountAtStart = parseRounds(reportBaseline, "worker-idle").filter((report) => report.step === "state-changed").length;
   evidence.pressAccepted = await injectNative(() => Extensions!.testNotificationPress(centerId), "pressError", evidence);
   evidence.idleEmitAccepted = await injectNative(() => Extensions!.testIdleEmit(extensionId, "idle"), "idleEmitError", evidence);
-  await harvestPressWakeReports(evidence);
+  await harvestPressWakeReports(evidence, clickedCountAtStart, stateChangedCountAtStart);
   const handshakeCountAfter = countWorkerLifecycleEntries(
     await readNativeStatus<NativeStatus>(),
     "handshake",
