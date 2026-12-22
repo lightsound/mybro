@@ -1,24 +1,49 @@
 {
   "kind": "health",
   "finding_counts": {
-    "App.tsx": {
+    "contentblocking-update.test.ts": {
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "contentblocking.test.ts": {
       "complexity_critical": {
         "count": 1
       },
-      "complexity_high": {
-        "count": 3
-      },
-      "complexity_moderate": {
+      "crap_critical": {
         "count": 1
+      }
+    },
+    "dnd-hittest.test.ts": {
+      "complexity_critical": {
+        "count": 2
       },
       "crap_critical": {
         "count": 2
       },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "dock-grips.test.tsx": {
       "crap_high": {
-        "count": 6
+        "count": 1
       },
       "crap_moderate": {
-        "count": 10
+        "count": 2
+      }
+    },
+    "errorpage.test.ts": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "extensions.test.tsx": {
+      "crap_moderate": {
+        "count": 1
       }
     },
     "favorites-grid.test.tsx": {
@@ -29,54 +54,237 @@
         "count": 1
       }
     },
+    "harness-kit.tsx": {
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "history.test.tsx": {
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "multiwindow-real-unfocused.test.ts": {
+      "crap_high": {
+        "count": 2
+      }
+    },
+    "multiwindow-real.test.ts": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "mybro-webext-bitwarden.harness.tsx": {
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 9
+      }
+    },
+    "mybro-webext-bitwarden.test.tsx": {
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "mybro-webext-chrome.harness.tsx": {
+      "crap_high": {
+        "count": 10
+      },
+      "crap_moderate": {
+        "count": 29
+      }
+    },
+    "mybro-webext-chrome.test.tsx": {
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "mybro-webextension.harness.tsx": {
+      "complexity_critical": {
+        "count": 4
+      },
+      "crap_critical": {
+        "count": 4
+      },
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 25
+      }
+    },
+    "mybro-webextension.test.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "mybro-webview.harness.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 4
+      },
+      "crap_moderate": {
+        "count": 31
+      }
+    },
+    "mybro-webview.test.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "persist.test.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
     "smoke.test.tsx": {
       "crap_moderate": {
         "count": 2
       }
     },
-    "src/dnd.ts": {
-      "complexity_critical": {
-        "count": 6
-      },
-      "complexity_high": {
+    "space-favorites.test.tsx": {
+      "crap_high": {
         "count": 1
       },
-      "crap_critical": {
-        "count": 6
+      "crap_moderate": {
+        "count": 3
+      }
+    },
+    "spaces-reorder.test.tsx": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "split-beside.test.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/autosleep.ts": {
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/browser-window.tsx": {
+      "complexity_high": {
+        "count": 2
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 19
+      }
+    },
+    "src/closeflow.ts": {
+      "complexity_high": {
+        "count": 2
       },
       "crap_high": {
         "count": 4
       },
+      "crap_moderate": {
+        "count": 15
+      }
+    },
+    "src/contentblocking-update.ts": {
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 6
+      }
+    },
+    "src/dnd.ts": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 34
+      }
+    },
+    "src/downloads.ts": {
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 8
+      }
+    },
+    "src/errorpage.ts": {
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 4
+      }
+    },
+    "src/extensions.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 7
+      }
+    },
+    "src/history.ts": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 3
+      }
+    },
+    "src/linkclean.ts": {
       "crap_moderate": {
         "count": 5
       }
     },
-    "src/panels/favorites.tsx": {
+    "src/media.ts": {
+      "crap_high": {
+        "count": 1
+      },
       "crap_moderate": {
-        "count": 2
+        "count": 1
       }
     },
-    "src/panels/tabs.tsx": {
-      "complexity_critical": {
-        "count": 1
-      },
-      "crap_critical": {
-        "count": 1
-      },
-      "crap_high": {
-        "count": 2
-      },
+    "src/panels/downloads.tsx": {
       "crap_moderate": {
         "count": 4
       }
     },
-    "src/panels/viewport.tsx": {
-      "complexity_critical": {
+    "src/panels/extensions.tsx": {
+      "crap_moderate": {
         "count": 2
-      },
-      "crap_critical": {
-        "count": 2
-      },
+      }
+    },
+    "src/panels/favorites.tsx": {
+      "crap_moderate": {
+        "count": 3
+      }
+    },
+    "src/panels/mybro-webview.tsx": {
       "crap_high": {
         "count": 1
       },
@@ -84,37 +292,78 @@
         "count": 6
       }
     },
+    "src/panels/rowformat.ts": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/panels/tabs.tsx": {
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 11
+      }
+    },
+    "src/panels/viewport.tsx": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 4
+      },
+      "crap_moderate": {
+        "count": 21
+      }
+    },
     "src/persist.ts": {
-      "complexity_critical": {
-        "count": 1
-      },
-      "crap_critical": {
-        "count": 1
-      },
+      "crap_moderate": {
+        "count": 17
+      }
+    },
+    "src/privatequit.ts": {
       "crap_moderate": {
         "count": 1
       }
     },
+    "src/recovery.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/searchengine.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/sitesettings.ts": {
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 13
+      }
+    },
     "src/state.ts": {
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
       "crap_moderate": {
         "count": 6
       }
     },
     "src/store.ts": {
-      "complexity_critical": {
-        "count": 4
-      },
       "complexity_high": {
-        "count": 1
-      },
-      "crap_critical": {
-        "count": 4
+        "count": 3
       },
       "crap_high": {
-        "count": 4
+        "count": 8
       },
       "crap_moderate": {
-        "count": 17
+        "count": 46
       }
     },
     "src/tree.ts": {
@@ -130,23 +379,147 @@
     },
     "src/ui.tsx": {
       "crap_moderate": {
-        "count": 2
+        "count": 6
       }
     },
     "src/uistate.ts": {
       "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/vaultcapture.ts": {
+      "complexity_critical": {
         "count": 1
+      },
+      "complexity_high": {
+        "count": 3
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 10
+      },
+      "crap_moderate": {
+        "count": 13
+      }
+    },
+    "src/webnav.ts": {
+      "crap_high": {
+        "count": 5
+      },
+      "crap_moderate": {
+        "count": 17
+      }
+    },
+    "src/window-lifecycle.tsx": {
+      "crap_moderate": {
+        "count": 7
+      }
+    },
+    "src/windows.ts": {
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 17
+      }
+    },
+    "tab-ops.test.tsx": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "test-persistence-seed.ts": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "traffic-lights.test.tsx": {
+      "crap_moderate": {
+        "count": 3
+      }
+    },
+    "webnav.test.ts": {
+      "complexity_critical": {
+        "count": 4
+      },
+      "crap_critical": {
+        "count": 4
+      },
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 3
+      }
+    },
+    "webnotifications.test.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "webview-native.test.ts": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "window-lifecycle.test.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "window-popup-matrix.harness.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "complexity_moderate": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 5
       }
     }
   },
   "runtime_coverage_findings": [],
   "target_keys": [
-    "src/dnd.ts:high impact",
     "src/store.ts:high impact",
-    "src/tree.ts:untested risk",
+    "src/tree.ts:high impact",
+    "src/history.ts:high impact",
     "src/panels/tabs.tsx:untested risk",
-    "src/state.ts:untested risk",
-    "App.tsx:untested risk"
+    "src/persist.ts:high impact",
+    "src/downloads.ts:high impact",
+    "src/sitesettings.ts:high impact",
+    "src/window-lifecycle.tsx:high impact",
+    "src/dnd.ts:high impact",
+    "src/geolocation.ts:high impact",
+    "src/windows.ts:high impact",
+    "src/panels/downloads.tsx:untested risk",
+    "src/notificationshim.ts:high impact",
+    "src/state.ts:high impact",
+    "test-persistence-seed.ts:high impact",
+    "src/panels/favorites.tsx:hidden coupling",
+    "src/vaultcapture.ts:high impact",
+    "src/browser-window.tsx:untested risk",
+    "src/webnav.ts:high impact",
+    "src/uistate.ts:untested risk",
+    "history.test.tsx:hidden coupling",
+    "multiwindow-real.test.ts:untested risk",
+    "sitesettings.test.ts:hidden coupling",
+    "dock-grips.test.tsx:untested risk",
+    "mybro-webview.test.tsx:complexity"
   ],
   "file_lines_categories": true
 }
