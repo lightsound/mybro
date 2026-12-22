@@ -1137,13 +1137,8 @@ function assertVaultFixtureSecretsStayNative() {
   }
 }
 
-async function vaultProbes() {
+async function vaultHttpsCaptureSaveProbe() {
   assert(web, "web view ref missing");
-  for (const origin of VAULT_ORIGINS) await resetVaultOrigin(origin);
-  vaultPrompts.length = 0;
-  vaultStates.length = 0;
-  vaultErrors.length = 0;
-
   // HTTPS capture -> Save -> exact keychain item. Clicking the fixture's real
   // submit button exercises the click capture path; the subsequent submit event
   // is deduplicated page-side before native sees a second pair.
@@ -1158,29 +1153,41 @@ async function vaultProbes() {
   let status = await vaultStatus(VAULT_TLS_ORIGIN);
   assert(status.count === 1 && status.neverSave === false, `vault HTTPS status ${JSON.stringify(status)}`);
   note("vault HTTPS capture saved through real prompt");
+}
+
+async function vaultIdenticalCredentialProbe() {
+  assert(web, "web view ref missing");
 
   // Byte-identical existing credentials are a no-op: no second prompt and no
   // update write. This keeps ordinary repeated logins quiet.
   await loadVaultPage(VAULT_TLS_URL, "vault identical login");
-  promptIndex = vaultPrompts.length;
+  let promptIndex = vaultPrompts.length;
   const stateCount = vaultStates.length;
   await fillVaultFixture(web, VAULT_USER, VAULT_PASSWORD_ONE, "request");
   await expectNoVaultPrompt(promptIndex, "identical vault credential");
   assert(vaultStates.length === stateCount, "identical vault credential emitted a state change");
   note("identical vault credential stayed silent");
+}
+
+async function vaultChangedPasswordUpdateProbe() {
+  assert(web, "web view ref missing");
 
   // Same exact origin and username but a different password is the only case
   // that produces Update instead of Save.
   await loadVaultPage(VAULT_TLS_URL, "vault update login");
-  promptIndex = vaultPrompts.length;
+  let promptIndex = vaultPrompts.length;
   await fillVaultFixture(web, VAULT_USER, VAULT_PASSWORD_TWO, "request");
   const updatePrompt = await nextVaultPrompt(promptIndex, "vault update prompt");
   assert(updatePrompt.origin === VAULT_TLS_ORIGIN, `vault update origin ${updatePrompt.origin}`);
   assert(updatePrompt.update === true, "changed password was misclassified as save");
   await answerVaultPrompt(updatePrompt, "accept", "updated", VAULT_TLS_ORIGIN);
-  status = await vaultStatus(VAULT_TLS_ORIGIN);
+  let status = await vaultStatus(VAULT_TLS_ORIGIN);
   assert(status.count === 1, `vault update count ${JSON.stringify(status)}`);
   note("vault changed password updated existing item");
+}
+
+async function vaultExactOriginFillProbe() {
+  assert(web, "web view ref missing");
 
   // User-invoked fill on the exact HTTPS origin. The page probe simulates a
   // framework-controlled input by installing an owning value descriptor; the
@@ -1200,28 +1207,32 @@ async function vaultProbes() {
   assert(authStart.testDouble === true, `vault owner-auth test-double evidence missing ${JSON.stringify(authStart)}`);
   await waitVaultState(fillStateIndex, "filled", VAULT_TLS_ORIGIN, "vault fill completion");
   const fillProof = await evaluate<any>(`(() => {
-    const user = document.getElementById('username');
-    const pass = document.getElementById('password');
-    const probe = window.vaultFillProbe || { events: [], ownSetterCalls: -1 };
-    return {
-      usernameMatch: user.value === ${JSON.stringify(VAULT_USER)},
-      passwordMatch: pass.value === ${JSON.stringify(VAULT_PASSWORD_TWO)},
-      events: (probe.events || []).join('|'),
-      ownSetterCalls: probe.ownSetterCalls,
-    };
+  const user = document.getElementById('username');
+  const pass = document.getElementById('password');
+  const probe = window.vaultFillProbe || { events: [], ownSetterCalls: -1 };
+  return {
+    usernameMatch: user.value === ${JSON.stringify(VAULT_USER)},
+    passwordMatch: pass.value === ${JSON.stringify(VAULT_PASSWORD_TWO)},
+    events: (probe.events || []).join('|'),
+    ownSetterCalls: probe.ownSetterCalls,
+  };
   })()`);
   assert(fillProof.usernameMatch === true, "vault fill wrote the wrong username");
   assert(fillProof.passwordMatch === true, "vault fill wrote the wrong password");
   assert(fillProof.events === "username:input|username:change|password:input|password:change", `vault fill events ${fillProof.events}`);
   assert(fillProof.ownSetterCalls === 0, `vault fill did not use the native prototype setter (${fillProof.ownSetterCalls} own setter calls)`);
   note("vault exact-origin fill completed the documented post-preflight owner-auth path and wrote through native setters with input/change");
+}
+
+async function vaultCancelledFillProbe() {
+  assert(web, "web view ref missing");
 
   // The native confirmation is a real gate, not decorative chrome: cancelling
   // it must never reach owner authentication, keychain secret retrieval, or
   // the page's fields.
   await loadVaultPage(VAULT_TLS_URL, "vault cancelled fill login");
-  fillPromptIndex = vaultFillPrompts.length;
-  fillStateIndex = vaultStates.length;
+  let fillPromptIndex = vaultFillPrompts.length;
+  let fillStateIndex = vaultStates.length;
   web.vaultFill();
   const cancelFillPrompt = await nextVaultFillPrompt(fillPromptIndex, "vault cancelled fill confirmation prompt");
   await answerVaultFillPrompt(cancelFillPrompt, "cancel");
@@ -1229,44 +1240,56 @@ async function vaultProbes() {
   assert(cancelState.reason === "picker", `vault fill cancellation reason ${cancelState.reason}`);
   await sleep(350);
   assert(
-    !vaultStates.slice(fillStateIndex).some((state) => state.action === "fillAuthStart" || state.action === "filled"),
-    "cancelled fill reached owner authentication or page fill",
+  !vaultStates.slice(fillStateIndex).some((state) => state.action === "fillAuthStart" || state.action === "filled"),
+  "cancelled fill reached owner authentication or page fill",
   );
   const cancelledFields = await evaluate<any>(`(() => ({
-    userEmpty: document.getElementById('username').value === '',
-    passEmpty: document.getElementById('password').value === '',
+  userEmpty: document.getElementById('username').value === '',
+  passEmpty: document.getElementById('password').value === '',
   }))()`);
   assert(cancelledFields.userEmpty === true && cancelledFields.passEmpty === true, "cancelled fill wrote into the page");
   note("cancelled fill confirmation stopped before owner auth and keychain retrieval");
+}
+
+async function vaultExactOriginSeparationProbe() {
+  assert(web, "web view ref missing");
 
   // Scheme/host/port are exact keychain identity. The loopback HTTP exception
   // is usable by the harness, but it is not the HTTPS item created above.
   await loadVaultPage(VAULT_HTTP_URL, "vault loopback HTTP login");
-  promptIndex = vaultPrompts.length;
+  let promptIndex = vaultPrompts.length;
   await fillVaultFixture(web, VAULT_USER, VAULT_PASSWORD_TWO, "request");
   const httpPrompt = await nextVaultPrompt(promptIndex, "vault exact-origin prompt");
   assert(httpPrompt.origin === VAULT_HTTP_ORIGIN, `vault HTTP origin ${httpPrompt.origin}`);
   await answerVaultPrompt(httpPrompt, "notNow", "notNow", VAULT_HTTP_ORIGIN);
-  status = await vaultStatus(VAULT_HTTP_ORIGIN);
+  let status = await vaultStatus(VAULT_HTTP_ORIGIN);
   assert(status.count === 0, `exact-origin vault unexpectedly shared/scoped HTTP item ${JSON.stringify(status)}`);
   note("vault exact origin separated HTTPS and loopback HTTP");
+}
+
+async function vaultWrongOriginFillProbe() {
+  assert(web, "web view ref missing");
 
   // Wrong-origin fill: the HTTPS item exists, but this loopback HTTP page is
   // a different exact origin. Native must not even present a picker; the only
   // feedback is metadata-only no-match state and the fields stay empty.
   await loadVaultPage(VAULT_HTTP_URL, "vault wrong-origin fill login");
-  fillPromptIndex = vaultFillPrompts.length;
-  fillStateIndex = vaultStates.length;
+  let fillPromptIndex = vaultFillPrompts.length;
+  let fillStateIndex = vaultStates.length;
   web.vaultFill();
   const wrongOriginState = await waitVaultState(fillStateIndex, "fillNoMatch", VAULT_HTTP_ORIGIN, "vault wrong-origin no-match");
   assert(wrongOriginState.reason === "no-credentials", `vault wrong-origin reason ${wrongOriginState.reason}`);
   assert(vaultFillPrompts.length === fillPromptIndex, "wrong-origin fill presented a confirmation picker");
   const wrongOriginFields = await evaluate<any>(`(() => ({
-    userEmpty: document.getElementById('username').value === '',
-    passEmpty: document.getElementById('password').value === '',
+  userEmpty: document.getElementById('username').value === '',
+  passEmpty: document.getElementById('password').value === '',
   }))()`);
   assert(wrongOriginFields.userEmpty === true && wrongOriginFields.passEmpty === true, "wrong-origin fill wrote into the page");
   note("wrong-origin fill never presented or wrote the HTTPS credential");
+}
+
+async function vaultPendingNavigationFillProbe() {
+  assert(web, "web view ref missing");
 
   // WKWebView exposes a pending target in its URL state before commit. Fill
   // must therefore keep using the tracked committed HTTP origin here; if it
@@ -1276,95 +1299,111 @@ async function vaultProbes() {
   await until(() => loadStartStates.length > hangingStatesBefore, "vault hanging navigation loadStart", 8000);
   const hangingStart = loadStartStates[hangingStatesBefore];
   assert(hangingStart?.url === VAULT_TLS_HANGING_URL, `hanging navigation did not expose its pending target ${JSON.stringify(hangingStart)}`);
-  fillPromptIndex = vaultFillPrompts.length;
-  fillStateIndex = vaultStates.length;
+  let fillPromptIndex = vaultFillPrompts.length;
+  let fillStateIndex = vaultStates.length;
   web.vaultFill();
   const provisionalState = await waitVaultState(fillStateIndex, "fillNoMatch", VAULT_HTTP_ORIGIN, "vault provisional-target no-match");
   assert(provisionalState.reason === "no-credentials", `vault provisional-target reason ${provisionalState.reason}`);
   assert(vaultFillPrompts.length === fillPromptIndex, "provisional target presented the TLS credential picker");
   web.stopLoading();
   note("vault fill ignored a pending navigation target until WebKit committed it");
+}
+
+async function vaultNoMatchFeedbackProbe() {
+  assert(web, "web view ref missing");
 
   // The no-match feedback path is observable even on an ordinary login form
   // for an origin with no exact item. This is deliberately separate from the
   // wrong-origin case above, where a same-looking credential exists elsewhere.
   await loadVaultPage(VAULT_NEVER_URL, "vault no-match fill login");
-  fillPromptIndex = vaultFillPrompts.length;
-  fillStateIndex = vaultStates.length;
+  let fillPromptIndex = vaultFillPrompts.length;
+  let fillStateIndex = vaultStates.length;
   web.vaultFill();
   const noMatchState = await waitVaultState(fillStateIndex, "fillNoMatch", VAULT_NEVER_ORIGIN, "vault no-match feedback");
   assert(noMatchState.reason === "no-credentials", `vault no-match reason ${noMatchState.reason}`);
   assert(vaultFillPrompts.length === fillPromptIndex, "no-match fill presented a confirmation picker");
   note("vault no-match feedback stayed discreet and metadata-only");
+}
+
+async function vaultMultiAccountFillProbe() {
+  assert(web, "web view ref missing");
 
   // A second exact-origin login exercises the real multi-account picker. Its
   // distinct fake password also proves username/password pairing while the
   // page proof itself still returns booleans rather than either secret.
   await loadVaultPage(VAULT_TLS_URL, "vault second-account save login");
-  promptIndex = vaultPrompts.length;
+  let promptIndex = vaultPrompts.length;
   await fillVaultFixture(web, VAULT_SECOND_USER, VAULT_SECOND_PASSWORD, "request");
   const secondSavePrompt = await nextVaultPrompt(promptIndex, "vault second-account save prompt");
   assert(secondSavePrompt.username === VAULT_SECOND_USER && secondSavePrompt.update === false, `second-account save prompt ${JSON.stringify(secondSavePrompt)}`);
   await answerVaultPrompt(secondSavePrompt, "accept", "saved", VAULT_TLS_ORIGIN);
   await loadVaultPage(VAULT_TLS_URL, "vault multi-account fill login");
   await instrumentVaultFillProbe();
-  fillPromptIndex = vaultFillPrompts.length;
-  fillStateIndex = vaultStates.length;
+  let fillPromptIndex = vaultFillPrompts.length;
+  let fillStateIndex = vaultStates.length;
   web.vaultFill();
   const multiFillPrompt = await nextVaultFillPrompt(fillPromptIndex, "vault multi-account confirmation prompt");
   assert(multiFillPrompt.origin === VAULT_TLS_ORIGIN, `multi-account fill prompt origin ${multiFillPrompt.origin}`);
   assert(
-    multiFillPrompt.usernames.length === 2
-      && multiFillPrompt.usernames.includes(VAULT_USER)
-      && multiFillPrompt.usernames.includes(VAULT_SECOND_USER),
-    `multi-account fill usernames ${JSON.stringify(multiFillPrompt.usernames)}`,
+  multiFillPrompt.usernames.length === 2
+    && multiFillPrompt.usernames.includes(VAULT_USER)
+    && multiFillPrompt.usernames.includes(VAULT_SECOND_USER),
+  `multi-account fill usernames ${JSON.stringify(multiFillPrompt.usernames)}`,
   );
   await answerVaultFillPrompt(multiFillPrompt, "fill");
   const multiAuthStart = await waitVaultState(fillStateIndex, "fillAuthStart", VAULT_TLS_ORIGIN, "vault multi-account owner-auth start");
   assert(multiAuthStart.testDouble === true, `multi-account owner-auth test-double evidence missing ${JSON.stringify(multiAuthStart)}`);
   await waitVaultState(fillStateIndex, "filled", VAULT_TLS_ORIGIN, "vault multi-account fill completion");
   const multiFillProof = await evaluate<any>(`(() => {
-    const user = document.getElementById('username');
-    const pass = document.getElementById('password');
-    const probe = window.vaultFillProbe || { events: [], ownSetterCalls: -1 };
-    const first = user.value === ${JSON.stringify(VAULT_USER)};
-    const second = user.value === ${JSON.stringify(VAULT_SECOND_USER)};
-    return {
-      usernameKnown: first || second,
-      passwordMatch: (first && pass.value === ${JSON.stringify(VAULT_PASSWORD_TWO)})
-        || (second && pass.value === ${JSON.stringify(VAULT_SECOND_PASSWORD)}),
-      events: (probe.events || []).join('|'),
-      ownSetterCalls: probe.ownSetterCalls,
-    };
+  const user = document.getElementById('username');
+  const pass = document.getElementById('password');
+  const probe = window.vaultFillProbe || { events: [], ownSetterCalls: -1 };
+  const first = user.value === ${JSON.stringify(VAULT_USER)};
+  const second = user.value === ${JSON.stringify(VAULT_SECOND_USER)};
+  return {
+    usernameKnown: first || second,
+    passwordMatch: (first && pass.value === ${JSON.stringify(VAULT_PASSWORD_TWO)})
+      || (second && pass.value === ${JSON.stringify(VAULT_SECOND_PASSWORD)}),
+    events: (probe.events || []).join('|'),
+    ownSetterCalls: probe.ownSetterCalls,
+  };
   })()`);
   assert(multiFillProof.usernameKnown === true, "multi-account fill wrote an unknown username");
   assert(multiFillProof.passwordMatch === true, "multi-account fill wrote the wrong password");
   assert(multiFillProof.events === "username:input|username:change|password:input|password:change", `multi-account fill events ${multiFillProof.events}`);
   assert(multiFillProof.ownSetterCalls === 0, `multi-account fill did not use the native prototype setter (${multiFillProof.ownSetterCalls} own setter calls)`);
   note("multi-account vault fill presented both usernames and filled through the real picker");
+}
+
+async function vaultHeuristicUsernameProbe() {
+  assert(web, "web view ref missing");
 
   // Without autocomplete hints the conservative email/name heuristic still
   // finds the identity. A synthetic Enter keydown in the password field is
   // enough to exercise the third capture path without needing a secret-bearing
   // test hook.
   await loadVaultPage(VAULT_HEURISTIC_URL, "vault heuristic login");
-  promptIndex = vaultPrompts.length;
+  let promptIndex = vaultPrompts.length;
   await fillVaultFixture(web, VAULT_HEURISTIC_USER, VAULT_HEURISTIC_PASSWORD, "enter");
   const heuristicPrompt = await nextVaultPrompt(promptIndex, "vault heuristic prompt");
   assert(heuristicPrompt.username === VAULT_HEURISTIC_USER, `heuristic username ${heuristicPrompt.username}`);
   await answerVaultPrompt(heuristicPrompt, "notNow", "notNow", VAULT_HTTP_ORIGIN);
-  status = await vaultStatus(VAULT_HTTP_ORIGIN);
+  let status = await vaultStatus(VAULT_HTTP_ORIGIN);
   assert(status.count === 0, `heuristic notNow wrote a vault item ${JSON.stringify(status)}`);
   note("vault heuristic username capture used Enter path without saving");
+}
+
+async function vaultNeverSaveProbe() {
+  assert(web, "web view ref missing");
 
   // Never for This Site is exact-origin metadata only. It suppresses later
   // captures for that origin, while reset removes only that origin's metadata.
   await loadVaultPage(VAULT_NEVER_URL, "vault never-save login");
-  promptIndex = vaultPrompts.length;
+  let promptIndex = vaultPrompts.length;
   await fillVaultFixture(web, VAULT_NEVER_USER, VAULT_NEVER_PASSWORD, "request");
   const neverPrompt = await nextVaultPrompt(promptIndex, "vault never prompt");
   await answerVaultPrompt(neverPrompt, "never", "neverSave", VAULT_NEVER_ORIGIN);
-  status = await vaultStatus(VAULT_NEVER_ORIGIN);
+  let status = await vaultStatus(VAULT_NEVER_ORIGIN);
   assert(status.neverSave === true && status.count === 0, `never-save status ${JSON.stringify(status)}`);
   await loadVaultPage(VAULT_NEVER_URL, "vault never-save repeat login");
   promptIndex = vaultPrompts.length;
@@ -1374,21 +1413,25 @@ async function vaultProbes() {
   status = await vaultStatus(VAULT_NEVER_ORIGIN);
   assert(status.neverSave === false, `never-save reset status ${JSON.stringify(status)}`);
   note("vault never-save suppressed exact origin and reset cleanly");
+}
+
+async function vaultForgeryProbe() {
+  assert(web, "web view ref missing");
 
   // Page messages are forgeable. A forgery may produce a prompt, but its
   // origin fields are meaningless: native uses WebKit frameInfo and Not Now
   // leaves the keychain untouched.
-  promptIndex = vaultPrompts.length;
+  let promptIndex = vaultPrompts.length;
   await evaluate<string>(`window.nsh.postMessage(JSON.stringify({
-    type: 'mybro:vaultSubmit',
-    username: ${JSON.stringify(VAULT_FORGED_USER)},
-    password: ${JSON.stringify(VAULT_FORGED_PASSWORD)},
-    origin: 'https://mybro-forged-fixture.invalid',
-    url: 'https://mybro-forged-fixture.invalid/login'
+  type: 'mybro:vaultSubmit',
+  username: ${JSON.stringify(VAULT_FORGED_USER)},
+  password: ${JSON.stringify(VAULT_FORGED_PASSWORD)},
+  origin: 'https://mybro-forged-fixture.invalid',
+  url: 'https://mybro-forged-fixture.invalid/login'
   })); 'vault forgery posted'`);
   const forgedPrompt = await nextVaultPrompt(promptIndex, "forged vault prompt");
   assert(forgedPrompt.origin === VAULT_NEVER_ORIGIN, `forged prompt used message origin ${forgedPrompt.origin}`);
-  status = await vaultStatus(VAULT_NEVER_ORIGIN);
+  let status = await vaultStatus(VAULT_NEVER_ORIGIN);
   assert(status.count === 0, `forged vault message wrote silently before its prompt ${JSON.stringify(status)}`);
   await answerVaultPrompt(forgedPrompt, "accept", "saved", VAULT_NEVER_ORIGIN);
   status = await vaultStatus(VAULT_NEVER_ORIGIN);
@@ -1398,28 +1441,36 @@ async function vaultProbes() {
   await resetVaultOrigin(VAULT_NEVER_ORIGIN);
   const bridgeCheckpoint = bridgeMessages.length;
   await evaluate<string>(`window.nsh.postMessage('{"type":"mybro:vaultSubmit","username":');
-    window.nsh.postMessage(JSON.stringify({type:'mybro:vaultUnknown'}));
-    'malformed vault posts sent'`);
+  window.nsh.postMessage(JSON.stringify({type:'mybro:vaultUnknown'}));
+  'malformed vault posts sent'`);
   await sleep(350);
   assert(!bridgeMessages.slice(bridgeCheckpoint).some((data) => data.includes("mybro:vault")), "malformed vault messages leaked into generic TS message forwarding");
   assert(!bridgeMessages.some((data) => data.includes(VAULT_FORGED_PASSWORD)), "valid vault capture leaked into generic TS message forwarding");
   note("vault forgery could not spoof origin and wrote only after explicit acceptance");
+}
+
+async function vaultIframeInertProbe() {
+  assert(web, "web view ref missing");
 
   // The capture shim is installed main-frame-only, and even a deliberate
   // vault-shaped post from an iframe is dropped by frameInfo.isMainFrame.
   await loadVaultPage(VAULT_IFRAME_URL, "vault iframe host");
-  promptIndex = vaultPrompts.length;
+  let promptIndex = vaultPrompts.length;
   await expectNoVaultPrompt(promptIndex, "cross-origin iframe vault input", 1800);
-  status = await vaultStatus(VAULT_IFRAME_ORIGIN);
+  let status = await vaultStatus(VAULT_IFRAME_ORIGIN);
   assert(status.count === 0, `iframe vault input wrote an item ${JSON.stringify(status)}`);
   note("cross-origin iframe vault capture/forgery stayed inert");
+}
+
+async function vaultNonLoopbackRefusalProbe() {
+  assert(web, "web view ref missing");
 
   // Non-loopback HTTP is refused even when the post is otherwise perfectly
   // vault-shaped. Inline HTML gives the probe that scheme/host without any
   // external network access.
   vaultInsecureVisible.set(true);
   await until(() => vaultInsecureProbeLoads > 0 && vaultInsecureWeb != null, "vault insecure-http webview load", 10000);
-  promptIndex = vaultPrompts.length;
+  let promptIndex = vaultPrompts.length;
   const insecureStateCount = vaultStates.length;
   const insecureErrorCount = vaultErrors.length;
   const insecureBridgeCount = bridgeMessages.length;
@@ -1428,22 +1479,26 @@ async function vaultProbes() {
   const insecurePageOrigin = await evaluateIn<string>(insecureView, "location.origin", 1200);
   assert(insecurePageOrigin === "http://insecure-vault-fixture.invalid", `insecure vault fixture origin ${insecurePageOrigin}`);
   await evaluateIn<string>(insecureView, `window.nsh.postMessage(JSON.stringify({
-    type: 'mybro:vaultSubmit',
-    username: ${JSON.stringify(VAULT_FORGED_USER)},
-    password: ${JSON.stringify(VAULT_FORGED_PASSWORD)}
+  type: 'mybro:vaultSubmit',
+  username: ${JSON.stringify(VAULT_FORGED_USER)},
+  password: ${JSON.stringify(VAULT_FORGED_PASSWORD)}
   })); 'insecure vault post sent'`, 1200);
   await expectNoVaultPrompt(promptIndex, "non-loopback HTTP vault input");
   assert(vaultStates.length === insecureStateCount && vaultErrors.length === insecureErrorCount, "non-loopback HTTP vault input emitted a vault event");
   assert(bridgeMessages.length === insecureBridgeCount, "non-loopback HTTP vault input crossed generic message forwarding");
   vaultInsecureVisible.set(false);
   note("non-loopback HTTP vault capture stayed inert");
+}
+
+async function vaultIncognitoRefusalProbe() {
+  assert(web, "web view ref missing");
 
   // Incognito drops the message at the native boundary: no prompt, no write,
   // no event. Diagnostics are wired precisely so an erroneous event or generic
   // forwarding leak fails instead of passing silently.
   vaultPrivateVisible.set(true);
   await until(() => vaultPrivateProbeLoads > 0 && vaultPrivateWeb != null, "vault incognito webview load", 10000);
-  promptIndex = vaultPrompts.length;
+  let promptIndex = vaultPrompts.length;
   const privateStateCount = vaultStates.length;
   const privateErrorCount = vaultErrors.length;
   const privateBridgeCount = bridgeMessages.length;
@@ -1455,14 +1510,14 @@ async function vaultProbes() {
   // Even a namespace whose colon is hidden as a JSON unicode escape must be
   // recognized as vault-shaped and consumed rather than forwarded inertly.
   await evaluateIn<string>(privateView, `(() => {
-    const slash = String.fromCharCode(92);
-    window.nsh.postMessage('{"type":"mybro' + slash + 'u003avaultSubmit","username":' + JSON.stringify(${JSON.stringify(VAULT_PRIVATE_USER)}) + ',"password":' + JSON.stringify(${JSON.stringify(VAULT_PRIVATE_PASSWORD)}) + '}');
-    return 'escaped vault post sent';
+  const slash = String.fromCharCode(92);
+  window.nsh.postMessage('{"type":"mybro' + slash + 'u003avaultSubmit","username":' + JSON.stringify(${JSON.stringify(VAULT_PRIVATE_USER)}) + ',"password":' + JSON.stringify(${JSON.stringify(VAULT_PRIVATE_PASSWORD)}) + '}');
+  return 'escaped vault post sent';
   })()`, 1200);
   await expectNoVaultPrompt(promptIndex, "incognito vault input");
   assert(vaultStates.length === privateStateCount && vaultErrors.length === privateErrorCount, "incognito vault input emitted a vault event");
   assert(bridgeMessages.length === privateBridgeCount, "incognito vault input crossed generic message forwarding");
-  status = await vaultStatus(VAULT_PRIVATE_ORIGIN);
+  let status = await vaultStatus(VAULT_PRIVATE_ORIGIN);
   assert(status.count === 0, `incognito vault input wrote an item ${JSON.stringify(status)}`);
   const privateFillPromptCount = vaultFillPrompts.length;
   const privateFillStateCount = vaultStates.length;
@@ -1474,25 +1529,62 @@ async function vaultProbes() {
   assert(bridgeMessages.length === privateBridgeCount, "incognito fill crossed generic message forwarding");
   vaultPrivateVisible.set(false);
   note("incognito vault capture and fill fully inert");
+}
+
+async function vaultPendingCaptureDeathProbe() {
+  assert(web, "web view ref missing");
 
   // A pending capture is scoped to the tab/origin and dies when the user
   // navigates away before the delayed prompt appears.
   await loadVaultPage(VAULT_HTTP_URL, "vault navigation-away login");
-  promptIndex = vaultPrompts.length;
+  let promptIndex = vaultPrompts.length;
   await evaluate<string>(`window.nsh.postMessage(JSON.stringify({
-    type: 'mybro:vaultSubmit',
-    username: ${JSON.stringify(VAULT_FORGED_USER)},
-    password: ${JSON.stringify(VAULT_FORGED_PASSWORD)}
+  type: 'mybro:vaultSubmit',
+  username: ${JSON.stringify(VAULT_FORGED_USER)},
+  password: ${JSON.stringify(VAULT_FORGED_PASSWORD)}
   })); 'pending vault forgery posted'`);
   web.load({ src: contentProbeUrl("vault-away") });
   await expectNoVaultPrompt(promptIndex, "navigation-away vault pending", 1800);
-  status = await vaultStatus(VAULT_HTTP_ORIGIN);
+  let status = await vaultStatus(VAULT_HTTP_ORIGIN);
   assert(status.count === 0, `navigation-away vault input wrote an item ${JSON.stringify(status)}`);
   note("navigation away destroyed pending vault credential");
+}
+
+async function vaultFinalRefusalProbe() {
+  assert(web, "web view ref missing");
 
   for (const origin of VAULT_ORIGINS) await resetVaultOrigin(origin);
   assertVaultFixtureSecretsStayNative();
   note("vault observable boundary contained no fixture passwords");
+}
+
+// vaultProbes orchestrates the scenario order exactly as the original
+// linear flow did; the reset preamble above the calls is shared setup.
+async function vaultProbes() {
+  assert(web, "web view ref missing");
+  for (const origin of VAULT_ORIGINS) await resetVaultOrigin(origin);
+  vaultPrompts.length = 0;
+  vaultStates.length = 0;
+  vaultErrors.length = 0;
+
+  await vaultHttpsCaptureSaveProbe();
+  await vaultIdenticalCredentialProbe();
+  await vaultChangedPasswordUpdateProbe();
+  await vaultExactOriginFillProbe();
+  await vaultCancelledFillProbe();
+  await vaultExactOriginSeparationProbe();
+  await vaultWrongOriginFillProbe();
+  await vaultPendingNavigationFillProbe();
+  await vaultNoMatchFeedbackProbe();
+  await vaultMultiAccountFillProbe();
+  await vaultHeuristicUsernameProbe();
+  await vaultNeverSaveProbe();
+  await vaultForgeryProbe();
+  await vaultIframeInertProbe();
+  await vaultNonLoopbackRefusalProbe();
+  await vaultIncognitoRefusalProbe();
+  await vaultPendingCaptureDeathProbe();
+  await vaultFinalRefusalProbe();
 }
 
 async function shellFileNavigationProbes() {
