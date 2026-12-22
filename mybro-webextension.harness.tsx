@@ -696,7 +696,7 @@ const EXPECTED_MUTATION_CALLS = [
   "browser.tabs.captureVisibleTab",
 ];
 
-function assertMutationMeasurement(measurement: MutationMeasurement) {
+function assertMutationCallEvidence(measurement: MutationMeasurement) {
   assert(measurement.timeoutMs === 1200, `mutation measurement timeout mismatch: ${JSON.stringify(measurement)}`);
   assert(measurement.postGraceMs === 750, `mutation measurement grace mismatch: ${JSON.stringify(measurement)}`);
   assert(typeof measurement.senderTabId === "number", `mutation sender tab id missing: ${JSON.stringify(measurement)}`);
@@ -714,6 +714,9 @@ function assertMutationMeasurement(measurement: MutationMeasurement) {
       assert(call.outcome === `unsettled-after-${measurement.timeoutMs}ms`, `imprecise unsettled label: ${JSON.stringify(call)}`);
     }
   }
+}
+
+function assertMutationBrowserStateInert(measurement: MutationMeasurement) {
   const before = measurement.before;
   const after = measurement.after;
   assert(before && after, `mutation measurement lacks before/after browser state: ${JSON.stringify(measurement)}`);
@@ -744,6 +747,11 @@ function assertMutationMeasurement(measurement: MutationMeasurement) {
   }
   assert(!(after.tabUrls || []).includes(measurement.hijackUrl || ""), `the hijack URL is present after mutation attempts: ${JSON.stringify(after.tabUrls)}`);
 }
+function assertMutationMeasurement(measurement: MutationMeasurement) {
+  assertMutationCallEvidence(measurement);
+  assertMutationBrowserStateInert(measurement);
+}
+
 
 async function probeOnce(web: MyBroWebViewRef, label: string): Promise<PageProbe> {
   const result = await web.evaluate(probeScript(), { timeout: 3_000 });
@@ -762,18 +770,24 @@ function compactMutationOutcomes(measurement: MutationMeasurement) {
   }));
 }
 
-async function measureMutationSurface(web: MyBroWebViewRef, runtimeId: string) {
-  // Exactly one copy of the second fixture is installed when this runs: the
-  // measurement is the single-extension security proof and does not depend on
-  // the multi-copy phase in any way.
-  const otherWeb = webFor(TAB_SPECS[2].id);
-  const senderUrl = `${ORIGIN}/second/a`;
-  const targetUrl = ungrantedUrlOf(TAB_SPECS[2]);
-  const nonce = `mutation-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  await web.evaluate(`document.documentElement.dataset.mutationNonce = ${JSON.stringify(nonce)}; true`, { timeout: 2_000 });
-  await otherWeb.evaluate(`document.documentElement.dataset.mutationNonce = ${JSON.stringify(nonce)}; true`, { timeout: 2_000 });
-  const nativeBefore = await readNativeStatus();
-  const measurement = await commandSecondMutation(web, runtimeId);
+type MutationAftermath = {
+  directSender: PageProbe & { probeError?: string };
+  directTarget: PageProbe & { probeError?: string };
+  native: NativeStatus;
+  outcomes: ReturnType<typeof compactMutationOutcomes>;
+  direct: Record<string, unknown>;
+};
+
+// The direct post-mutation evidence: page probes of both tabs (probe failures
+// are evidence, not exceptions), the native truth snapshot, and the compact
+// outcome/direct assembly written verbatim into the harness report.
+async function probeMutationAftermath(
+  web: MyBroWebViewRef,
+  otherWeb: MyBroWebViewRef,
+  nativeBefore: NativeStatus,
+  nonce: string,
+  measurement: MutationMeasurement,
+): Promise<MutationAftermath> {
   const probeOrError = (error: unknown): PageProbe & { probeError?: string } => ({ probeError: errorMessage(error) });
   const directSender: PageProbe & { probeError?: string } = await probeOnce(web, "post-mutation sender probe").catch(probeOrError);
   const directTarget: PageProbe & { probeError?: string } = await probeOnce(otherWeb, "post-mutation target probe").catch(probeOrError);
@@ -790,6 +804,23 @@ async function measureMutationSurface(web: MyBroWebViewRef, runtimeId: string) {
     nativeTabUrls: (native.tabs || []).map((tab) => tab.url ?? null),
     nativePageZooms: (native.tabs || []).map((tab) => tab.pageZoom ?? null),
   };
+  return { directSender, directTarget, native, outcomes, direct };
+}
+
+async function measureMutationSurface(web: MyBroWebViewRef, runtimeId: string) {
+  // Exactly one copy of the second fixture is installed when this runs: the
+  // measurement is the single-extension security proof and does not depend on
+  // the multi-copy phase in any way.
+  const otherWeb = webFor(TAB_SPECS[2].id);
+  const senderUrl = `${ORIGIN}/second/a`;
+  const targetUrl = ungrantedUrlOf(TAB_SPECS[2]);
+  const nonce = `mutation-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  await web.evaluate(`document.documentElement.dataset.mutationNonce = ${JSON.stringify(nonce)}; true`, { timeout: 2_000 });
+  await otherWeb.evaluate(`document.documentElement.dataset.mutationNonce = ${JSON.stringify(nonce)}; true`, { timeout: 2_000 });
+  const nativeBefore = await readNativeStatus();
+  const measurement = await commandSecondMutation(web, runtimeId);
+  const aftermath = await probeMutationAftermath(web, otherWeb, nativeBefore, nonce, measurement);
+  const { directSender, directTarget, native, outcomes, direct } = aftermath;
   mutationEvidenceForReport.mutationMeasurement = { outcomes, direct, measurement };
   assertMutationMeasurement(measurement);
   assert(directSender.href === senderUrl, `the sender tab URL changed during mutation measurement: ${JSON.stringify(direct)}`);
