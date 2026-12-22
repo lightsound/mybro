@@ -4,6 +4,61 @@ function fileUrl(path: string): string {
   return `file://${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
+type PdfDrive = { chosePdfMenuItem: boolean; pastedPdf: boolean; blankShots: Set<string> };
+
+// The context-menu channel: the harness signals menu-ready exactly once and
+// the driver must open the real context menu and choose the PDF item while
+// the harness is mid-run.
+async function drivePdfMenuItemOnce(app: any, texts: string[], drive: PdfDrive) {
+  if (drive.chosePdfMenuItem || !texts.some((text) => text === "PDFSTAGE menu-ready")) return;
+  await app.rightClick("id:phase2-web");
+  let menuHasPdf = false;
+  for (let menuStep = 0; menuStep < 40 && !menuHasPdf; menuStep += 1) {
+    menuHasPdf = app.menu()?.some((entry: any) => entry.label === "Save Page as PDF") === true;
+    if (!menuHasPdf) await app.wait(50);
+  }
+  if (!menuHasPdf) throw new Error(`PDF context menu did not open: ${JSON.stringify(app.menu())}`);
+  await app.chooseMenuItem("Save Page as PDF");
+  drive.chosePdfMenuItem = true;
+}
+
+// The file-paste channel: the harness publishes the PDF path and the paste is
+// NSH's documented exact-path file grant for the byte verification.
+async function pastePdfPathOnce(app: any, texts: string[], drive: PdfDrive) {
+  const pdfLine = texts.find((text) => text.startsWith("PDFPATH "));
+  if (drive.pastedPdf || !pdfLine) return;
+  const path = pdfLine.slice("PDFPATH ".length).trim();
+  if (!path) return;
+  await app.paste("id:pdf-file-probe", { uris: [fileUrl(path)] });
+  drive.pastedPdf = true;
+}
+
+// The blank-probe channel: each stable stage gets one window-server-composited
+// screenshot into the fixed /tmp path the wrapper's analyzer classifies, then
+// the ack paste that lets the harness advance. A dead screenshot pipeline
+// must not deadlock the harness: the missing PNG is an infrastructure failure
+// the wrapper reports on its own, so the ack is still attempted.
+async function serviceBlankStageScreenshots(app: any, texts: string[], blankShots: Set<string>) {
+  const blankLine = texts.find((text) => text.startsWith("BLANKSTAGE "));
+  if (!blankLine) return;
+  const token = blankLine.slice("BLANKSTAGE ".length).trim();
+  if (!token || blankShots.has(token)) return;
+  blankShots.add(token);
+  const [cycle, stage] = token.split(":");
+  const phase = stage.startsWith("hidden") ? "hidden" : "shown";
+  try {
+    await app.screenshot(`/tmp/mybro-blankprobe-${cycle}-${phase}.png`);
+    await app.paste("id:blank-probe-ack", { text: `${cycle}:${phase}-shot` });
+  } catch (error) {
+    console.log(`BLANKSTAGE driver error at ${token}:`, error instanceof Error ? error.message : String(error));
+    try {
+      await app.paste("id:blank-probe-ack", { text: `${cycle}:${phase}-shot` });
+    } catch {
+      // the harness's own ack timeout is the loud failure then
+    }
+  }
+}
+
 test("custom webview native and browser-integration behaviors", async () => {
   // "live" networking is deliberate and safe here: the harness only ever
   // fetches the throwaway localhost fixture server of the wrapper script, and
@@ -11,9 +66,7 @@ test("custom webview native and browser-integration behaviors", async () => {
   // HTTP. Web view traffic is native and unaffected either way.
   const app = await open("./mybro-webview.harness.tsx", { width: 800, height: 600, platform: "macos", network: "live" });
   let line: string | undefined;
-  let chosePdfMenuItem = false;
-  let pastedPdf = false;
-  const blankShots = new Set<string>();
+  const drive = { chosePdfMenuItem: false, pastedPdf: false, blankShots: new Set<string>() };
 
   // Poll instead of a single final-status wait so the test can drive the real
   // context menu, then paste the PDF's file URL back into the harness while it
@@ -31,48 +84,9 @@ test("custom webview native and browser-integration behaviors", async () => {
   // deadlock guard only, since every harness wait has its own loud timeout.
   for (let step = 0; step < 2500 && !line; step += 1) {
     const texts = app.texts();
-    if (!chosePdfMenuItem && texts.some((text) => text === "PDFSTAGE menu-ready")) {
-      await app.rightClick("id:phase2-web");
-      let menuHasPdf = false;
-      for (let menuStep = 0; menuStep < 40 && !menuHasPdf; menuStep += 1) {
-        menuHasPdf = app.menu()?.some((entry) => entry.label === "Save Page as PDF") === true;
-        if (!menuHasPdf) await app.wait(50);
-      }
-      if (!menuHasPdf) throw new Error(`PDF context menu did not open: ${JSON.stringify(app.menu())}`);
-      await app.chooseMenuItem("Save Page as PDF");
-      chosePdfMenuItem = true;
-    }
-    const pdfLine = texts.find((text) => text.startsWith("PDFPATH "));
-    if (!pastedPdf && pdfLine) {
-      const path = pdfLine.slice("PDFPATH ".length).trim();
-      if (path) {
-        await app.paste("id:pdf-file-probe", { uris: [fileUrl(path)] });
-        pastedPdf = true;
-      }
-    }
-    const blankLine = texts.find((text) => text.startsWith("BLANKSTAGE "));
-    if (blankLine) {
-      const token = blankLine.slice("BLANKSTAGE ".length).trim();
-      if (token && !blankShots.has(token)) {
-        blankShots.add(token);
-        const [cycle, stage] = token.split(":");
-        const phase = stage.startsWith("hidden") ? "hidden" : "shown";
-        try {
-          await app.screenshot(`/tmp/mybro-blankprobe-${cycle}-${phase}.png`);
-          await app.paste("id:blank-probe-ack", { text: `${cycle}:${phase}-shot` });
-        } catch (error) {
-          // A dead screenshot pipeline must not deadlock the harness in its
-          // ack wait; the missing PNG is an infrastructure failure the
-          // wrapper's analyzer reports on its own.
-          console.log(`BLANKSTAGE driver error at ${token}:`, error instanceof Error ? error.message : String(error));
-          try {
-            await app.paste("id:blank-probe-ack", { text: `${cycle}:${phase}-shot` });
-          } catch {
-            // the harness's own ack timeout is the loud failure then
-          }
-        }
-      }
-    }
+    await drivePdfMenuItemOnce(app, texts, drive);
+    await pastePdfPathOnce(app, texts, drive);
+    await serviceBlankStageScreenshots(app, texts, drive.blankShots);
     line = texts.find((text) => text.startsWith("PHASE2 PASS") || text.startsWith("PHASE2 FAIL"));
     if (!line) await app.wait(100);
   }
