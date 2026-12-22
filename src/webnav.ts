@@ -87,26 +87,26 @@ export function installNavBridge(win: any): void {
       e.preventDefault();
       postOpen(url, true);
     };
+    var menuImageUrlOf = function(img: any) {
+      if (!img) return "";
+      var u = img.currentSrc || img.src || "";
+      return isWeb(u) || isExternal(u) ? u : "";
+    };
+    var menuLinkPayloadOf = function(a: any) {
+      var url = a ? hrefOf(a) : "";
+      if (!url || !(isWeb(url) || isExternal(url))) return null;
+      return { url: url, text: ((a.textContent || "").replace(/\s+/g, " ")).trim().slice(0, 200) };
+    };
     var onMenu = function(e: any) {
       if (e.defaultPrevented) return; // the page already handled its own menu
-      var t = e.target;
-      var a = anchorOf(t);
-      var img = imageOf(t);
-      var linkUrl = a ? hrefOf(a) : "";
-      var linkOk = !!linkUrl && (isWeb(linkUrl) || isExternal(linkUrl));
-      var imgUrl = "";
-      if (img) {
-        var u = img.currentSrc || img.src || "";
-        if (isWeb(u) || isExternal(u)) imgUrl = u;
-      }
       // text editing and selected text keep the platform's own menu; other
       // page surfaces get mybro's menu so page-level actions are available
-      if (editableOf(t) || selectionHasText()) return;
+      if (editableOf(e.target) || selectionHasText()) return;
       e.preventDefault();
       var m: any = { type: "mybro:context-menu" };
-      if (linkOk) {
-        m.link = { url: linkUrl, text: ((a.textContent || "").replace(/\s+/g, " ")).trim().slice(0, 200) };
-      }
+      var link = menuLinkPayloadOf(anchorOf(e.target));
+      if (link) m.link = link;
+      var imgUrl = menuImageUrlOf(imageOf(e.target));
       if (imgUrl) m.image = { url: imgUrl };
       post(m);
     };
@@ -269,6 +269,28 @@ function externalSourceForTab(tabId: string): ExternalOpenSource {
 // element.click(), and mybro:open-external is page-forgeable by design, so
 // this browser-chrome confirmation is the actual trust boundary. sanitize the
 // URL again here even when a producer already did.
+function externalOpenSchemeOf(url: string): string {
+  return NAV_SCHEME.exec(url)?.[1]?.toLowerCase() ?? "";
+}
+
+// The confirmation is awaited out of band: a synchronous throw of a hostile
+// or broken confirmer is a denial, and every settled decision finishes the
+// prompt exactly once, open or not.
+function awaitExternalOpenDecision(prompt: ExternalOpenPrompt, deps: ExternalOpenDeps) {
+  const confirm = deps.confirm ?? confirmExternalOpen;
+  const opener = deps.opener ?? openUrl;
+  let decision: Promise<boolean>;
+  try {
+    decision = Promise.resolve(confirm(prompt));
+  } catch {
+    decision = Promise.resolve(false);
+  }
+  void decision.then(
+    (open) => finishExternalOpen(prompt, opener, open === true),
+    () => finishExternalOpen(prompt, opener, false),
+  );
+}
+
 export function requestExternalOpen(
   raw: unknown,
   source: ExternalOpenSource = {},
@@ -279,7 +301,7 @@ export function requestExternalOpen(
   const now = deps.now?.() ?? Date.now();
   const admission = burstWindowAdmission(recentExternalOpenRequests, now);
   recentExternalOpenRequests = admission.recent;
-  const scheme = NAV_SCHEME.exec(url)?.[1]?.toLowerCase() ?? "";
+  const scheme = externalOpenSchemeOf(url);
   if (!admission.admitted) {
     console.warn(`mybro: dropped external-open burst request (scheme ${scheme})`);
     return "burst";
@@ -298,18 +320,7 @@ export function requestExternalOpen(
   };
   pendingExternalOpens.set(tabId, prompt);
   publishExternalOpenPrompts();
-  const confirm = deps.confirm ?? confirmExternalOpen;
-  const opener = deps.opener ?? openUrl;
-  let decision: Promise<boolean>;
-  try {
-    decision = Promise.resolve(confirm(prompt));
-  } catch {
-    decision = Promise.resolve(false);
-  }
-  void decision.then(
-    (open) => finishExternalOpen(prompt, opener, open === true),
-    () => finishExternalOpen(prompt, opener, false),
-  );
+  awaitExternalOpenDecision(prompt, deps);
   return "prompt";
 }
 

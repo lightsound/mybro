@@ -25,22 +25,32 @@ export type InsecureExceptionTarget = {
   port?: number;
 };
 
+// The native layer already suppresses these; keep the classification safe
+// for older components and for unit-level callers.
+const SUPPRESSED_ERROR_KEYS: readonly (readonly [string, number])[] = [
+  ["NSURLErrorDomain", -999],
+  ["WebKitErrorDomain", 102],
+];
+
+// One rule per line: the shape a navigation failure must have before it may
+// replace the page. Component-level coded errors (process termination/
+// unavailability) arrive with a code string and are owned by their own
+// recovery paths, so their presence disqualifies the event instead.
+const ERROR_PAGE_SHAPE_RULES: readonly ((e: NavigationErrorEvent) => boolean)[] = [
+  (e) => typeof e.message === "string",
+  (e) => typeof e.domain === "string" && e.domain.length > 0,
+  (e) => typeof e.nsError === "number" && Number.isFinite(e.nsError),
+  (e) => typeof e.provisional === "boolean",
+  (e) => typeof e.code !== "string" || e.code.length === 0,
+  (e) => !SUPPRESSED_ERROR_KEYS.some(([domain, code]) => e.domain === domain && e.nsError === code),
+];
+
 // A navigation failure replaces the page when it is a real main-frame load
 // failure. Both provisional and post-commit failures qualify: after commit the
 // main document can still fail before becoming usable, and real browsers show
-// their error page in that case too. Component-level coded errors (process
-// termination/unavailability) are owned by their own recovery paths.
+// their error page in that case too.
 export function errorPageDecision(e: NavigationErrorEvent | null | undefined): boolean {
-  if (!e || typeof e.message !== "string") return false;
-  if (typeof e.code === "string" && e.code) return false;
-  if (typeof e.domain !== "string" || !e.domain) return false;
-  if (typeof e.nsError !== "number" || !Number.isFinite(e.nsError)) return false;
-  if (typeof e.provisional !== "boolean") return false;
-  // The native layer already suppresses these; keep the classification safe
-  // for older components and for unit-level callers.
-  if (e.domain === "NSURLErrorDomain" && e.nsError === -999) return false;
-  if (e.domain === "WebKitErrorDomain" && e.nsError === 102) return false;
-  return true;
+  return !!e && ERROR_PAGE_SHAPE_RULES.every((rule) => rule(e));
 }
 
 // Only certificate-validation failures get a proceed-anyway path. Other
@@ -118,34 +128,26 @@ export function proceedInsecureErrorPageLoad(
   }
 }
 
+const NSURL_ERROR_REASONS: Readonly<Record<number, string>> = {
+  [-1009]: "You are not connected to the internet.",
+  [-1003]: "The server could not be found.",
+  [-1006]: "The server could not be found.",
+  [-1004]: "The server could not be reached.",
+  [-1001]: "The connection timed out.",
+  [-1200]: "The secure connection failed.",
+  [-1202]: "The secure connection failed.",
+  [-1005]: "The network connection was lost.",
+  [-1007]: "The server redirected too many times.",
+  [-1011]: "The server returned an invalid response.",
+  [-1022]: "The connection is not secure enough to load this page.",
+  [-1100]: "The file does not exist.",
+};
+
+const GENERIC_ERROR_REASON = "The page could not be loaded.";
+
 export function errorPageReason(domain: string, nsError: number): string {
-  if (domain !== "NSURLErrorDomain") return "The page could not be loaded.";
-  switch (nsError) {
-    case -1009:
-      return "You are not connected to the internet.";
-    case -1003:
-    case -1006:
-      return "The server could not be found.";
-    case -1004:
-      return "The server could not be reached.";
-    case -1001:
-      return "The connection timed out.";
-    case -1200:
-    case -1202:
-      return "The secure connection failed.";
-    case -1005:
-      return "The network connection was lost.";
-    case -1007:
-      return "The server redirected too many times.";
-    case -1011:
-      return "The server returned an invalid response.";
-    case -1022:
-      return "The connection is not secure enough to load this page.";
-    case -1100:
-      return "The file does not exist.";
-    default:
-      return "The page could not be loaded.";
-  }
+  if (domain !== "NSURLErrorDomain") return GENERIC_ERROR_REASON;
+  return NSURL_ERROR_REASONS[nsError] ?? GENERIC_ERROR_REASON;
 }
 
 function escapeHtml(text: string): string {

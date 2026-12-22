@@ -30,6 +30,10 @@ export interface SiteSettingsData {
 
 export type SitePermissionSnapshot = Record<string, Partial<Record<SitePermissionKind, SitePermissionDecision>>>;
 
+function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
+  return !!raw && typeof raw === "object" && !Array.isArray(raw);
+}
+
 const emptySettings = (): SiteSettingsData => ({ version: 1, sites: {} });
 
 export const siteSettings = signal<SiteSettingsData>(emptySettings());
@@ -73,7 +77,7 @@ function permissionDecision(value: unknown): SitePermissionDecision | null {
 }
 
 function sanitizePermissions(raw: unknown): SiteEntry["permissions"] {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  if (!isPlainRecord(raw)) return undefined;
   const out: Partial<Record<SitePermissionKind, SitePermissionDecision>> = {};
   for (const [rawKind, rawDecision] of Object.entries(raw)) {
     const kind = permissionKind(rawKind);
@@ -103,7 +107,7 @@ function sanitizeUpdatedAt(raw: unknown): number {
 }
 
 function sanitizeSiteEntry(rawEntry: unknown): SiteEntry | null {
-  if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) return null;
+  if (!isPlainRecord(rawEntry)) return null;
   const source = rawEntry as { zoom?: unknown; permissions?: unknown; updatedAt?: unknown };
   const entry: SiteEntry = { updatedAt: sanitizeUpdatedAt(source.updatedAt) };
   const zoom = sanitizeZoom(source.zoom);
@@ -113,15 +117,19 @@ function sanitizeSiteEntry(rawEntry: unknown): SiteEntry | null {
   return entry.zoom !== undefined || entry.permissions ? entry : null;
 }
 
+function versionedSitesRecordOf(raw: unknown): Record<string, unknown> | null {
+  if (!isPlainRecord(raw) || raw.version !== 1) return null;
+  return isPlainRecord(raw.sites) ? raw.sites : null;
+}
+
 // Corrupt payloads and unknown versions load as an empty v1 schema. There is
 // no older site-settings schema to migrate; the explicit version makes any
 // future migration a deliberate branch rather than implicit shape guessing.
 export function sanitizeSiteSettings(raw: unknown): SiteSettingsData {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return emptySettings();
-  const data = raw as { version?: unknown; sites?: unknown };
-  if (data.version !== 1 || !data.sites || typeof data.sites !== "object" || Array.isArray(data.sites)) return emptySettings();
+  const record = versionedSitesRecordOf(raw);
+  if (!record) return emptySettings();
   const sites: Record<string, SiteEntry> = {};
-  for (const [rawKey, rawEntry] of Object.entries(data.sites)) {
+  for (const [rawKey, rawEntry] of Object.entries(record)) {
     const key = canonicalSiteKey(rawKey);
     const entry = sanitizeSiteEntry(rawEntry);
     if (key && entry) sites[key] = entry;

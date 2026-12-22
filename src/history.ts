@@ -84,21 +84,34 @@ export function clearHistory() {
   scheduleHistorySave();
 }
 
+function stringOr(value: unknown, fallback: string): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === "number" ? value : fallback;
+}
+
+function sanitizeEntry(item: unknown): HistoryEntry | null {
+  const e = item as Partial<HistoryEntry> | null;
+  if (!e || typeof e.url !== "string" || !recordable(e.url)) return null;
+  return {
+    id: typeof e.id === "string" && e.id ? e.id : newId(),
+    url: e.url,
+    title: stringOr(e.title, ""),
+    visitedAt: numberOr(e.visitedAt, 0),
+    spaceId: stringOr(e.spaceId, ""),
+    tabId: stringOr(e.tabId, ""),
+  };
+}
+
 function sanitizeList(raw: unknown): HistoryEntry[] {
   if (!Array.isArray(raw)) return [];
   const out: HistoryEntry[] = [];
   for (const item of raw) {
     if (out.length >= HISTORY_CAP) break;
-    const e = item as Partial<HistoryEntry> | null;
-    if (!e || typeof e.url !== "string" || !recordable(e.url)) continue;
-    out.push({
-      id: typeof e.id === "string" && e.id ? e.id : newId(),
-      url: e.url,
-      title: typeof e.title === "string" ? e.title : "",
-      visitedAt: typeof e.visitedAt === "number" ? e.visitedAt : 0,
-      spaceId: typeof e.spaceId === "string" ? e.spaceId : "",
-      tabId: typeof e.tabId === "string" ? e.tabId : "",
-    });
+    const entry = sanitizeEntry(item);
+    if (entry) out.push(entry);
   }
   return out;
 }

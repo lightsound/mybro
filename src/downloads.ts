@@ -310,20 +310,29 @@ function validByteCount(value: unknown): number | undefined {
   return bytes !== undefined && bytes >= 0 ? bytes : undefined;
 }
 
-function sanitizeRecord(raw: unknown): DownloadRecord | null {
-  if (!raw || typeof raw !== "object") return null;
-  const r = raw as Record<string, unknown>;
+// The identity half of a persisted record: the four strings and the terminal
+// state without which nothing else is meaningful. Incognito rows never
+// belong in the persisted log at all.
+function recordCoreOf(r: Record<string, unknown>): { id: string; url: string; filename: string; path: string; state: "finished" | "failed" | "cancelled" } | null {
   const strings = stringsOf(r, ["id", "url", "filename", "path"]);
   const state = terminalStateOf(r.state);
   if (!strings || !strings[0] || !state || r.incognito === true) return null;
   const [id, url, filename, path] = strings;
+  return { id, url, filename, path, state };
+}
+
+function sanitizeRecord(raw: unknown): DownloadRecord | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const core = recordCoreOf(r);
+  if (!core) return null;
   return {
-    id,
+    id: core.id,
     kind: r.kind === "pdf" ? "pdf" : "download",
-    url,
-    filename,
-    path,
-    state,
+    url: core.url,
+    filename: core.filename,
+    path: core.path,
+    state: core.state,
     bytes: validByteCount(r.bytes),
     message: typeof r.message === "string" ? r.message : undefined,
     startedAt: finiteNumber(r.startedAt) ?? 0,

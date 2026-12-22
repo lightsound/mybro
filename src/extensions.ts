@@ -28,18 +28,23 @@ const CONSENT_GUARD_MS = 700;
 const MAX_NAME_CHARS = 80;
 const MAX_HOST_LIST = 4;
 
+// control, bidi and invisible formatting code points a package could use to
+// disguise its name or a host pattern in browser-owned UI
+const DISGUISE_CODEPOINT_RANGES: readonly (readonly [number, number])[] = [
+  [0x00, 0x1f], // C0 controls
+  [0x7f, 0xa0], // DEL and C1 controls
+  [0x202a, 0x202e], // bidi embeddings and overrides
+  [0x2066, 0x2069], // bidi isolates
+];
+const DISGUISE_CODEPOINTS = new Set([0x200b, 0x200e, 0x200f, 0xfeff]);
+
+function isDisguiseCodePoint(code: number): boolean {
+  return DISGUISE_CODEPOINT_RANGES.some(([low, high]) => code >= low && code <= high) || DISGUISE_CODEPOINTS.has(code);
+}
+
 function cleanDisplayText(value: string, cap: number): string {
-  // strip control, bidi and invisible formatting characters a package could
-  // use to disguise its name or a host pattern in browser-owned UI
   const cleaned = Array.from(value)
-    .filter((ch) => {
-      const code = ch.codePointAt(0) ?? 0;
-      if (code < 0x20 || (code >= 0x7f && code < 0xa1)) return false;
-      if (code >= 0x202a && code <= 0x202e) return false;
-      if (code >= 0x2066 && code <= 0x2069) return false;
-      if (code === 0x200b || code === 0x200e || code === 0x200f || code === 0xfeff) return false;
-      return true;
-    })
+    .filter((ch) => !isDisguiseCodePoint(ch.codePointAt(0) ?? 0))
     .join("")
     .trim();
   const chars = Array.from(cleaned);

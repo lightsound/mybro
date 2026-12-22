@@ -116,25 +116,40 @@ function validFingerprint(value: string): boolean {
   return new RegExp(`^${CONVERTER_VERSION_TS}\\.[0-9a-f]{64}$`).test(value);
 }
 
+function isHex64(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
+function isSkippedCounts(value: unknown): value is Record<string, number> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.values(value).every((count) => typeof count === "number" && count >= 0);
+}
+
+const METADATA_STRING_FIELDS = ["fetchedAt", "checkedAt", "license", "attribution"] as const;
+const METADATA_NUMBER_FIELDS = ["outputRules", "networkLines", "inputLines", "blockSourceRules", "exceptionSourceRules"] as const;
+
+const MAX_RULES_BYTES = 48 * 1024 * 1024;
+
+type ShapeCheck = (m: Record<string, unknown>) => boolean;
+
+// The shape contract as data: every predicate is one honest requirement of
+// the persisted ruleset metadata, and validation is their conjunction.
+const METADATA_CHECKS: readonly ShapeCheck[] = [
+  (m) => m.format === 1,
+  (m) => typeof m.sourceUrl === "string" && /^https?:\/\//.test(m.sourceUrl),
+  (m) => isHex64(m.sourceSha256),
+  (m) => isHex64(m.rulesSha256),
+  (m) => typeof m.fingerprint === "string" && validFingerprint(m.fingerprint),
+  (m) => typeof m.rulesBytes === "number" && m.rulesBytes > 0 && m.rulesBytes <= MAX_RULES_BYTES,
+  (m) => METADATA_STRING_FIELDS.every((field) => typeof m[field] === "string"),
+  (m) => METADATA_NUMBER_FIELDS.every((field) => typeof m[field] === "number"),
+  (m) => isSkippedCounts(m.skipped),
+];
+
 function validateMetadata(raw: unknown): RulesetMetadata | null {
   if (!raw || typeof raw !== "object") return null;
   const m = raw as Record<string, unknown>;
-  const hex64 = (v: unknown) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
-  if (m.format !== 1) return null;
-  if (typeof m.sourceUrl !== "string" || !/^https?:\/\//.test(m.sourceUrl)) return null;
-  if (!hex64(m.sourceSha256) || !hex64(m.rulesSha256)) return null;
-  if (typeof m.fingerprint !== "string" || !validFingerprint(m.fingerprint)) return null;
-  if (typeof m.rulesBytes !== "number" || !(m.rulesBytes > 0) || m.rulesBytes > 48 * 1024 * 1024) return null;
-  if (typeof m.fetchedAt !== "string" || typeof m.checkedAt !== "string") return null;
-  if (typeof m.outputRules !== "number" || typeof m.networkLines !== "number") return null;
-  if (typeof m.license !== "string" || typeof m.attribution !== "string") return null;
-  if (typeof m.inputLines !== "number" || typeof m.blockSourceRules !== "number") return null;
-  if (typeof m.exceptionSourceRules !== "number") return null;
-  if (!m.skipped || typeof m.skipped !== "object" || Array.isArray(m.skipped)) return null;
-  for (const value of Object.values(m.skipped as Record<string, unknown>)) {
-    if (typeof value !== "number" || !(value >= 0)) return null;
-  }
-  return m as unknown as RulesetMetadata;
+  return METADATA_CHECKS.every((check) => check(m)) ? (m as unknown as RulesetMetadata) : null;
 }
 
 async function readActiveMetadata(bridge: CacheBridge, dir: string): Promise<RulesetMetadata | null> {
@@ -193,6 +208,114 @@ export function updateContentBlockingRules(deps: UpdateDeps = {}): Promise<Updat
 
 const MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024;
 
+// Whether the downloaded layer is live in this process decides if a
+// conditional request is honest. A 304 answer would report the ruleset
+// unchanged and active without re-validating anything, so when activation
+// previously failed (corrupt or missing cache files) conditionals must not
+// be sent: the unconditional response then re-downloads, reconverts and
+// reactivates, which is the only repair path a corrupt cache has.
+function conditionalHeaders(previous: RulesetMetadata | null, layerActive: boolean): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (layerActive) {
+    if (previous?.etag) headers["if-none-match"] = previous.etag;
+    if (previous?.lastModified) headers["if-modified-since"] = previous.lastModified;
+  }
+  return headers;
+}
+
+async function reportUnchanged(bridge: CacheBridge, dir: string, previous: RulesetMetadata, now: () => string): Promise<UpdateOutcome> {
+  const refreshed: RulesetMetadata = { ...previous, checkedAt: now() };
+  await bridge.writeMetadata(dir, JSON.stringify(refreshed, null, 2));
+  rulesetStatus.set({
+    phase: "active",
+    outputRules: previous.outputRules,
+    fetchedAt: previous.fetchedAt,
+  });
+  return { state: "unchanged", metadata: refreshed };
+}
+
+// Anything under text/ is list-shaped enough to inspect; octet-stream is
+// how some servers answer a plain-text file.
+const ACCEPTED_CONTENT_PREFIXES = ["text/", "application/octet-stream"];
+
+// The downloaded body or a thrown honesty error: transport status, content
+// type, size cap and the Adblock Plus list header all gate the pipeline.
+async function downloadedFilterText(response: Response): Promise<string> {
+  if (!response.ok) {
+    throw new Error(`download failed: HTTP ${response.status}`);
+  }
+  const type = response.headers.get("content-type") ?? "";
+  if (type && !ACCEPTED_CONTENT_PREFIXES.some((prefix) => type.startsWith(prefix))) {
+    throw new Error(`unexpected content type: ${type}`);
+  }
+  const text = await response.text();
+  if (text.length > MAX_DOWNLOAD_BYTES) {
+    throw new Error(`download too large: ${text.length} bytes`);
+  }
+  if (!text.startsWith("[Adblock Plus")) {
+    throw new Error("download is not an Adblock Plus filter list");
+  }
+  return text;
+}
+
+function metadataFromStats(stats: ConversionStats, sourceUrl: string, sourceSha256: string, response: Response, now: () => string): RulesetMetadata {
+  return {
+    format: 1,
+    sourceUrl,
+    sourceSha256,
+    fingerprint: stats.fingerprint,
+    rulesSha256: stats.rulesSha256,
+    rulesBytes: stats.rulesBytes,
+    fetchedAt: now(),
+    checkedAt: now(),
+    ...(response.headers.get("etag") ? { etag: response.headers.get("etag")! } : {}),
+    ...(response.headers.get("last-modified")
+      ? { lastModified: response.headers.get("last-modified")! }
+      : {}),
+    inputLines: stats.inputLines,
+    networkLines: stats.networkLines,
+    blockSourceRules: stats.blockSourceRules,
+    exceptionSourceRules: stats.exceptionSourceRules,
+    outputRules: stats.outputRules,
+    skipped: stats.skipped,
+    license: FILTER_SOURCE.license,
+    attribution: FILTER_SOURCE.attribution,
+  };
+}
+
+// Convert, activate and commit a downloaded list. The metadata write is the
+// commit point: everything it names already exists in the cache, so a crash
+// before it leaves the previous ruleset active and one after it activates
+// the new one. There is no torn state.
+async function commitUpdate(bridge: CacheBridge, dir: string, sourceUrl: string, text: string, response: Response, now: () => string): Promise<UpdateOutcome> {
+  const sourceSha256 = await bridge.writeSource(dir, text);
+  const statsJson = await bridge.convertFile(dir, sourceSha256);
+  const stats = validateStats(JSON.parse(statsJson));
+  if (!stats) {
+    throw new Error("conversion produced malformed statistics");
+  }
+  if (!(await bridge.activate(dir, stats.fingerprint, stats.rulesSha256))) {
+    throw new Error("WebKit rejected the converted ruleset");
+  }
+
+  const metadata = metadataFromStats(stats, sourceUrl, sourceSha256, response, now);
+  await bridge.writeMetadata(dir, JSON.stringify(metadata, null, 2));
+  rulesetStatus.set({ phase: "active", outputRules: metadata.outputRules, fetchedAt: metadata.fetchedAt });
+  void bridge
+    .cleanup(dir, `${sourceSha256}.txt`, `${stats.fingerprint}.json`)
+    .catch(() => {});
+  return { state: "updated", metadata };
+}
+
+function resolveUpdateDeps(deps: UpdateDeps) {
+  return {
+    bridge: deps.bridge ?? productionBridge,
+    fetchImpl: deps.fetchImpl ?? fetch,
+    sourceUrl: deps.sourceUrl ?? FILTER_SOURCE.url,
+    now: deps.now ?? (() => new Date().toISOString()),
+  };
+}
+
 async function performUpdate(deps: UpdateDeps): Promise<UpdateOutcome> {
   const dir = cacheDir(deps.baseDir);
   if (!dir) {
@@ -200,94 +323,18 @@ async function performUpdate(deps: UpdateDeps): Promise<UpdateOutcome> {
     rulesetStatus.set({ phase: "update-failed", error });
     return { state: "failed", error };
   }
-  const bridge = deps.bridge ?? productionBridge;
-  const fetchImpl = deps.fetchImpl ?? fetch;
-  const sourceUrl = deps.sourceUrl ?? FILTER_SOURCE.url;
-  const now = deps.now ?? (() => new Date().toISOString());
-  // Whether the downloaded layer is live in this process decides if a
-  // conditional request is honest. A 304 answer would report the ruleset
-  // unchanged and active without re-validating anything, so when activation
-  // previously failed (corrupt or missing cache files) conditionals must not
-  // be sent: the unconditional response then re-downloads, reconverts and
-  // reactivates, which is the only repair path a corrupt cache has.
+  const { bridge, fetchImpl, sourceUrl, now } = resolveUpdateDeps(deps);
   const layerActive = rulesetStatus().phase === "active";
   rulesetStatus.set({ phase: "updating" });
   try {
     const previous = await readActiveMetadata(bridge, dir);
-
-    const headers: Record<string, string> = {};
-    if (layerActive) {
-      if (previous?.etag) headers["if-none-match"] = previous.etag;
-      if (previous?.lastModified) headers["if-modified-since"] = previous.lastModified;
-    }
-    const response = await fetchImpl(sourceUrl, { headers });
+    const response = await fetchImpl(sourceUrl, { headers: conditionalHeaders(previous, layerActive) });
 
     if (response.status === 304 && previous && layerActive) {
-      const refreshed: RulesetMetadata = { ...previous, checkedAt: now() };
-      await bridge.writeMetadata(dir, JSON.stringify(refreshed, null, 2));
-      rulesetStatus.set({
-        phase: "active",
-        outputRules: previous.outputRules,
-        fetchedAt: previous.fetchedAt,
-      });
-      return { state: "unchanged", metadata: refreshed };
+      return await reportUnchanged(bridge, dir, previous, now);
     }
-    if (!response.ok) {
-      throw new Error(`download failed: HTTP ${response.status}`);
-    }
-    const type = response.headers.get("content-type") ?? "";
-    if (type && !type.startsWith("text/plain") && !type.startsWith("text/") && !type.startsWith("application/octet-stream")) {
-      throw new Error(`unexpected content type: ${type}`);
-    }
-    const text = await response.text();
-    if (text.length > MAX_DOWNLOAD_BYTES) {
-      throw new Error(`download too large: ${text.length} bytes`);
-    }
-    if (!text.startsWith("[Adblock Plus")) {
-      throw new Error("download is not an Adblock Plus filter list");
-    }
-
-    const sourceSha256 = await bridge.writeSource(dir, text);
-    const statsJson = await bridge.convertFile(dir, sourceSha256);
-    const stats = validateStats(JSON.parse(statsJson));
-    if (!stats) {
-      throw new Error("conversion produced malformed statistics");
-    }
-    if (!(await bridge.activate(dir, stats.fingerprint, stats.rulesSha256))) {
-      throw new Error("WebKit rejected the converted ruleset");
-    }
-
-    const metadata: RulesetMetadata = {
-      format: 1,
-      sourceUrl,
-      sourceSha256,
-      fingerprint: stats.fingerprint,
-      rulesSha256: stats.rulesSha256,
-      rulesBytes: stats.rulesBytes,
-      fetchedAt: now(),
-      checkedAt: now(),
-      ...(response.headers.get("etag") ? { etag: response.headers.get("etag")! } : {}),
-      ...(response.headers.get("last-modified")
-        ? { lastModified: response.headers.get("last-modified")! }
-        : {}),
-      inputLines: stats.inputLines,
-      networkLines: stats.networkLines,
-      blockSourceRules: stats.blockSourceRules,
-      exceptionSourceRules: stats.exceptionSourceRules,
-      outputRules: stats.outputRules,
-      skipped: stats.skipped,
-      license: FILTER_SOURCE.license,
-      attribution: FILTER_SOURCE.attribution,
-    };
-    // The commit point: everything the metadata names already exists in the
-    // cache, so a crash before this line leaves the previous ruleset active
-    // and one after it activates the new one. There is no torn state.
-    await bridge.writeMetadata(dir, JSON.stringify(metadata, null, 2));
-    rulesetStatus.set({ phase: "active", outputRules: metadata.outputRules, fetchedAt: metadata.fetchedAt });
-    void bridge
-      .cleanup(dir, `${sourceSha256}.txt`, `${stats.fingerprint}.json`)
-      .catch(() => {});
-    return { state: "updated", metadata };
+    const text = await downloadedFilterText(response);
+    return await commitUpdate(bridge, dir, sourceUrl, text, response, now);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     rulesetStatus.set({ phase: "update-failed", error: message });
@@ -307,18 +354,23 @@ interface ConversionStats {
   skipped: Record<string, number>;
 }
 
+const STATS_COUNT_FIELDS = ["inputLines", "networkLines", "outputRules", "blockSourceRules", "exceptionSourceRules"] as const;
+
+function isCountValue(value: unknown): boolean {
+  return typeof value === "number" && value >= 0 && Number.isFinite(value);
+}
+
+const STATS_CHECKS: readonly ShapeCheck[] = [
+  (s) => typeof s.fingerprint === "string" && validFingerprint(s.fingerprint),
+  (s) => isHex64(s.rulesSha256),
+  (s) => isCountValue(s.rulesBytes) && (s.rulesBytes as number) <= MAX_RULES_BYTES,
+  (s) => STATS_COUNT_FIELDS.every((field) => isCountValue(s[field])),
+  (s) => !!s.skipped && typeof s.skipped === "object" && !Array.isArray(s.skipped)
+    && Object.values(s.skipped as Record<string, unknown>).every(isCountValue),
+];
+
 function validateStats(raw: unknown): ConversionStats | null {
   if (!raw || typeof raw !== "object") return null;
   const s = raw as Record<string, unknown>;
-  const num = (v: unknown) => typeof v === "number" && v >= 0 && Number.isFinite(v);
-  if (typeof s.fingerprint !== "string" || !validFingerprint(s.fingerprint)) return null;
-  if (typeof s.rulesSha256 !== "string" || !/^[0-9a-f]{64}$/.test(s.rulesSha256)) return null;
-  if (!num(s.rulesBytes) || (s.rulesBytes as number) > 48 * 1024 * 1024) return null;
-  if (!num(s.inputLines) || !num(s.networkLines) || !num(s.outputRules)) return null;
-  if (!num(s.blockSourceRules) || !num(s.exceptionSourceRules)) return null;
-  if (!s.skipped || typeof s.skipped !== "object" || Array.isArray(s.skipped)) return null;
-  for (const value of Object.values(s.skipped as Record<string, unknown>)) {
-    if (!num(value)) return null;
-  }
-  return s as unknown as ConversionStats;
+  return STATS_CHECKS.every((check) => check(s)) ? (s as unknown as ConversionStats) : null;
 }

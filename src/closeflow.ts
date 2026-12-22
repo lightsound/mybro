@@ -449,16 +449,31 @@ function startDeferredQuitIfReady() {
   startQuitAttempt(request.quit, request.cancel);
 }
 
-function requestMassClose(kind: BatchKind, leave: () => void, stay?: () => void, windowId?: WindowId) {
-  if (quitCloseActive) return;
-  if (kind === "quit" && activeWindowCloses.size) return;
-  if (kind === "window" && windowId && activeWindowCloses.has(windowId)) return;
+// the reentrancy guard shared by every mass close: one quit at a time, no
+// quit while any window close is active, and no second close of the same
+// window. tab batches are never blocked by window closes, only by a quit.
+function massCloseBlocked(kind: BatchKind, windowId?: WindowId): boolean {
+  if (quitCloseActive) return true;
+  if (kind === "quit") return activeWindowCloses.size > 0;
+  return kind === "window" && !!windowId && activeWindowCloses.has(windowId);
+}
+
+function markMassCloseActive(kind: BatchKind, windowId?: WindowId) {
   if (kind === "quit") quitCloseActive = true;
   if (kind === "window" && windowId) activeWindowCloses.add(windowId);
+}
+
+function unmarkMassCloseActive(kind: BatchKind, windowId?: WindowId) {
+  if (kind === "quit") quitCloseActive = false;
+  if (kind === "window" && windowId) activeWindowCloses.delete(windowId);
+}
+
+function requestMassClose(kind: BatchKind, leave: () => void, stay?: () => void, windowId?: WindowId) {
+  if (massCloseBlocked(kind, windowId)) return;
+  markMassCloseActive(kind, windowId);
   const ids = massCloseTargets(windowId);
   if (ids.length === 0) {
-    if (kind === "quit") quitCloseActive = false;
-    if (kind === "window" && windowId) activeWindowCloses.delete(windowId);
+    unmarkMassCloseActive(kind, windowId);
     leave();
     return;
   }
