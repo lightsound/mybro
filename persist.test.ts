@@ -1,9 +1,11 @@
 import { test, open, expect } from "nsh/test";
 import {
-  SAVE_KEY_V5, migratePersistedV4, normalizePersistedV5, sessionSnapshot,
-  type PersistedV4, type PersistedV5,
+  SAVE_KEY_V5, normalizePersistedV5, sessionSnapshot,
+  type PersistedV5,
 } from "./src/persist";
 
+// The pre-multiwindow session key. The browser must never read it again;
+// the fixture below exists only to prove the blob is inert.
 const SAVE_KEY_V4 = "mybro-state-v4";
 
 const ent = (id: string, extra: Record<string, unknown> = {}): any => ({
@@ -60,70 +62,6 @@ function v5Fixture(entries: any[]) {
     tabOwners: Object.fromEntries(keys.map((key) => [key.slice(4), "main"])),
   };
 }
-
-test("v4 migration moves arrangements and settings into one owned main window", () => {
-  const s1Arrangement = [["tab:t1", "tab:t2"]];
-  const s2Arrangement = [["tab:other-space"]];
-  const liveLayout = {
-    ...layoutWith([group(2, ["tab:t1", "tab:t2"], 1)]),
-    left: { layout: group(9, ["tab:t3", "favorites"], 0), size: 100, open: true },
-  } as any;
-  const migrated = migratePersistedV4({
-    tabs: {
-      t1: ent("t1", { order: 1 }),
-      t2: ent("t2", { order: 2 }),
-      t3: ent("t3", { order: 3 }),
-      sleeping: ent("sleeping", { sleeping: true, order: 4 }),
-      unrepresented: ent("unrepresented", { order: 5 }),
-    },
-    spaces: [v4Space("s1", s1Arrangement), v4Space("s2", s2Arrangement), v4Space("s3")],
-    activeSpaceId: "s1",
-    layout: liveLayout,
-    searchEngine: "bing",
-    contentBlocking: false,
-  });
-
-  expect(migrated).not.toBeNull();
-  if (!migrated) return;
-  expect(migrated.spaces).toEqual([
-    { id: "s1", name: "Main", icon: "🏠" },
-    { id: "s2", name: "s2", icon: "🏠" },
-    { id: "s3", name: "s3", icon: "🏠" },
-  ]);
-  expect(migrated.windows).toHaveLength(1);
-  expect(migrated.windows[0].id).toBe("main");
-  expect(migrated.windows[0].activeSpaceId).toBe("s1");
-  expect(migrated.windows[0].arrangementsBySpace).toEqual({ s1: s1Arrangement, s2: s2Arrangement });
-  expect(migrated.windows[0].layout).toEqual(liveLayout);
-  expect(migrated.tabOwners).toEqual({ t1: "main", t2: "main", t3: "main" });
-  expect(migrated.searchEngine).toBe("bing");
-  expect(migrated.contentBlocking).toBe(false);
-});
-
-test("v4 migration strips private tabs and never scans sleeping or missing panels into owners", () => {
-  const liveLayout = layoutWith([group(2, ["tab:t1", "tab:p1", "tab:sleeping", "tab:missing"])]);
-  const migrated = migratePersistedV4({
-    tabs: {
-      t1: ent("t1"),
-      p1: ent("p1", { incognito: true }),
-      sleeping: ent("sleeping", { sleeping: true }),
-    },
-    spaces: [v4Space("s1", [["tab:t1", "tab:p1"], ["tab:p1"]])],
-    activeSpaceId: "s1",
-    layout: liveLayout,
-  });
-
-  expect(migrated).not.toBeNull();
-  if (!migrated) return;
-  expect(Object.keys(migrated.tabs)).toEqual(["t1", "sleeping"]);
-  expect(migrated.tabOwners).toEqual({ t1: "main" });
-  expect((migrated.windows[0].layout as any).center.children[0].panels).toEqual(["tab:t1"]);
-  expect(migrated.windows[0].arrangementsBySpace).toEqual({ s1: [["tab:t1"]] });
-  const serialized = JSON.stringify(migrated);
-  expect(serialized.includes("tab:p1")).toBe(false);
-  expect(serialized.includes("https://p1.example")).toBe(false);
-  expect((liveLayout as any).center.children[0].panels).toEqual(["tab:t1", "tab:p1", "tab:sleeping", "tab:missing"]);
-});
 
 test("v5 normalization synthesizes a main window when windows are missing or empty", () => {
   for (const windows of [undefined, []]) {
@@ -320,8 +258,8 @@ test("a saved valid one-window v5 session round-trips exactly apart from the act
 
   expect(app.shows("text:Round Alpha")).toBe(true);
   const roundTripped = JSON.parse(app.storage()[SAVE_KEY_V5] ?? "{}");
-  // Mounting the restored live viewport activates it, exactly as it did under
-  // v4, which advances only the active tab's volatile lastActiveAt timestamp.
+  // Mounting the restored live viewport activates it, which advances only
+  // the active tab's volatile lastActiveAt timestamp.
   expect(roundTripped.tabs.t1.lastActiveAt).toBeGreaterThan(10);
   roundTripped.tabs.t1.lastActiveAt = 10;
   expect(roundTripped).toEqual(JSON.parse(serialized));
@@ -370,36 +308,24 @@ test("an invalid v5 shape is rejected so storage loading can fall back", () => {
   expect(normalizePersistedV5({ tabs: {}, spaces: [persistedSpace("s1")], windows: "bad", tabOwners: {} })).toBeNull();
 });
 
-test("launching with v4 migrates to v5, preserves the session and never rewrites v4", async () => {
-  const v4: PersistedV4 = {
-    ...v4Fixture([ent("t1", { title: "Alpha", order: 1 })]),
-    searchEngine: "bing",
-    contentBlocking: false,
-  };
-  v4.spaces = [v4Space("s1", [["tab:t1"]])];
-  const originalV4 = JSON.stringify(v4);
+// Backward compatibility with the pre-multiwindow v4 session format was
+// deliberately removed: there is exactly one current shape and no migration
+// path. These tests encode that policy — a v4 blob is inert foreign data.
+test("a lone legacy v4 blob is never read and the browser boots fresh", async () => {
+  const originalV4 = JSON.stringify(v4Fixture([ent("t1", { title: "Alpha", order: 1 })]));
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: { [SAVE_KEY_V4]: originalV4 },
   });
   await app.wait(1200);
 
-  expect(app.shows("text:Alpha")).toBe(true);
+  expect(app.shows("text:Alpha")).toBe(false);
   expect(app.storage()[SAVE_KEY_V4]).toBe(originalV4);
-  const migrated = JSON.parse(app.storage()[SAVE_KEY_V5] ?? "{}");
-  expect(migrated.windows).toHaveLength(1);
-  expect(migrated.windows[0].id).toBe("main");
-  expect(migrated.windows[0].arrangementsBySpace).toEqual({ s1: [["tab:t1"]] });
-  expect(migrated.spaces[0].arrangement).toBeUndefined();
-  expect(migrated.tabOwners).toEqual({ t1: "main" });
-  expect(migrated.searchEngine).toBe("bing");
-  expect(migrated.contentBlocking).toBe(false);
 }, 30000);
 
-test("a valid v5 is preferred over a newer-looking v4 fallback", async () => {
+test("a valid v5 session loads while a legacy v4 blob stays inert", async () => {
   const v5: PersistedV5 = v5Fixture([ent("t1", { title: "V5 Alpha", order: 1 })]) as PersistedV5;
-  const v4 = v4Fixture([ent("t2", { title: "V4 Beta", order: 1 })]);
-  const originalV4 = JSON.stringify(v4);
+  const originalV4 = JSON.stringify(v4Fixture([ent("t2", { title: "V4 Beta", order: 1 })]));
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: { [SAVE_KEY_V5]: JSON.stringify(v5), [SAVE_KEY_V4]: originalV4 },
@@ -411,9 +337,8 @@ test("a valid v5 is preferred over a newer-looking v4 fallback", async () => {
   expect(app.storage()[SAVE_KEY_V4]).toBe(originalV4);
 }, 30000);
 
-test("corrupt v5 falls back to v4 and leaves the v4 bytes untouched", async () => {
-  const v4 = v4Fixture([ent("t2", { title: "Fallback Beta", order: 1 })]);
-  const originalV4 = JSON.stringify(v4);
+test("corrupt v5 boots fresh rather than falling back to a legacy v4 blob", async () => {
+  const originalV4 = JSON.stringify(v4Fixture([ent("t2", { title: "Fallback Beta", order: 1 })]));
   const corruptBlobs = [
     "{corrupt",
     JSON.stringify({ tabs: {}, spaces: [], windows: [], tabOwners: {} }),
@@ -425,10 +350,7 @@ test("corrupt v5 falls back to v4 and leaves the v4 bytes untouched", async () =
     });
     await app.wait(1200);
 
-    expect(app.shows("text:Fallback Beta")).toBe(true);
+    expect(app.shows("text:Fallback Beta")).toBe(false);
     expect(app.storage()[SAVE_KEY_V4]).toBe(originalV4);
-    const migrated = JSON.parse(app.storage()[SAVE_KEY_V5] ?? "{}");
-    expect(migrated.windows?.[0]?.id).toBe("main");
-    expect(Object.keys(migrated.tabs ?? {})).toEqual(["t2"]);
   }
 }, 30000);

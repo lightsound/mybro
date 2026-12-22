@@ -9,7 +9,7 @@ import {
 } from "./state";
 import { walkNodes } from "./tree";
 import {
-  browserPanelKeysInLayout, createBrowserWindowModel, normalizeOwnershipState,
+  createBrowserWindowModel, normalizeOwnershipState,
   orderedWindowModels, registerBrowserWindow, suppressImplicitMainBrowserWindow, unregisterBrowserWindow, windowModels,
   windowOrder,
 } from "./windows";
@@ -21,25 +21,8 @@ import { loadSiteSettings } from "./sitesettings";
 import { activateCachedContentBlockingRules } from "./contentblocking-update";
 import { cleanupOrphanThumbnails } from "./thumbnails";
 
-const SAVE_KEY_V4 = "mybro-state-v4";
 export const SAVE_KEY_V5 = "mybro-state-v5";
 const CLOSED_KEY = "mybro-closed-v1";
-
-export interface PersistedV4Space {
-  id: string;
-  name: string;
-  icon: string;
-  arrangement: string[][] | null;
-}
-
-export interface PersistedV4 {
-  tabs: Record<string, TabEntity>;
-  spaces: PersistedV4Space[];
-  activeSpaceId: string;
-  layout: DockAreaLayout | null;
-  searchEngine?: SearchEngineId;
-  contentBlocking?: boolean;
-}
 
 export interface PersistedSpace {
   id: string;
@@ -283,18 +266,6 @@ function arrangementIsValid(value: unknown): value is string[][] {
     && value.every((group) => Array.isArray(group) && group.every((key) => typeof key === "string"));
 }
 
-function arrangementOf(value: unknown): string[][] | null {
-  return arrangementIsValid(value) ? value : null;
-}
-
-function arrangementsBySpaceFromV4Spaces(allSpaces: readonly PersistedV4Space[]): Record<string, string[][]> {
-  const arrangements: Record<string, string[][]> = {};
-  for (const space of allSpaces) {
-    if (space.arrangement?.length) arrangements[space.id] = space.arrangement;
-  }
-  return arrangements;
-}
-
 function arrangementsRecordOf(value: unknown): Record<string, string[][]> | null {
   if (value == null) return {};
   if (!isRecord(value)) return null;
@@ -323,12 +294,6 @@ function persistedSpacesOf(value: unknown): PersistedSpace[] | null {
   return out;
 }
 
-function persistedV4SpacesOf(value: unknown): PersistedV4Space[] | null {
-  const base = persistedSpacesOf(value);
-  if (!base || !Array.isArray(value)) return null;
-  return value.map((raw, index) => ({ ...base[index], arrangement: arrangementOf(raw.arrangement) }));
-}
-
 function layoutOf(value: unknown): DockAreaLayout | null {
   return isRecord(value) ? value as DockAreaLayout : null;
 }
@@ -342,20 +307,6 @@ function persistedWindowOf(value: unknown): PersistedWindow | null {
     activeSpaceId: typeof value.activeSpaceId === "string" ? value.activeSpaceId : "",
     layout: layoutOf(value.layout),
     arrangementsBySpace,
-  };
-}
-
-function v4ShapeOf(input: unknown): PersistedV4 | null {
-  if (!isRecord(input)) return null;
-  const tabRecord = recordOrEmpty(input.tabs);
-  const spaceRows = persistedV4SpacesOf(input.spaces);
-  if (!tabRecord || !spaceRows) return null;
-  return {
-    tabs: tabRecord,
-    spaces: spaceRows,
-    activeSpaceId: typeof input.activeSpaceId === "string" ? input.activeSpaceId : "",
-    layout: layoutOf(input.layout),
-    ...optionalSettingsOf(input),
   };
 }
 
@@ -449,51 +400,10 @@ export function normalizePersistedV5(input: unknown): PersistedV5 | null {
   };
 }
 
-// v4 is the migration source only. the conversion moves arrangements off the
-// space rows into the synthesized main window, then lets the regular v5
-// normalizer reject stale ownership/layout references before anything is written.
-export function migratePersistedV4(input: unknown): PersistedV5 | null {
-  const v4 = v4ShapeOf(input);
-  if (!v4) return null;
-  const privateIds = privateTabIdsOf(v4.tabs);
-  const persistentTabs = persistentTabsOf(v4.tabs);
-  const scrubbedSpaces = v4.spaces.map((space) => ({
-    ...space,
-    arrangement: scrubArrangementPrivateTabs(space.arrangement, privateIds),
-  }));
-  const cleanLayout = scrubLayoutPrivateTabs(v4.layout, privateIds);
-  const arrangementsBySpace = arrangementsBySpaceFromV4Spaces(scrubbedSpaces);
-  const owners: Record<string, string> = {};
-  for (const key of browserPanelKeysInLayout(cleanLayout)) {
-    const tabId = tabIdOf(key);
-    const entity = tabId ? persistentTabs[tabId] : null;
-    if (tabId && entity && !entity.sleeping) owners[tabId] = "main";
-  }
-  return normalizePersistedV5({
-    tabs: persistentTabs,
-    spaces: persistentSpacesOf(scrubbedSpaces),
-    windows: [{
-      id: "main",
-      activeSpaceId: v4.activeSpaceId,
-      layout: cleanLayout,
-      arrangementsBySpace,
-    }],
-    tabOwners: owners,
-    ...optionalSettingsOf(v4),
-  });
-}
-
-interface LoadedSession {
-  state: PersistedV5;
-  migrated: boolean;
-}
-
-async function loadState(): Promise<LoadedSession | null> {
-  const v5 = normalizePersistedV5(await readStorageJson(SAVE_KEY_V5));
-  if (v5) return { state: v5, migrated: false };
-  const migrated = migratePersistedV4(await readStorageJson(SAVE_KEY_V4));
-  if (migrated) return { state: migrated, migrated: true };
-  return null;
+// The session store has a single current shape. There is no migration path:
+// older or unreadable blobs are simply absent and the browser boots fresh.
+async function loadState(): Promise<PersistedV5 | null> {
+  return normalizePersistedV5(await readStorageJson(SAVE_KEY_V5));
 }
 
 function normalizeRestoredTabOrders(loaded: Record<string, TabEntity>) {
@@ -543,20 +453,19 @@ function restoreRuntimeSession(clean: PersistedV5): PersistedWindow[] {
 export async function bootstrap() {
   console.log("bootstrap: start");
   const saved = await loadState();
-  console.log("bootstrap: loaded", saved ? (saved.migrated ? "migrated v4 state" : "saved state") : "fresh");
+  console.log("bootstrap: loaded", saved ? "saved state" : "fresh");
   closedStack.set(await loadClosedStack());
   await Promise.all([loadHistory(), loadSiteSettings(), loadDownloadRecords()]);
-  searchEngine.set(searchEngineIdFrom(saved?.state ?? null));
-  contentBlockingEnabled.set(contentBlockingEnabledFrom(saved?.state ?? null));
+  searchEngine.set(searchEngineIdFrom(saved));
+  contentBlockingEnabled.set(contentBlockingEnabledFrom(saved));
   // Local-cache activation of the downloaded ruleset. This never touches the
   // network; it only recompiles or reattaches what a previous user-initiated
   // update persisted. Awaiting it before `booted` keeps the first webview's
   // protection deterministic because no tab component exists yet.
   await activateCachedContentBlockingRules();
   let restoredWindows: PersistedWindow[];
-  if (saved && saved.state.spaces.length) {
-    restoredWindows = restoreRuntimeSession(saved.state);
-    if (saved.migrated) Storage.setItem(SAVE_KEY_V5, JSON.stringify(currentSessionSnapshot()));
+  if (saved && saved.spaces.length) {
+    restoredWindows = restoreRuntimeSession(saved);
   } else {
     const sp: Space = { id: newId(), name: "Main", icon: "🏠" };
     const freshMain: PersistedWindow = { id: "main", activeSpaceId: sp.id, layout: null, arrangementsBySpace: {} };
