@@ -275,6 +275,28 @@ function errorFacts(errors: unknown): Record<string, unknown> {
   };
 }
 
+function errorFactProblems(finalErrors: Record<string, unknown>): string[] {
+  const problems: string[] = [];
+  if (finalErrors.connectListenerError === true) {
+    problems.push("runtime.connect still hits the empty native listener registry");
+  }
+  if (finalErrors.tabsCreateUnimplemented === true) {
+    problems.push("tabs.create still reports as not implemented");
+  }
+  return problems;
+}
+
+function openNewTabProblems(openNewTab: string[]): string[] {
+  const problems: string[] = [];
+  if (openNewTab.includes("timeout")) {
+    problems.push("a tabs.create request timed out without its tab registering");
+  }
+  if (openNewTab.includes("parked") && !openNewTab.includes("completed")) {
+    problems.push("a tabs.create request parked but never completed");
+  }
+  return problems;
+}
+
 function collectProblems(evidence: Record<string, unknown>): string[] {
   const problems: string[] = [];
   // Round 1 gates only the measurement's own integrity: the install path
@@ -282,10 +304,8 @@ function collectProblems(evidence: Record<string, unknown>): string[] {
   // evidence lines this round, not failures.
   if (evidence.installError) problems.push(`install: ${evidence.installError}`);
   if (evidence.contextLoaded !== true) problems.push("the bitwarden context never loaded");
-  const finalErrors = (evidence.finalErrorFacts || {}) as Record<string, unknown>;
-  if (finalErrors.connectListenerError === true) {
-    problems.push("runtime.connect still hits the empty native listener registry");
-  }
+  problems.push(...errorFactProblems((evidence.finalErrorFacts || {}) as Record<string, unknown>));
+  problems.push(...openNewTabProblems((evidence.openNewTab || []) as string[]));
   return problems;
 }
 
@@ -308,6 +328,21 @@ function popupEvidence(evidence: Record<string, unknown>): Record<string, unknow
   };
 }
 
+// Extension-driven tab creation evidence covers the whole run rather than
+// any measurement slice: Bitwarden's onboarding tabs.create fires at install
+// time, long before the popup measurement window starts. Best-effort: the
+// absence of evidence shows in the report rather than failing the read.
+async function harvestOpenNewTabPhases(): Promise<string[]> {
+  try {
+    const harvest = await readNativeStatus<NativeStatus>();
+    return (harvest.channelLog || [])
+      .filter((entry) => entry.kind === "open-new-tab")
+      .map((entry) => entry.phase || "?");
+  } catch {
+    return [];
+  }
+}
+
 // The census report is pure data: one helper reads evidence keys, one loop
 // prints — branches never concentrate in a single function.
 function reportEvidence(evidence: Record<string, unknown>) {
@@ -326,6 +361,7 @@ function reportEvidence(evidence: Record<string, unknown>) {
     }],
     ["CENSUS", evidence.census ?? {}],
     ["KINDS", evidence.channelKinds ?? {}],
+    ["OPENNEWTAB", v("openNewTab")],
     ["CONTENT", {
       handshake: v("contentHandshake"),
       traffic: v("contentTraffic"),
@@ -356,6 +392,8 @@ async function run() {
       evidence.nativeDebug = await captureNativeDebug();
     } catch { /* capture is best-effort */ }
   }
+
+  evidence.openNewTab = await harvestOpenNewTabPhases();
 
   reportEvidence(evidence);
   const problems = collectProblems(evidence);

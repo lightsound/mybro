@@ -48,6 +48,15 @@ impl WebState {
                 )
             })
             .flatten();
+        // A creation token correlates this exact webview with the extension
+        // `tabs.create` request that caused it; only now — with the adapter
+        // registered and alive — may WebKit's parked completion resolve. The
+        // token is one-time: take it out of the props either way.
+        if let Some(token) = self.props.browser_creation_token.take()
+            && let Some(tab) = &self.extension_tab
+        {
+            extensions::complete_open_new_tab_registration(&token, tab);
+        }
         // The stored configuration remains at the untyped webview seam in
         // this migration slice; creation and prewarm are the typed surface.
         self.config = Some(config.into());

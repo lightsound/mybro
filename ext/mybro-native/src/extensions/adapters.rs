@@ -401,6 +401,17 @@ define_class!(
             super::native_channel::send_one_shot(application_identifier, reply);
         }
 
+        #[unsafe(method(webExtensionController:openNewTabUsingConfiguration:forExtensionContext:completionHandler:))]
+        fn open_new_tab_using_configuration(
+            &self,
+            _controller: &AnyObject,
+            configuration: &AnyObject,
+            context: &AnyObject,
+            completion: &block2::Block<dyn Fn(*mut AnyObject, *mut AnyObject)>,
+        ) {
+            super::open_new_tab::open_new_tab(configuration, context, completion);
+        }
+
         #[unsafe(method(webExtensionController:presentPopupForAction:forExtensionContext:completionHandler:))]
         fn present_popup_for_action(
             &self,

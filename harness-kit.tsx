@@ -2,14 +2,15 @@
 // native-status polling, the seeded single-window tab layout and the
 // status/details shell. A harness file keeps only what is unique to its
 // measurement; new harnesses build on this kit instead of copying it.
-import { mount, Text, View, type JSX } from "nsh";
+import { mount, signal, Text, View, type JSX } from "nsh";
 import { Window } from "nsh/desktop";
 import * as MyBroNative from "mybro-native";
-import { setExtensionConsentPresenter, type ConsentPlan } from "./src/extensions";
+import { initExtensionTabCreation, setExtensionConsentPresenter, type ConsentPlan } from "./src/extensions";
 import { ViewportPanel } from "./src/panels/viewport";
+import { MyBroWebView } from "./src/panels/mybro-webview";
 import { webRefs } from "./src/webrefs";
 import { panelKey, spaces, tabs, type TabEntity } from "./src/state";
-import { activateTab } from "./src/store";
+import { activateTab, extensionTabCreationToken, focusedActiveTabId } from "./src/store";
 import { ensureMainBrowserWindow } from "./src/windows";
 
 // The record shape every extension harness reads back from `list()`, and
@@ -37,6 +38,7 @@ export type ChannelLogEntry = {
   idleSeconds?: number;
   screenLocked?: boolean;
   atMs?: number;
+  phase?: string;
 };
 
 // The native status shape every channel-census harness reads: phase and
@@ -230,6 +232,28 @@ export function scriptedConsent(collect: ConsentPlan[]) {
   });
 }
 
+// One extension-created tab as the harness mounts it. Production mounts it
+// through the window's dock layout, which the single-tab harness shell does
+// not render; without a mount the webview never exists and the token-parked
+// tabs.create completion could only fail closed into its timeout, so the
+// harness would measure its own limitation rather than the feature. The
+// bare webview is the honest minimum: registration — and with it the
+// completion — follows the exact production path.
+function ExtensionTabMount(props: { tabId: string }) {
+  const ent = () => tabs()[props.tabId];
+  return (
+    <View style={{ width: 2, height: 2 }}>
+      <MyBroWebView
+        testID={`extension-created-${props.tabId}`}
+        src={ent()?.url || "about:blank"}
+        browserActive={focusedActiveTabId("main") === props.tabId}
+        browserOrder={ent()?.order ?? Number.MAX_SAFE_INTEGER}
+        browserCreationToken={extensionTabCreationToken(props.tabId)}
+      />
+    </View>
+  );
+}
+
 // The mount boilerplate every single-tab measurement harness shares: seed
 // the one-window tab model, reveal the webview surface once seeded, start
 // the measurement the first time the tab's webview exists, and mount the
@@ -246,6 +270,18 @@ export function mountTabHarness(options: {
   renderExtra?: () => JSX.Element;
 }) {
   const harnessWindow = seedHarnessWindow([options.tabId]);
+  // The shell half of extension-driven tab creation: the listener turns
+  // WebKit's parked requests into real tabs, and every tab carrying a
+  // creation token gets the bare mount its correlation completes through.
+  initExtensionTabCreation();
+  const extensionTabs = signal<string[]>([]);
+  setInterval(() => {
+    const tracked = extensionTabs();
+    const additions = Object.keys(tabs()).filter(
+      (id) => extensionTabCreationToken(id) !== undefined && !tracked.includes(id),
+    );
+    if (additions.length) extensionTabs.set([...tracked, ...additions]);
+  }, 250);
   setTimeout(() => options.setVisible(true), 250);
 
   let started = false;
@@ -265,6 +301,7 @@ export function mountTabHarness(options: {
           <ViewportPanel tabId={options.tabId} window={harnessWindow} />
         </View>
         {options.renderExtra ? options.renderExtra() : null}
+        <Each of={extensionTabs()}>{(id) => <ExtensionTabMount tabId={id()} />}</Each>
       </HarnessShell>
     </Window>
   ));

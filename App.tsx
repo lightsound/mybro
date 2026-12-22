@@ -9,6 +9,7 @@ import {
   BrowserWindow, closeActiveOrSleep, fillPasswordFocused, focusAddressBarActive, focusedTabIncognito, focusedTabKey, webCommand, zoomFocusedTab,
 } from "./src/browser-window";
 import { handleQuitRequest } from "./src/closeflow";
+import { initExtensionTabCreation } from "./src/extensions";
 import { saveNow } from "./src/persist";
 import {
   closeTabMenuShortcut, focusedBrowserWindowId, noteBrowserWindowFocused, reconcileTabOwners, setBrowserWindowRef,
@@ -23,6 +24,7 @@ const MAIN_WINDOW_ID = "main";
 
 Application.setQuitMode("explicit");
 suppressImplicitMainBrowserWindow();
+initExtensionTabCreation();
 
 function App() {
   // application menu: the macOS menu bar, whose shortcuts work app-wide.

@@ -227,6 +227,12 @@ impl NativeComponent for MyBroWebView {
                     extensions::set_tab_order(&tab, order);
                 }
             }
+            "browserCreationToken" => {
+                // Creation-time correlation only: the value is read once when
+                // the deferred initialization registers the tab. Later writes
+                // are meaningless (a tab cannot be re-correlated) but harmless.
+                state.props.browser_creation_token = prop_string(value);
+            }
             "html" => {
                 state.props.html = prop_string(value);
                 // Setting HTML loads it immediately. Removing it intentionally

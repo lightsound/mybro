@@ -38,6 +38,7 @@ mod native_channel;
 mod notifications;
 mod objc_collections;
 mod offscreen;
+mod open_new_tab;
 mod pending_load;
 mod random_uuid;
 mod runtime_bootstrap;
@@ -67,6 +68,9 @@ use inspect::{discard_inspection_impl, inspect_crx_impl, inspect_impl};
 use install::install_impl;
 use load_pipeline::{parse_and_load, start_pending_load};
 pub(crate) use native_channel::trace;
+pub(crate) use open_new_tab::{
+    OpenNewTabRequest, complete_registration as complete_open_new_tab_registration,
+};
 use runtime_bootstrap::ensure_runtime;
 use services::{list_records, lock_services, services_result, services_result_mut, set_load_error};
 use set_enabled::set_enabled_impl;
@@ -909,6 +913,20 @@ impl Extensions {
         blocking(move || uninstall_impl(id))
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
+    }
+
+    /// Registers the browser shell's listener for extension-requested tab
+    /// creation (`chrome.tabs.create`). Each request carries a one-time
+    /// correlation token the shell threads into the created webview's
+    /// `browserCreationToken` prop; WebKit's parked completion resolves only
+    /// when exactly that webview registers as an extension tab, or fails
+    /// closed after a bounded timeout. Registration replaces any previous
+    /// listener.
+    pub fn on_open_new_tab_request(
+        #[args(request)] listener: Callback<OpenNewTabRequest>,
+        cx: CallCx<'_>,
+    ) {
+        open_new_tab::register_listener(listener, &cx);
     }
 
     /// Performs the extension's action as though the toolbar button was

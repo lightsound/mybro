@@ -32,6 +32,7 @@ type MyBroWebViewNativeProps = {
   sitePermissions?: SitePermissionSnapshot;
   browserActive?: boolean;
   browserOrder?: number;
+  browserCreationToken?: string;
 };
 
 export type MyBroWebViewOpenInNewTab = {
@@ -255,6 +256,7 @@ const MyBroWebViewNative = nativeComponent<MyBroWebViewNativeProps, MyBroWebView
       "sitePermissions",
       "browserActive",
       "browserOrder",
+      "browserCreationToken",
     ],
     events: [
       "load",
@@ -307,6 +309,9 @@ export type MyBroWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" |
     // they do not affect rendering or ordinary webview behavior.
     browserActive?: boolean;
     browserOrder?: number;
+    // one-time correlation token of the extension `tabs.create` request this
+    // webview was created for; consumed natively when the tab first registers.
+    browserCreationToken?: string;
     onNavigationStateChange?: (e: MyBroWebViewNavigation) => void;
     onError?: (e: MyBroWebViewError) => void;
     allowsBackForwardNavigationGestures?: boolean;

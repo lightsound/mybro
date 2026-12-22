@@ -7,7 +7,7 @@ import {
   tabs, tabLoadErrors, updateTab, panelKey,
   setTabLoadError, clearTabLoadError, consumeTabLoadErrorNonce, type TabLoadError,
   allGroupsInCenter, centerOf, findGroupOfPanel, unsplitGroup,
-  splitViewportWithNewTab, tabOnScreen, focusedActiveTabId,
+  splitViewportWithNewTab, tabOnScreen, focusedActiveTabId, extensionTabCreationToken,
 } from "../store";
 import { isIncognitoTab, type TabEntity } from "../state";
 import { dragRegistryForWindow } from "../dnd";
@@ -1049,6 +1049,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
           sitePermissions={permissionSnapshotForTab(isIncognitoTab(t0))}
           browserActive={focusedActiveTabId(win.id) === tabId}
           browserOrder={tab()?.order ?? Number.MAX_SAFE_INTEGER}
+          browserCreationToken={extensionTabCreationToken(tabId)}
           onLoadStart={() => {
             hoverUrl.set(null);
             loadProgress.set(0);

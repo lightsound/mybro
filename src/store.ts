@@ -397,6 +397,36 @@ export function openUrlInNewTab(url: string, sourceTabId: string, opts: { backgr
   });
 }
 
+// one-time correlation tokens of extension `tabs.create` requests, keyed by
+// the tab created for each. Ephemeral by design: a token is meaningful only
+// until the first webview mount consumes it natively, and harmless after —
+// the parked completion it correlates with is long gone, so a re-mounted
+// (slept, then woken) webview carrying it again cannot complete anything.
+const extensionCreationTokens = new Map<string, string>();
+
+export function extensionTabCreationToken(tabId: string): string | undefined {
+  return extensionCreationTokens.get(tabId);
+}
+
+// chrome.tabs.create requested by an extension, mediated through the native
+// open-new-tab delegate: the entity is created inactive, the correlation
+// token rides to the first webview mount as a creation-time prop, and the
+// panel is placed like a link-opened tab — appended in the target group for
+// a background request, opened (activated) there for an active one. Never
+// incognito: incognito webviews never register as extension tabs, so the
+// request would fail closed into the native timeout.
+export function createExtensionRequestedTab(url: string, active: boolean, token: string): void {
+  const windowId = fallbackWindowIdForUnownedSource();
+  const id = createTab(url || "about:blank", { activate: false }, windowId);
+  extensionCreationTokens.set(id, token);
+  const groupId = targetGroupId(windowId);
+  if (active || groupId == null) {
+    openTabInGroup(id, windowId, groupId);
+  } else {
+    appendTabInGroup(id, windowId, groupId);
+  }
+}
+
 function mruFocusCandidateForWindow(win: BrowserWindowModel, excludeId: string): string | null {
   return mruFocusCandidate(win.activeSpaceId(), excludeId, (id) => {
     const ownerWindow = windowOfTabOrNull(id);

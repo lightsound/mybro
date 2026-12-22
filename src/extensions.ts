@@ -9,6 +9,7 @@
 import { signal } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { Extensions, type ExtensionRecord, type InspectedExtension } from "mybro-native";
+import { createExtensionRequestedTab } from "./store";
 
 export const extensionRecords = signal<ExtensionRecord[]>([]);
 export const extensionsError = signal("");
@@ -429,5 +430,16 @@ export function uninstallExtensionFlow(id: string): Promise<void> {
     if (!confirmed) return;
     const records = await Extensions.uninstall(id);
     extensionRecords.set(records);
+  });
+}
+
+// Wires the browser shell into extension-driven tab creation once per app
+// run. The native delegate parks WebKit's completion with a one-time token;
+// this listener is the only way a request becomes a real tab. Registered at
+// startup rather than panel mount: extension traffic never waits for the
+// user to open the extensions panel.
+export function initExtensionTabCreation(): void {
+  Extensions.onOpenNewTabRequest((request) => {
+    createExtensionRequestedTab(request.url ?? "", request.active, request.token);
   });
 }

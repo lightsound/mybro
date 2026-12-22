@@ -70,6 +70,11 @@ struct Props {
     content_blocking: bool,
     browser_active: bool,
     browser_order: f64,
+    /// The one-time correlation token of the extension `tabs.create`
+    /// request this webview was created for, threaded in by the shell as a
+    /// creation-time prop. Consumed when the tab registers: only the exact
+    /// webview carrying it completes WebKit's parked completion.
+    browser_creation_token: Option<String>,
 }
 
 impl Default for Props {
@@ -89,6 +94,7 @@ impl Default for Props {
             content_blocking: true,
             browser_active: false,
             browser_order: f64::INFINITY,
+            browser_creation_token: None,
         }
     }
 }
