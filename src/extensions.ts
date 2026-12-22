@@ -376,19 +376,27 @@ async function inspectAnyPackage(path: string): Promise<InspectedExtension> {
   return Extensions.inspect(path);
 }
 
+async function consentedInstallFromPath(path: string) {
+  const inspected = await inspectAnyPackage(path);
+  await consentedInstall("install", inspected);
+}
+
 export function installPackageFromPathFlow(path: string): Promise<void> {
-  return serialized(async () => {
-    const inspected = await inspectAnyPackage(path);
-    await consentedInstall("install", inspected);
-  });
+  return serialized(() => consentedInstallFromPath(path));
+}
+
+// NOTE: the update routes inspect through Extensions.inspect directly while
+// the install routes use inspectAnyPackage's Chrome-compat dispatch. This
+// asymmetry is pre-existing and intentionally preserved here; .crx updates
+// not taking the compat route is a behavioral question, not a refactor.
+async function consentedUpdateFromPath(id: string, path: string) {
+  const current = extensionRecords().find((record) => record.id === id);
+  const inspected = await Extensions.inspect(path);
+  await consentedInstall("update", inspected, id, current?.version);
 }
 
 export function updatePackageFromPathFlow(id: string, path: string): Promise<void> {
-  return serialized(async () => {
-    const current = extensionRecords().find((record) => record.id === id);
-    const inspected = await Extensions.inspect(path);
-    await consentedInstall("update", inspected, id, current?.version);
-  });
+  return serialized(() => consentedUpdateFromPath(id, path));
 }
 
 // The install flow: official picker → validation/staging → visible consent →
@@ -397,8 +405,7 @@ export function installExtensionFlow(): Promise<void> {
   return serialized(async () => {
     const path = await Extensions.pickPackage();
     if (!path) return;
-    const inspected = await inspectAnyPackage(path);
-    await consentedInstall("install", inspected);
+    await consentedInstallFromPath(path);
   });
 }
 
@@ -406,9 +413,7 @@ export function updateExtensionFlow(id: string): Promise<void> {
   return serialized(async () => {
     const path = await Extensions.pickPackage();
     if (!path) return;
-    const current = extensionRecords().find((record) => record.id === id);
-    const inspected = await Extensions.inspect(path);
-    await consentedInstall("update", inspected, id, current?.version);
+    await consentedUpdateFromPath(id, path);
   });
 }
 

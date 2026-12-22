@@ -15,6 +15,7 @@ import {
 } from "./src/extensions";
 import { webRefs } from "./src/webrefs";
 import {
+  type ExtensionsModule,
   assert,
   captureNativeDebug,
   errorMessage,
@@ -51,18 +52,6 @@ type ActionState = {
   popoverShown?: boolean | null;
   popoverContentSize?: [number, number] | null;
   actionMissing?: boolean;
-};
-
-type ExtensionsModule = {
-  testStatus(): Promise<string>;
-  list(): Promise<ExtensionRecordLike[]>;
-  actionStates(): Promise<string>;
-  performAction(id: string, x: number, y: number, width: number, height: number): Promise<void>;
-  testOrderWindowFront(): Promise<void>;
-  testNotificationPress(centerId: string): Promise<boolean>;
-  testDeliveredNotifications(): Promise<string>;
-  testIdleEmit(extensionId: string, state: string): Promise<boolean>;
-  testWedgeWorker(extensionId: string): Promise<boolean>;
 };
 
 const Extensions = (MyBroNative as unknown as { Extensions?: ExtensionsModule }).Extensions;
@@ -882,7 +871,7 @@ async function measureNotifications(evidence: Record<string, unknown>, extension
 // two failure shapes apart.
 async function readDeliveredDiagnostics(evidence: Record<string, unknown>) {
   try {
-    const delivered = JSON.parse(await Extensions!.testDeliveredNotifications()) as { ids?: string[]; center?: boolean };
+    const delivered = JSON.parse(await Extensions!.testDeliveredNotifications!()) as { ids?: string[]; center?: boolean };
     evidence.deliveredNotificationIds = delivered.ids || [];
     evidence.notificationCenterPresent = delivered.center ?? null;
   } catch (error) {
@@ -1051,8 +1040,8 @@ async function measurePressWake(evidence: Record<string, unknown>, extensionId: 
   const reportBaseline = await readNativeStatus<NativeStatus>();
   const clickedCountAtStart = parseRounds(reportBaseline, "worker-notifications").filter((report) => report.step === "clicked").length;
   const stateChangedCountAtStart = parseRounds(reportBaseline, "worker-idle").filter((report) => report.step === "state-changed").length;
-  evidence.pressAccepted = await injectNative(() => Extensions!.testNotificationPress(centerId), "pressError", evidence);
-  evidence.idleEmitAccepted = await injectNative(() => Extensions!.testIdleEmit(extensionId, "idle"), "idleEmitError", evidence);
+  evidence.pressAccepted = await injectNative(() => Extensions!.testNotificationPress!(centerId), "pressError", evidence);
+  evidence.idleEmitAccepted = await injectNative(() => Extensions!.testIdleEmit!(extensionId, "idle"), "idleEmitError", evidence);
   await harvestPressWakeReports(evidence, clickedCountAtStart, stateChangedCountAtStart);
   const handshakeCountAfter = countWorkerLifecycleEntries(
     await readNativeStatus<NativeStatus>(),

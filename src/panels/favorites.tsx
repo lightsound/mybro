@@ -6,8 +6,8 @@ import { Button } from "nsh/base";
 import { Menu } from "nsh/desktop";
 import { tabs, activateTab, tabOnScreen, removeFavorite } from "../store";
 import {
-  rowDragHandlers, rowDragTouchHandlers, dragMovers, previewOrder, registerRef,
-  dragRegistryForWindow, tabDragForWindow,
+  rowDragHandlers, rowDragTouchHandlers, previewOrder, registerRef,
+  dragRegistryForWindow, tabDimmedByDrag,
 } from "../dnd";
 import type { BrowserWindowModel } from "../windows";
 
@@ -60,11 +60,7 @@ function TileShell(props: { children?: any; ghost?: boolean; onPress?: () => voi
 
 function FavItem(props: { tabId: string; window: BrowserWindowModel }) {
   const tt = () => tabs()[props.tabId];
-  const dimmed = () => {
-    const d = tabDragForWindow(props.window.id);
-    if (!d) return false;
-    return dragMovers(d).has(props.tabId);
-  };
+  const dimmed = () => tabDimmedByDrag(props.tabId, props.window.id);
   const openMenu = (e: any) => {
     Menu.popup([
       { label: "Remove Favorite", destructive: true, onSelect: () => removeFavorite(props.tabId) },

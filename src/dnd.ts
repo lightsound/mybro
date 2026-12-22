@@ -158,6 +158,14 @@ export function dragMovers(d: { tabId: string; selectedTabIds?: ReadonlySet<stri
   return selectionDragMovers(d, t) ?? new Set([d.tabId]);
 }
 
+// rows the drag would move render dimmed in the preview: they stay in the
+// list as the placeholder gap while the floating overlay carries the real one
+export function tabDimmedByDrag(tabId: string, windowId: WindowId): boolean {
+  const d = tabDragForWindow(windowId);
+  if (!d) return false;
+  return dragMovers(d).has(tabId);
+}
+
 function currentDragMovers(tabId: string): Set<string> {
   const current = tabDrag();
   return dragMovers(current?.tabId === tabId ? current : { tabId });

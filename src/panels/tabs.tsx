@@ -11,9 +11,9 @@ import {
 } from "../store";
 import { closeOthers, requestCloseTab } from "../closeflow";
 import {
-  rowDragHandlers, rowDragTouchHandlers, dragMovers, previewOrder, registerRef,
+  rowDragHandlers, rowDragTouchHandlers, previewOrder, registerRef,
   spaceDragTouchHandlers, spaceGridDragHandlers, previewOrderSpaces,
-  dragRegistryForWindow, tabDragForWindow, spaceDragForWindow,
+  dragRegistryForWindow, tabDragForWindow, tabDimmedByDrag, spaceDragForWindow,
 } from "../dnd";
 import { selectRangeTo, tabRowOwnershipState } from "../uistate";
 import { mediaPlayingTabs, mutedTabs, toggleTabMuted } from "../media";
@@ -254,11 +254,7 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
   const ownedElsewhere = () => tabRowOwnershipState(props.tabId, win.id) === "owned-elsewhere";
   // rows the drag would move render dimmed in the preview: they stay in the
   // list as the placeholder gap, the floating overlay carries the real one
-  const dimmed = () => {
-    const d = tabDragForWindow(win.id);
-    if (!d) return false;
-    return dragMovers(d).has(props.tabId);
-  };
+  const dimmed = () => tabDimmedByDrag(props.tabId, win.id);
 
   const openMenu = (e: any) => void openTabRowMenu(win, props.tabId, e);
 
