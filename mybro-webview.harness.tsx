@@ -3509,6 +3509,203 @@ function InteractionProbeViews() {
   );
 }
 
+function MainProbeView() {
+  return (
+<MyBroWebView
+  testID="phase2-web"
+  style={{ flex: 1 }}
+  html={harnessHtmlDocument()}
+  baseUrl={BASE}
+  pageZoom={zoom()}
+  sitePermissions={sitePermissionSnapshot()}
+  desktop={{ allowsBackForwardNavigationGestures: true }}
+  injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + VAULT_CAPTURE_SCRIPT + "\n" + GEOLOCATION_SCRIPT + "\n" + NOTIFICATION_SCRIPT}
+  ref={(node) => {
+    web = node;
+    if (node && !started) {
+      started = true;
+      setTimeout(() => void run(), 100);
+    }
+  }}
+  onLoad={() => {
+    loads += 1;
+  }}
+  onLoadStart={handleLoadStart}
+  onError={handleError}
+  onNavigationStateChange={(event) => navStates.push({ ...event })}
+  onProgress={(event) => progressEvents.push({ ...event })}
+  onPopup={(event) => {
+    popups.push(event);
+    openNavUrl(event.url, SOURCE_TAB_ID, {}, harnessExternalOpenDeps);
+  }}
+  onPopupWindow={(event) => popupWindows.push({ ...event })}
+  onCloseProbe={(event) => handleCloseProbeResult(SOURCE_TAB_ID, event)}
+  onVaultSavePrompt={(event) => vaultPrompts.push({ ...event })}
+  onVaultFillPrompt={(event) => vaultFillPrompts.push({ ...event })}
+  onVaultState={(event) => vaultStates.push({ ...event })}
+  onVaultError={(event) => vaultErrors.push({ ...event })}
+  onOpenInNewTab={(event) => {
+    newTabs.push(event);
+    openNavUrl(event.url, SOURCE_TAB_ID, { background: event.modifiers.command === true }, harnessExternalOpenDeps);
+  }}
+  onExternalNavigation={(event) => {
+    externalNavigations.push({ ...event });
+    requestExternalOpen(
+      event.url,
+      { tabId: SOURCE_TAB_ID, origin: event.origin ?? "" },
+      harnessExternalOpenDeps,
+    );
+  }}
+  onWebNotification={(event) => handleWebNotification(event, acknowledgeWebNotificationForHarness)}
+  onSitePermission={recordSitePermission}
+  onMessage={(event) => {
+    bridgeMessages.push(event.data);
+    handleBridgeMessage(event.data);
+  }}
+  onDownload={(event) => downloads.push({ ...event })}
+  onPdfSaved={(event) => pdfSavedEvents.push({ ...event })}
+  onPdfSaveFailed={(event) => pdfFailedEvents.push({ ...event })}
+      />
+  );
+}
+
+function PrivateProbeView() {
+  return (
+    <MyBroWebView
+      testID="private-web"
+      incognito
+      src={contentProbeUrl("incognito")}
+      // Sized past the degenerate-width capture refusal on purpose: the
+      // thumbnail probe's missing incognito file can then be attributed
+      // to the privacy gate alone. It unmounts seconds into the run.
+      style={{ width: 96, height: 64 }}
+      ref={(node) => {
+        privateWeb = node;
+      }}
+      onNavigationStateChange={(event) => privateNavStates.push({ ...event })}
+    />
+  );
+}
+
+function VaultInsecureProbeView() {
+  return (
+    <MyBroWebView
+      testID="vault-insecure-web"
+      html={"<!doctype html><html><body>insecure vault fixture</body></html>"}
+      baseUrl={VAULT_INSECURE_BASE}
+      style={{ width: 1, height: 1 }}
+      injectedJavaScriptBeforeContentLoaded={VAULT_CAPTURE_SCRIPT}
+      ref={(node) => {
+        vaultInsecureWeb = node;
+      }}
+      onLoad={() => {
+        vaultInsecureProbeLoads += 1;
+      }}
+      onMessage={(event) => bridgeMessages.push(event.data)}
+      onVaultSavePrompt={(event) => vaultPrompts.push({ ...event })}
+      onVaultFillPrompt={(event) => vaultFillPrompts.push({ ...event })}
+      onVaultState={(event) => vaultStates.push({ ...event })}
+      onVaultError={(event) => vaultErrors.push({ ...event })}
+    />
+  );
+}
+
+function VaultPrivateProbeView() {
+  return (
+    <MyBroWebView
+      testID="vault-private-web"
+      incognito
+      src={VAULT_PRIVATE_URL}
+      style={{ width: 1, height: 1 }}
+      injectedJavaScriptBeforeContentLoaded={VAULT_CAPTURE_SCRIPT}
+      ref={(node) => {
+        vaultPrivateWeb = node;
+      }}
+      onLoad={() => {
+        vaultPrivateProbeLoads += 1;
+      }}
+      onMessage={(event) => bridgeMessages.push(event.data)}
+      onVaultSavePrompt={(event) => vaultPrompts.push({ ...event })}
+      onVaultFillPrompt={(event) => vaultFillPrompts.push({ ...event })}
+      onVaultState={(event) => vaultStates.push({ ...event })}
+      onVaultError={(event) => vaultErrors.push({ ...event })}
+    />
+  );
+}
+
+function PermissionProbeView() {
+  return (
+    <MyBroWebView
+      testID="permission-memory-web"
+      src={DENIED_NOTIFICATION_URL}
+      style={{ width: 1, height: 1 }}
+      injectedJavaScriptBeforeContentLoaded={NOTIFICATION_SCRIPT}
+      sitePermissions={sitePermissionSnapshot()}
+      ref={(node) => {
+        permissionProbeWeb = node;
+      }}
+      onLoad={() => {
+        permissionProbeLoads += 1;
+      }}
+      onSitePermission={recordSitePermission}
+    />
+  );
+}
+
+function PrivatePermissionProbeView() {
+  return (
+    <MyBroWebView
+      testID="private-permission-memory-web"
+      incognito
+      src={PRIVATE_NOTIFICATION_URL}
+      style={{ width: 1, height: 1 }}
+      injectedJavaScriptBeforeContentLoaded={NOTIFICATION_SCRIPT}
+      sitePermissions={sitePermissionSnapshot()}
+      ref={(node) => {
+        privatePermissionWeb = node;
+      }}
+      onLoad={() => {
+        privatePermissionProbeLoads += 1;
+      }}
+      onSitePermission={recordPrivateSitePermission}
+    />
+  );
+}
+
+function ZoomFirstProbeView() {
+  return (
+    <MyBroWebView
+      testID="zoom-persistence-first-web"
+      src={zoomProbeUrl("first")}
+      style={{ width: 320, height: 90 }}
+      pageZoom={zoomFirstLevel()}
+      ref={(node) => {
+        zoomFirstWeb = node;
+      }}
+      onLoad={() => {
+        zoomFirstProbeLoads += 1;
+      }}
+    />
+  );
+}
+
+function ZoomSecondProbeView() {
+  return (
+    <MyBroWebView
+      testID="zoom-persistence-second-web"
+      src={zoomProbeUrl("second")}
+      style={{ width: 320, height: 90 }}
+      pageZoom={siteSettings().sites[ZOOM_ORIGIN]?.zoom ?? 1}
+      ref={(node) => {
+        zoomSecondWeb = node;
+      }}
+      onLoad={() => {
+        zoomSecondProbeLoads += 1;
+      }}
+    />
+  );
+}
+
 function Harness() {
   return (
     <View style={{ flex: 1, backgroundColor: "#ffffff" }}>
@@ -3554,177 +3751,28 @@ function Harness() {
         />
       )}
       {webviewsVisible() && (
-      <MyBroWebView
-        testID="phase2-web"
-        style={{ flex: 1 }}
-        html={harnessHtmlDocument()}
-        baseUrl={BASE}
-        pageZoom={zoom()}
-        sitePermissions={sitePermissionSnapshot()}
-        desktop={{ allowsBackForwardNavigationGestures: true }}
-        injectedJavaScriptBeforeContentLoaded={NAV_BRIDGE_SCRIPT + "\n" + VAULT_CAPTURE_SCRIPT + "\n" + GEOLOCATION_SCRIPT + "\n" + NOTIFICATION_SCRIPT}
-        ref={(node) => {
-          web = node;
-          if (node && !started) {
-            started = true;
-            setTimeout(() => void run(), 100);
-          }
-        }}
-        onLoad={() => {
-          loads += 1;
-        }}
-        onLoadStart={handleLoadStart}
-        onError={handleError}
-        onNavigationStateChange={(event) => navStates.push({ ...event })}
-        onProgress={(event) => progressEvents.push({ ...event })}
-        onPopup={(event) => {
-          popups.push(event);
-          openNavUrl(event.url, SOURCE_TAB_ID, {}, harnessExternalOpenDeps);
-        }}
-        onPopupWindow={(event) => popupWindows.push({ ...event })}
-        onCloseProbe={(event) => handleCloseProbeResult(SOURCE_TAB_ID, event)}
-        onVaultSavePrompt={(event) => vaultPrompts.push({ ...event })}
-        onVaultFillPrompt={(event) => vaultFillPrompts.push({ ...event })}
-        onVaultState={(event) => vaultStates.push({ ...event })}
-        onVaultError={(event) => vaultErrors.push({ ...event })}
-        onOpenInNewTab={(event) => {
-          newTabs.push(event);
-          openNavUrl(event.url, SOURCE_TAB_ID, { background: event.modifiers.command === true }, harnessExternalOpenDeps);
-        }}
-        onExternalNavigation={(event) => {
-          externalNavigations.push({ ...event });
-          requestExternalOpen(
-            event.url,
-            { tabId: SOURCE_TAB_ID, origin: event.origin ?? "" },
-            harnessExternalOpenDeps,
-          );
-        }}
-        onWebNotification={(event) => handleWebNotification(event, acknowledgeWebNotificationForHarness)}
-        onSitePermission={recordSitePermission}
-        onMessage={(event) => {
-          bridgeMessages.push(event.data);
-          handleBridgeMessage(event.data);
-        }}
-        onDownload={(event) => downloads.push({ ...event })}
-        onPdfSaved={(event) => pdfSavedEvents.push({ ...event })}
-        onPdfSaveFailed={(event) => pdfFailedEvents.push({ ...event })}
-      />
+      <MainProbeView />
       )}
       {webviewsVisible() && privateProbeVisible() && (
-        <MyBroWebView
-          testID="private-web"
-          incognito
-          src={contentProbeUrl("incognito")}
-          // Sized past the degenerate-width capture refusal on purpose: the
-          // thumbnail probe's missing incognito file can then be attributed
-          // to the privacy gate alone. It unmounts seconds into the run.
-          style={{ width: 96, height: 64 }}
-          ref={(node) => {
-            privateWeb = node;
-          }}
-          onNavigationStateChange={(event) => privateNavStates.push({ ...event })}
-        />
+        <PrivateProbeView />
       )}
       {vaultInsecureVisible() && (
-        <MyBroWebView
-          testID="vault-insecure-web"
-          html={"<!doctype html><html><body>insecure vault fixture</body></html>"}
-          baseUrl={VAULT_INSECURE_BASE}
-          style={{ width: 1, height: 1 }}
-          injectedJavaScriptBeforeContentLoaded={VAULT_CAPTURE_SCRIPT}
-          ref={(node) => {
-            vaultInsecureWeb = node;
-          }}
-          onLoad={() => {
-            vaultInsecureProbeLoads += 1;
-          }}
-          onMessage={(event) => bridgeMessages.push(event.data)}
-          onVaultSavePrompt={(event) => vaultPrompts.push({ ...event })}
-          onVaultFillPrompt={(event) => vaultFillPrompts.push({ ...event })}
-          onVaultState={(event) => vaultStates.push({ ...event })}
-          onVaultError={(event) => vaultErrors.push({ ...event })}
-        />
+        <VaultInsecureProbeView />
       )}
       {vaultPrivateVisible() && (
-        <MyBroWebView
-          testID="vault-private-web"
-          incognito
-          src={VAULT_PRIVATE_URL}
-          style={{ width: 1, height: 1 }}
-          injectedJavaScriptBeforeContentLoaded={VAULT_CAPTURE_SCRIPT}
-          ref={(node) => {
-            vaultPrivateWeb = node;
-          }}
-          onLoad={() => {
-            vaultPrivateProbeLoads += 1;
-          }}
-          onMessage={(event) => bridgeMessages.push(event.data)}
-          onVaultSavePrompt={(event) => vaultPrompts.push({ ...event })}
-          onVaultFillPrompt={(event) => vaultFillPrompts.push({ ...event })}
-          onVaultState={(event) => vaultStates.push({ ...event })}
-          onVaultError={(event) => vaultErrors.push({ ...event })}
-        />
+        <VaultPrivateProbeView />
       )}
       {permissionProbeVisible() && (
-        <MyBroWebView
-          testID="permission-memory-web"
-          src={DENIED_NOTIFICATION_URL}
-          style={{ width: 1, height: 1 }}
-          injectedJavaScriptBeforeContentLoaded={NOTIFICATION_SCRIPT}
-          sitePermissions={sitePermissionSnapshot()}
-          ref={(node) => {
-            permissionProbeWeb = node;
-          }}
-          onLoad={() => {
-            permissionProbeLoads += 1;
-          }}
-          onSitePermission={recordSitePermission}
-        />
+        <PermissionProbeView />
       )}
       {privatePermissionProbeVisible() && (
-        <MyBroWebView
-          testID="private-permission-memory-web"
-          incognito
-          src={PRIVATE_NOTIFICATION_URL}
-          style={{ width: 1, height: 1 }}
-          injectedJavaScriptBeforeContentLoaded={NOTIFICATION_SCRIPT}
-          sitePermissions={sitePermissionSnapshot()}
-          ref={(node) => {
-            privatePermissionWeb = node;
-          }}
-          onLoad={() => {
-            privatePermissionProbeLoads += 1;
-          }}
-          onSitePermission={recordPrivateSitePermission}
-        />
+        <PrivatePermissionProbeView />
       )}
       {zoomPersistenceVisible() && (
-        <MyBroWebView
-          testID="zoom-persistence-first-web"
-          src={zoomProbeUrl("first")}
-          style={{ width: 320, height: 90 }}
-          pageZoom={zoomFirstLevel()}
-          ref={(node) => {
-            zoomFirstWeb = node;
-          }}
-          onLoad={() => {
-            zoomFirstProbeLoads += 1;
-          }}
-        />
+        <ZoomFirstProbeView />
       )}
       {zoomSecondVisible() && (
-        <MyBroWebView
-          testID="zoom-persistence-second-web"
-          src={zoomProbeUrl("second")}
-          style={{ width: 320, height: 90 }}
-          pageZoom={siteSettings().sites[ZOOM_ORIGIN]?.zoom ?? 1}
-          ref={(node) => {
-            zoomSecondWeb = node;
-          }}
-          onLoad={() => {
-            zoomSecondProbeLoads += 1;
-          }}
-        />
+        <ZoomSecondProbeView />
       )}
       <InteractionProbeViews />
       {blankProbeMounted() && (
