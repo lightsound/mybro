@@ -294,3 +294,44 @@ melon調査で挙がったうち、採用しなかったが否定もしない候
 **測定された重要なcaveat**: ページ内の`window.scrollY`はscroll直後に変わるが、UI processのinteraction stateへ入るscroll位置は非同期に追従する。programmatic scrollと同じturnでcaptureしたMyBro harnessでは履歴は復元されてもscrollは0のままだった。1秒待ってcaptureすると240が復元された。したがってinteractionStateのscroll復元は役立つが「直前のscroll位置を保証する機構」ではない。既存のcontinuous scroll reporter + post-load `scrollTo`は残す。form inputはprobe/harnessとも復元されず、復元できるとは書かない。
 
 **証拠**: real webview harness(PHASE2 PASS)で、復元URL・3件履歴・back/forward可否・scrollY=240・load start/completion各1回・page3 fixture requestがsource+restoreの計2回(二重loadなし)・test user scriptがbefore/after各1回・content-blocking canary不到达・goBack/goForward・single-use consumption・corrupt fallback・incognito native refusal・file/HTML exclusionを確認した。headless/Rust testsはkey lifecycle、上限/破棄、privacy seam、永続化strip、wake/reopen prop配線を確認する。単一machine/loopback fixtureの証拠であり、全サイト・全macOS/WebKit版・再起動後復元・form復元を主張しない。
+
+## 2026-12-23: 大規模リファクタリング夜間作業の判断記録
+
+ユーザー指示「既存の負債をすべて解消したい。後方互換性は全無視でいいので、そういうのがあれば削除しておいて」に基づく夜間自律作業。以下の判断を下した。ユーザーレビューに委ねる。
+
+### 後方互換コードの削除(ユーザー明示)
+
+- **persist の v4 セッションマイグレーション削除**: v5 のみが現行 shape。旧形式のストアは読めず初期化される(fail-closed)。テストは削除ではなく新ポリシーへ書き換え。
+- **Rust extension store のレコードスキーママイグレーション削除**: serde default は後方互換機構だったので除去。現行スキーマのフィールドを欠くレコードは unreadable となり上書きもされない。**重要な判別**: ロード時に persisted active slot から `unsupported_features` を再計算する処理はマイグレーションではなく通貨性(forward-correctness — ブラウザ進化への追随)なので残置。この判別は `docs/agent/wkwebextension.md` にも記録した。
+
+### 分解の会計原則(正直な報告のため)
+
+抽出による分解は cyclomatic complexity を**保存する**(分配するだけで消えない)。夜間の正直な収支:
+
+- critical 件数 45 → 19、critical の cyclomatic 総量 724 → 270(-63%)
+- production(src/)の critical 28 → 2(残: `tree.ts strip` cycl 10, `vaultcapture.ts submitButton` cycl 10)
+- findings 総数は 506 → 546 に**増加** — 1つの cycl 47 orchestrator が 14 個の moderate phase 関数になる等、抽出は件数を増やす。件数ではなく critical mass と認知負荷で会計すべき
+- 総 cyclomatic は 3133 → 3026(分配が主で、ロジック削除は compat 除去分のみ)
+
+### NSH fragment はマウントされない(実測)
+
+分解中に `<>` fragment root を持つコンポーネントを書いたところ、ヘッドレスト probe アプリで**画面全体が一切レンダリングされない**ことを計測(fragment 内の子も fragment 外の兄弟も layout が null、画面空)。bundler は受理し vnode は構築されるためビルド時には沈黙する。全抽出コンポーネントは単一ルートに修正済み。実測は `docs/agent/nsh-webkit-platform.md` に記録。
+
+### カバレッジ配線の見送り(測定の正直さ)
+
+fallow の CRAP は推定カバレッジゼロのため実質 cyclomatic² として機能していた。`nsh test --coverage` の lcov を istanbul へ変換して配線を試みたが、(a) 関数 hit の二値カバレッジ(1回呼出=100%)になり CRAP を過度に美化する危険、(b) 変換器の loc 対応が未検証、(c) ゲートの意味が変わるためユーザー判断案件、の3理由で**今晩の導入は見送った**。変換の試行は破棄。検証を弱める変更にあたりうるため、夜間自律では判断しない。
+
+### インストーラ間重複は構造的必然
+
+geolocation/notificationshim/vaultcapture/webnav の各 installer は `.toString()` で直列化されて注入されるため、**自己完結性が強制**される。installer 間の boot/ユーティリティ重複は除去すると直列化 artifact が壊れるため、意図的設計として維持。重複のまま baseline に記録。
+
+### lexer 分解のパリティ証明
+
+webnav.test.ts の installer 走査 lexer(tokenize/declaredIdentifiers/freeIdentifiers)を分解するにあたり、新旧実装を4つの実 installer 直列化出力+敵対的入力(regex/division 曖昧性、エスケープ、入れ子関数、catch 束縛)でトークン一致を比較する使い捨て parity テストを実行・合格してから削除した。「動くはず」ではなく「出力が同一」と示すのがこのプロジェクトの分解証拠の水準。
+
+### 残存する負債(次の夜またはユーザー判断)
+
+- ハーネス critical 残: webextension harness(run 22/lifecycle 16/mutation 13x2), popup-matrix(focus 26/close 12), webview harness(Harness JSX 18/vaultProbes 15), mybro-webview.test(22), dnd-hittest(15/12) — 証拠インフラのため順序・タイミング保存の分解コストが高い。webview harness の orchestrator(cycl 47)は分解済み
+- webnav lexer 分解の残り critical(scanRegexLiteral/declareVarStatement 11 等)は字句走査の不可分複雑性に近い。これ以上の分割は指標遊戯の領域
+- store.ts の high 群(8件) — critical なし。分かりやすい受益があるもののみ抽出すべきだが未着手
+- favorites/tabs/browser-window の favicon 3重実装 — fallback glyph が微妙に異なる("?" vs "")ため挙動確定がユーザー判断
