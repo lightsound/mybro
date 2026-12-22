@@ -723,13 +723,10 @@ fn verify_post_kill_restart(extension_id: &str, zombie_key: Option<usize>, start
 /// and the next organic event re-enters through the ordinary wake ladder.
 fn schedule_post_reload_recovery(extension_id: &str, zombie_key: Option<usize>) {
     let extension_id = extension_id.to_owned();
-    let _ = dispatch2::DispatchQueue::main().after(
-        dispatch2::DispatchTime::NOW,
-        move || {
-            super::load_background_content(&extension_id);
-            schedule_post_reload_verification(&extension_id, zombie_key, true);
-        },
-    );
+    let _ = dispatch2::DispatchQueue::main().after(dispatch2::DispatchTime::NOW, move || {
+        super::load_background_content(&extension_id);
+        schedule_post_reload_verification(&extension_id, zombie_key, true);
+    });
 }
 
 fn schedule_post_reload_verification(
