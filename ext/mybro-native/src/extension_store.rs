@@ -112,10 +112,11 @@ pub struct ExtensionRecord {
     /// Optional host patterns listed at the latest consent, never granted.
     pub optional_host_patterns: Vec<String>,
     /// Declared extension surfaces this version of mybro does not present.
-    /// Version-1 records written before this field existed deserialize as an
-    /// empty vec and are recomputed from the persisted active package when the
-    /// store opens; the migration rewrite below makes that derivation durable.
-    #[serde(default)]
+    /// Required schema field: a record missing it is not a current record at
+    /// all, so the whole metadata file reads as corrupt rather than guessing
+    /// a value for it. The truthful list is recomputed from the persisted
+    /// active package every time the store opens, because the set describes
+    /// this browser build, not package bytes frozen at consent time.
     pub unsupported_features: Vec<String>,
     /// Unix seconds when the latest install/update consent was accepted.
     pub consent_timestamp: u64,
@@ -130,9 +131,9 @@ pub struct ExtensionRecord {
     #[prop(skip_none)]
     pub load_error: Option<String>,
     /// Install route: `"scoped"` (user-selected folder/zip, v1 policy) or
-    /// `"chrome"` (verified CRX, Chrome-compat policy). Records written
-    /// before this field existed are scoped.
-    #[serde(default = "default_route")]
+    /// `"chrome"` (verified CRX, Chrome-compat policy). Required schema
+    /// field; a record missing it reads as corrupt like any other
+    /// schema-incomplete row.
     pub route: String,
     /// CRX-verified Chrome extension id, chrome route only.
     #[serde(default)]
@@ -142,10 +143,6 @@ pub struct ExtensionRecord {
     #[serde(default)]
     #[prop(skip_none)]
     pub zip_sha256: Option<String>,
-}
-
-fn default_route() -> String {
-    "scoped".to_owned()
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -270,10 +267,7 @@ impl ExtensionStore {
         if metadata_error.is_none() {
             // The unsupported-surface list describes the current browser, not
             // package bytes that can be trusted to mean the same thing forever.
-            // Recompute it from the persisted active slot at every open. This
-            // doubles as the migration for records written before the field
-            // existed: serde first loads them as empty, and a successful
-            // revalidation replaces that placeholder with the truthful list.
+            // Recompute it from the persisted active slot at every open.
             // If the package cannot be revalidated, the persisted value is
             // left untouched; startup loading reports that package failure
             // independently instead of inventing declarations here.
@@ -775,7 +769,11 @@ mod tests {
     }
 
     #[test]
-    fn legacy_records_without_declarations_load_and_recompute_from_the_package() {
+    fn stale_declarations_are_recomputed_from_the_package_at_open() {
+        // the currency path: a current-schema record whose persisted
+        // unsupported-feature list no longer matches the installed package
+        // is corrected at open, because the truthful list describes this
+        // browser build rather than bytes frozen at consent time
         let root = tempfile::tempdir().unwrap();
         let store_root = root.path().join("Extensions");
         let id = "01234567-89ab-cdef-0123-456789abcdef";
@@ -783,13 +781,13 @@ mod tests {
         fs::create_dir_all(&slot).unwrap();
         fs::write(
             slot.join("manifest.json"),
-            r#"{"manifest_version":3,"name":"Legacy","version":"1.0","permissions":["storage"],"action":{},"commands":{}}"#,
+            r#"{"manifest_version":3,"name":"Stale","version":"1.0","permissions":["storage"],"action":{},"commands":{}}"#,
         )
         .unwrap();
         fs::write(
             store_root.join("extensions.json"),
             format!(
-                r#"{{"version":1,"extensions":[{{"id":"{id}","name":"Legacy","version":"1.0","enabled":true,"sourceKind":"folder","activeSlot":1,"requiredPermissions":["storage"],"requiredHostPatterns":[],"optionalPermissions":[],"optionalHostPatterns":[],"consentTimestamp":10,"installedAt":10,"updatedAt":10,"treeHash":"hash"}}]}}"#
+                r#"{{"version":1,"extensions":[{{"id":"{id}","name":"Stale","version":"1.0","enabled":true,"sourceKind":"folder","activeSlot":1,"requiredPermissions":["storage"],"requiredHostPatterns":[],"optionalPermissions":[],"optionalHostPatterns":[],"unsupportedFeatures":[],"consentTimestamp":10,"installedAt":10,"updatedAt":10,"treeHash":"hash","route":"scoped"}}]}}"#
             ),
         )
         .unwrap();
@@ -810,7 +808,10 @@ mod tests {
     }
 
     #[test]
-    fn legacy_records_with_unrevalidateable_packages_keep_the_empty_placeholder() {
+    fn unrevalidateable_packages_keep_their_persisted_declarations() {
+        // when the active slot can no longer be validated there is nothing
+        // truthful to recompute, so the persisted list is left exactly as it
+        // was; startup loading reports the package failure independently
         let root = tempfile::tempdir().unwrap();
         let store_root = root.path().join("Extensions");
         fs::create_dir_all(&store_root).unwrap();
@@ -818,7 +819,7 @@ mod tests {
         fs::write(
             store_root.join("extensions.json"),
             format!(
-                r#"{{"version":1,"extensions":[{{"id":"{id}","name":"Legacy","version":"1.0","enabled":true,"sourceKind":"folder","activeSlot":1,"requiredPermissions":["storage"],"requiredHostPatterns":[],"optionalPermissions":[],"optionalHostPatterns":[],"consentTimestamp":10,"installedAt":10,"updatedAt":10,"treeHash":"hash"}}]}}"#
+                r#"{{"version":1,"extensions":[{{"id":"{id}","name":"Stale","version":"1.0","enabled":true,"sourceKind":"folder","activeSlot":1,"requiredPermissions":["storage"],"requiredHostPatterns":[],"optionalPermissions":[],"optionalHostPatterns":[],"unsupportedFeatures":["bogus surface"],"consentTimestamp":10,"installedAt":10,"updatedAt":10,"treeHash":"hash","route":"scoped"}}]}}"#
             ),
         )
         .unwrap();
@@ -826,7 +827,39 @@ mod tests {
         let store = ExtensionStore::open(store_root.clone()).unwrap();
         let records = store.records().unwrap();
         assert_eq!(records.len(), 1);
-        assert!(records[0].unsupported_features.is_empty());
+        assert_eq!(
+            records[0].unsupported_features,
+            vec!["bogus surface".to_owned()]
+        );
+    }
+
+    #[test]
+    fn records_missing_current_schema_fields_are_unreadable() {
+        // there is no schema migration: a record written before
+        // unsupportedFeatures/route existed is not a current record, so the
+        // metadata file reads as corrupt — never overwritten, never
+        // half-loaded — exactly like any other unreadable payload
+        let root = tempfile::tempdir().unwrap();
+        let store_root = root.path().join("Extensions");
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let slot = store_root.join("packages").join(id).join("slot-1");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(
+            slot.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Legacy","version":"1.0","permissions":["storage"],"action":{},"commands":{}}"#,
+        )
+        .unwrap();
+        let original = format!(
+            r#"{{"version":1,"extensions":[{{"id":"{id}","name":"Legacy","version":"1.0","enabled":true,"sourceKind":"folder","activeSlot":1,"requiredPermissions":["storage"],"requiredHostPatterns":[],"optionalPermissions":[],"optionalHostPatterns":[],"consentTimestamp":10,"installedAt":10,"updatedAt":10,"treeHash":"hash"}}]}}"#
+        );
+        fs::write(store_root.join("extensions.json"), &original).unwrap();
+
+        let store = ExtensionStore::open(store_root.clone()).unwrap();
+        assert!(store.records().unwrap_err().contains("could not be read"));
+        assert_eq!(
+            fs::read_to_string(store_root.join("extensions.json")).unwrap(),
+            original
+        );
     }
 
     #[test]
