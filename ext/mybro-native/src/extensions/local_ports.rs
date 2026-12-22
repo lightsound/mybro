@@ -687,9 +687,19 @@ fn verify_post_kill_restart(extension_id: &str, zombie_key: Option<usize>, start
             super::context_lifecycle::reload_extension_for_recovery(&extension_id)
         };
         match result {
-            Ok(()) => log_port(&format!(
-                "post-kill verify {extension_id}: full context reload completed"
-            )),
+            Ok(()) => {
+                log_port(&format!(
+                    "post-kill verify {extension_id}: full context reload completed"
+                ));
+                // The reload does not reliably auto-start the background
+                // content: round 6 recorded a run where total silence
+                // followed the reload — no handshake, no trace line, the
+                // extension dead until some unrelated future event. Whether
+                // WebKit auto-starts is not ours to depend on, so the chain
+                // triggers the load explicitly and keeps one bounded
+                // verification alive instead of abandoning the extension.
+                schedule_post_reload_recovery(&extension_id, zombie_key);
+            }
             Err(error) => {
                 log_port(&format!(
                     "post-kill verify {extension_id}: full context reload failed: {error}"
@@ -702,6 +712,69 @@ fn verify_post_kill_restart(extension_id: &str, zombie_key: Option<usize>, start
             }
         }
     });
+}
+
+/// After the full context reload, the boot is given two bounded chances:
+/// an immediate load verified at the usual boundary, then — because the
+/// first attempt can itself land inside the wrong-process race window the
+/// reload was meant to escape — one re-load and a final verification. The
+/// chain never escalates back into a full reload (the cooldown already owns
+/// that decision) and never loops: exhaustion is a measured terminal state,
+/// and the next organic event re-enters through the ordinary wake ladder.
+fn schedule_post_reload_recovery(extension_id: &str, zombie_key: Option<usize>) {
+    let extension_id = extension_id.to_owned();
+    let _ = dispatch2::DispatchQueue::main().after(
+        dispatch2::DispatchTime::NOW,
+        move || {
+            super::load_background_content(&extension_id);
+            schedule_post_reload_verification(&extension_id, zombie_key, true);
+        },
+    );
+}
+
+fn schedule_post_reload_verification(
+    extension_id: &str,
+    zombie_key: Option<usize>,
+    retry_left: bool,
+) {
+    let extension_id = extension_id.to_owned();
+    let _ = dispatch2::DispatchQueue::main().after(
+        dispatch2::DispatchTime::NOW.time(POST_KILL_VERIFY_NS),
+        move || verify_post_reload_boot(&extension_id, zombie_key, retry_left),
+    );
+}
+
+fn verify_post_reload_boot(extension_id: &str, zombie_key: Option<usize>, retry_left: bool) {
+    let current_worker = live_worker_key(extension_id);
+    let replacement_connected = match zombie_key {
+        Some(zombie_key) => current_worker.is_some_and(|key| key != zombie_key),
+        None => current_worker.is_some(),
+    };
+    if replacement_connected {
+        log_port(&format!(
+            "post-reload verify {extension_id}: replacement connected, recovery complete"
+        ));
+        native_channel::log_measurement(serde_json::json!({
+            "kind": "worker-recovery-reload-booted",
+            "extensionId": extension_id,
+        }));
+        return;
+    }
+    if retry_left {
+        log_port(&format!(
+            "post-reload verify {extension_id}: no worker after first load, retrying once"
+        ));
+        super::load_background_content(extension_id);
+        schedule_post_reload_verification(extension_id, zombie_key, false);
+        return;
+    }
+    log_port(&format!(
+        "post-reload verify {extension_id}: no worker after bounded retry, recovery exhausted"
+    ));
+    native_channel::log_measurement(serde_json::json!({
+        "kind": "worker-recovery-exhausted",
+        "extensionId": extension_id,
+    }));
 }
 
 fn enqueue_worker_event(extension_id: &str, envelope: serde_json::Value) {
