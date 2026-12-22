@@ -829,7 +829,14 @@ pub(super) fn worker_channel_ready(key: usize, extension_id: &str) {
 }
 
 fn live_worker_key(extension_id: &str) -> Option<usize> {
-    native_channel::find_channel(extension_id, Some("worker"))
+    // Never a scan of the channel table: zombie generations keep their
+    // entries open indefinitely, so any iteration-order pick among the
+    // worker-role entries is a coin flip against liveness — measured in the
+    // round-7 press-wake run, where the post-kill verification declared "no
+    // replacement" while the replacement was actively dispatching messages
+    // on a resurrected channel the scan could not even see. Only the newest
+    // handshake identifies the live generation.
+    native_channel::current_worker_key(extension_id)
 }
 
 /// Handles the shim's runtime.connect: finds the extension's contexts
@@ -869,7 +876,16 @@ pub(super) fn connect(
                     key,
                     key == opener,
                     channel_listening(key, receiver_event),
-                    Some(key) == worker_key,
+                    // Every worker-role channel is excluded by role, never by
+                    // comparison against the current key: superseded worker
+                    // generations keep their entries open indefinitely and
+                    // their last listener report still claims the receiver
+                    // events, so a key comparison alone would deliver
+                    // connects into corpses — the measured fixed7 shape,
+                    // where a page's connect reached the broker and was
+                    // never delivered. The live worker joins as a receiver
+                    // through the wake path's own flush, not this scan.
+                    native_channel::channel_role(key).as_deref() == Some("worker"),
                     native_channel::channel_listeners_settled(key),
                 )
             })

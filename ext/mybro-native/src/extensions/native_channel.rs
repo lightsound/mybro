@@ -60,6 +60,18 @@ struct ChannelState {
 
 thread_local! {
     static CHANNELS: RefCell<HashMap<usize, ChannelState>> = RefCell::new(HashMap::new());
+    /// The channel key of each extension's current worker generation: the
+    /// channel the newest worker handshake arrived on. This is the only
+    /// honest worker identity — WebKit can evaluate a replacement worker in
+    /// a surviving process where it rides a previous generation's still-open
+    /// port rather than a freshly connected one (measured in the round-7
+    /// press-wake run: the post-kill in-place boot handshook on the
+    /// install-generation's channel key, which a naive scan of the channel
+    /// table can never distinguish from the accumulated zombie entries of
+    /// dead generations). Zombie channels never close, so the table holds
+    /// one worker-role entry per dead generation and any iteration-order
+    /// pick among them is a coin flip against liveness.
+    static CURRENT_WORKER: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
     /// Event envelopes for ports WebKit connected but whose shim handshake
     /// has not arrived yet. The tag needed by the client's foreign-collision
     /// filter exists only in that handshake; sending before it would make
@@ -178,6 +190,13 @@ pub(super) fn channel_has_listener(key: usize, event: &str) -> bool {
     })
 }
 
+/// The channel's handshaken role, if any. Role is generation identity, not
+/// liveness: a superseded worker generation's entry keeps `Some("worker")`
+/// until the port itself disconnects, which in the zombie shape is never.
+pub(super) fn channel_role(key: usize) -> Option<String> {
+    CHANNELS.with(|slot| slot.borrow().get(&key).and_then(|state| state.role.clone()))
+}
+
 /// Pushes an event envelope to one channel: the shim's event dispatch reads
 /// the `events` array, single-envelope-per-send (batching is a latency
 /// tradeoff the spike does not need). False when the channel is gone.
@@ -209,16 +228,12 @@ pub(super) fn send_event_on_channel(key: usize, envelope: serde_json::Value) -> 
 
 /// The channel key of this extension's live context of one role, if
 /// connected — the worker lookup the broker's wake decision is built on.
-pub(super) fn find_channel(extension_id: &str, role: Option<&str>) -> Option<usize> {
-    CHANNELS.with(|slot| {
-        slot.borrow().iter().find_map(|(key, state)| {
-            if state.extension_id == extension_id && state.role.as_deref() == role {
-                Some(*key)
-            } else {
-                None
-            }
-        })
-    })
+/// The current worker generation's channel key: the channel the newest
+/// worker handshake arrived on, cleared when that channel genuinely
+/// disconnects. Unlike a table scan this never resolves to a superseded
+/// generation's zombie entry, because only a live evaluation can handshake.
+pub(super) fn current_worker_key(extension_id: &str) -> Option<usize> {
+    CURRENT_WORKER.with(|slot| slot.borrow().get(extension_id).copied())
 }
 
 pub(super) fn channels_of_extension(extension_id: &str) -> Vec<usize> {
@@ -354,17 +369,23 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
             if role == "worker"
                 && let Some(extension_id) = extension_id.as_deref()
             {
+                CURRENT_WORKER.with(|slot| {
+                    slot.borrow_mut().insert(extension_id.to_owned(), key);
+                });
                 // A new worker generation supersedes every older worker
-                // channel of the same extension. WebKit's zombie window keeps
-                // a dead generation's process — and so its message port —
-                // alive indefinitely, and without this sweep the broker's
-                // live_worker_key can resolve to the corpse: measured in
-                // run17's press-wake leg, where the pressed notification's
-                // clicked/stateChanged events were pushed into the previous
-                // generation's never-closed channel and vanished, the wake
-                // path never engaging because a "live" worker key existed.
+                // channel of the same extension. The sweep adjudicates the
+                // older generation's ports dead — but the channel entries
+                // themselves stay: WebKit's zombie window keeps a dead
+                // generation's process — and so its message port — alive
+                // indefinitely, and a replacement evaluated in that
+                // surviving process can ride the older port again (measured
+                // in the round-7 press-wake run, where the post-kill boot
+                // handshook on the install generation's swept key and was
+                // invisible to every verification because the entry was
+                // gone). Worker identity comes from CURRENT_WORKER instead
+                // of a table scan, so the retained corpses are inert.
                 let stale = CHANNELS.with(|slot| {
-                    let mut borrowed = slot.borrow_mut();
+                    let borrowed = slot.borrow();
                     let stale: Vec<usize> = borrowed
                         .iter()
                         .filter_map(|(other_key, state)| {
@@ -375,7 +396,6 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                         })
                         .collect();
                     for other_key in &stale {
-                        borrowed.remove(other_key);
                         PENDING_CHANNEL_EVENTS.with(|slot| {
                             slot.borrow_mut().remove(other_key);
                         });
@@ -659,6 +679,12 @@ fn detach_channel(key: usize) {
     });
     CHANNELS.with(|slot| {
         if let Some(state) = slot.borrow_mut().remove(&key) {
+            CURRENT_WORKER.with(|slot| {
+                let mut borrowed = slot.borrow_mut();
+                if borrowed.get(&state.extension_id) == Some(&key) {
+                    borrowed.remove(&state.extension_id);
+                }
+            });
             log_channel(serde_json::json!({
                 "kind": "disconnect",
                 "extensionId": state.extension_id,
