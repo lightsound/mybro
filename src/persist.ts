@@ -5,7 +5,7 @@ import { Storage, batch } from "nsh";
 import type { DockAreaLayout } from "nsh/base";
 import {
   TabEntity, Space, ClosedTab, tabs, spaces, booted, closedStack,
-  newId, newOrder, seedOrderSeq, ensureNodeIds, tabIdOf, tabOwners,
+  newId, newOrder, seedOrderSeq, ensureNodeIds, tabIdOf, tabOwners, CLOSED_TAB_CAP,
 } from "./state";
 import { walkNodes } from "./tree";
 import {
@@ -24,7 +24,6 @@ import { cleanupOrphanThumbnails } from "./thumbnails";
 const SAVE_KEY_V4 = "mybro-state-v4";
 export const SAVE_KEY_V5 = "mybro-state-v5";
 const CLOSED_KEY = "mybro-closed-v1";
-const CLOSED_CAP = 25;
 
 export interface PersistedV4Space {
   id: string;
@@ -202,9 +201,22 @@ function currentSessionSnapshot(): PersistedV5 {
 
 let saveTimer: any = null;
 
+// Closed entries persist only the user-visible reopen metadata. The
+// interactionStateKey correlation is session-only native-registry metadata
+// and is stripped here even if a runtime entry carries it.
+export function persistentClosedTabs(entries: ClosedTab[]): ClosedTab[] {
+  return entries.map((entry) => ({
+    url: entry.url,
+    title: entry.title,
+    favicon: entry.favicon,
+    order: entry.order,
+    spaceId: entry.spaceId,
+  }));
+}
+
 function writeSessionSave() {
   Storage.setItem(SAVE_KEY_V5, JSON.stringify(currentSessionSnapshot()));
-  Storage.setItem(CLOSED_KEY, JSON.stringify(closedStack()));
+  Storage.setItem(CLOSED_KEY, JSON.stringify(persistentClosedTabs(closedStack())));
 }
 
 export function saveNow() {
@@ -241,9 +253,11 @@ async function loadClosedStack(): Promise<ClosedTab[]> {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((c: any) => c && typeof c.url === "string")
-      .slice(-CLOSED_CAP) as ClosedTab[];
+    return persistentClosedTabs(
+      parsed
+        .filter((c: any) => c && typeof c.url === "string")
+        .slice(-CLOSED_TAB_CAP) as ClosedTab[],
+    );
   } catch {
     return [];
   }

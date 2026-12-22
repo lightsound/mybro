@@ -159,7 +159,11 @@ export interface ClosedTab {
   favicon: string;
   order: number;
   spaceId: string;
+  // session-only native registry correlation id, never persisted: the state
+  // itself stays in Rust memory and is not represented here
+  interactionStateKey?: string;
 }
+export const CLOSED_TAB_CAP = 25;
 export const closedStack = signal<ClosedTab[]>([]);
 
 // tab activation order across the app, most recent first. closeTab focuses

@@ -32,9 +32,14 @@ import {
   captureThumbnailNow, clearTabWoken, readThumbnailDataUrl, tabWokenPending, thumbnailCaptureAllowed,
 } from "../thumbnails";
 import type { BrowserWindowModel, WindowId } from "../windows";
+import { consumeReopenedInteractionStateKey } from "../interactionstates";
 
 function permissionSnapshotForTab(incognito: boolean) {
   return incognito ? {} : sitePermissionSnapshot();
+}
+
+function interactionStateKeyForMount(tabId: string): string | undefined {
+  return tabWokenPending(tabId) ? tabId : consumeReopenedInteractionStateKey(tabId);
 }
 // address bar input refs by tab id
 export const addrRefs = new Map<string, any>();
@@ -889,6 +894,10 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
   });
 
   const t0 = tab();
+  // Creation-time restore correlation. A waking sleeping tab keeps its entity
+  // id, so its key is that id while the wake marker is live. A reopened closed
+  // tab gets a fresh entity id and consumes its one-time correlation here.
+  const interactionStateKey = interactionStateKeyForMount(tabId);
   let rootRef!: any;
   return (
     <View
@@ -1050,6 +1059,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
           browserActive={focusedActiveTabId(win.id) === tabId}
           browserOrder={tab()?.order ?? Number.MAX_SAFE_INTEGER}
           browserCreationToken={extensionTabCreationToken(tabId)}
+          interactionStateKey={interactionStateKey}
           onLoadStart={() => {
             hoverUrl.set(null);
             loadProgress.set(0);

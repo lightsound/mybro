@@ -233,6 +233,12 @@ impl NativeComponent for MyBroWebView {
                 // are meaningless (a tab cannot be re-correlated) but harmless.
                 state.props.browser_creation_token = prop_string(value);
             }
+            "interactionStateKey" => {
+                // Creation-time restore correlation only. The initial load
+                // consumes it exactly once, so a later src/html reload cannot
+                // apply the same session state twice.
+                state.props.interaction_state_key = prop_string(value);
+            }
             "html" => {
                 state.props.html = prop_string(value);
                 // Setting HTML loads it immediately. Removing it intentionally
@@ -262,6 +268,35 @@ impl NativeComponent for MyBroWebView {
     fn command(&mut self, name: &str, args: &JsonValue) {
         let mut state = self.state.borrow_mut();
         if name == "browserClose" {
+            // Capture before committing the browser-model close. The command
+            // is deliberately not queued behind deferred initialization: a
+            // view without a live WKWebView has no interaction state yet.
+            let close_key = args.get("interactionStateKey").and_then(|key| key.as_str());
+            if let Some(pending_key) = state.props.interaction_state_key.take() {
+                // A creation-time correlation that teardown reached before the
+                // initial load must not strand an unreachable registry entry.
+                // The same tab id remains reachable through the close/sleep
+                // lifecycle itself; a reopened tab's different fresh id does not.
+                if close_key != Some(pending_key.as_str()) {
+                    super::interaction_state::discard_interaction_state(Some(&pending_key));
+                }
+            }
+            if let Some(key) = close_key {
+                if state.props.incognito {
+                    log::warn!(
+                        "mybro/webview: ignored interaction-state capture of an incognito webview"
+                    );
+                } else if let Some(web) = state.web.clone() {
+                    let capture_allowed =
+                        super::interaction_state::interaction_state_capture_allowed(
+                            &super::navigation_state::web_url(&web),
+                            state.handler.html_source_loaded() || state.props.html.is_some(),
+                        );
+                    if capture_allowed {
+                        super::interaction_state::capture_web_state(&web, key);
+                    }
+                }
+            }
             state.close_browser_tab();
             return;
         }

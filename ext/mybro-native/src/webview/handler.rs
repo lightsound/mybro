@@ -84,6 +84,14 @@ pub(super) struct MyBroWebIvars {
     /// decisions. Incognito components consult only the session half.
     pub(super) site_permissions: SitePermissions,
     navigation: Cell<Option<usize>>,
+    /// Whether the committed document is still the browser-supplied HTML
+    /// string. The declarative html prop alone cannot represent this because
+    /// removing that prop intentionally does not navigate away.
+    html_source_loaded: Cell<bool>,
+    /// Identity of the navigation object returned by the HTML-string load
+    /// until that navigation commits or settles. It is object identity only,
+    /// never navigation or page data.
+    html_navigation: Cell<Option<usize>>,
     /// Response policies that converted a navigation into a download.
     downloading: RefCell<HashSet<usize>>,
     /// The last navigation state this webview emitted; KVO reports every
@@ -699,6 +707,14 @@ define_class!(
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn did_start(&self, web: &AnyObject, navigation: Option<&AnyObject>) {
+            if let Some(navigation) = navigation
+                && self.ivars().html_navigation.get() != Some(download_key(navigation))
+            {
+                // A different main-frame navigation supersedes any HTML-string
+                // load that had not committed yet. The html-source flag itself
+                // is cleared only when that replacement actually commits.
+                self.ivars().html_navigation.set(None);
+            }
             self.ivars().evaluations.navigated();
             self.ivars().geolocation.reset_for_navigation();
             self.ivars().notifications.reset_for_navigation(&self.ivars().cx);
@@ -712,7 +728,15 @@ define_class!(
         /// already contain a provisional target before this callback, so the
         /// vault samples it here and stores exact-origin identity itself.
         #[unsafe(method(webView:didCommitNavigation:))]
-        fn did_commit(&self, web: &AnyObject, _navigation: Option<&AnyObject>) {
+        fn did_commit(&self, web: &AnyObject, navigation: Option<&AnyObject>) {
+            if let Some(navigation) = navigation {
+                let key = download_key(navigation);
+                let was_html_navigation = self.ivars().html_navigation.get() == Some(key);
+                self.ivars().html_navigation.set(None);
+                if !was_html_navigation {
+                    self.ivars().html_source_loaded.set(false);
+                }
+            }
             self.ivars().vault.note_committed_url(&web_url(web));
         }
 
@@ -734,7 +758,11 @@ define_class!(
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web: &AnyObject, navigation: Option<&AnyObject>) {
             if let Some(navigation) = navigation {
-                self.ivars().downloading.borrow_mut().remove(&download_key(navigation));
+                let key = download_key(navigation);
+                if self.ivars().html_navigation.get() == Some(key) {
+                    self.ivars().html_navigation.set(None);
+                }
+                self.ivars().downloading.borrow_mut().remove(&key);
             }
             self.ivars().cx.emit("load", navigation_state(web, false, self.ivars().prewarm_adopted.get()));
             self.emit_navigation_state(web, false);
@@ -776,6 +804,8 @@ impl MyBroWebHandler {
             downloads,
             site_permissions: site_permissions.clone(),
             navigation: Cell::new(None),
+            html_source_loaded: Cell::new(false),
+            html_navigation: Cell::new(None),
             downloading: RefCell::new(HashSet::new()),
             last_navigation_state: RefCell::new(None),
             last_progress: Cell::new(None),
@@ -794,6 +824,27 @@ impl MyBroWebHandler {
         });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Marks the document source as browser-supplied HTML and remembers only
+    /// the identity of that load's navigation so its own commit does not
+    /// clear the marker. The next different committed main-frame document does.
+    pub(super) fn note_html_source_load(&self, navigation: Option<&AnyObject>) {
+        self.ivars().html_source_loaded.set(true);
+        self.ivars()
+            .html_navigation
+            .set(navigation.map(download_key));
+    }
+
+    /// An explicit URL load supersedes any still-uncommitted HTML load, but
+    /// the html-source marker remains true until the URL document commits:
+    /// during the transition the visible document can still be the HTML one.
+    pub(super) fn note_url_source_load(&self) {
+        self.ivars().html_navigation.set(None);
+    }
+
+    pub(super) fn html_source_loaded(&self) -> bool {
+        self.ivars().html_source_loaded.get()
     }
 
     /// Emits a navigation state only when its observable payload changed.
@@ -946,6 +997,11 @@ impl MyBroWebHandler {
         error: &NSError,
         provisional: bool,
     ) {
+        if let Some(navigation) = navigation
+            && self.ivars().html_navigation.get() == Some(download_key(navigation))
+        {
+            self.ivars().html_navigation.set(None);
+        }
         let downloading = navigation.is_some_and(|navigation| {
             self.ivars()
                 .downloading

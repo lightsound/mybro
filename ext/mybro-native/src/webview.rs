@@ -16,6 +16,7 @@ mod filter_convert;
 mod geolocation;
 mod handler;
 mod input;
+pub(crate) mod interaction_state;
 mod lifecycle;
 mod loading;
 mod media_capture;
@@ -75,6 +76,10 @@ struct Props {
     /// creation-time prop. Consumed when the tab registers: only the exact
     /// webview carrying it completes WebKit's parked completion.
     browser_creation_token: Option<String>,
+    /// The one-time native registry key of a wake/reopen interaction state.
+    /// Consumed by the initial source load only; it is a correlation id, not
+    /// session data, and no state bytes ever enter props or events.
+    interaction_state_key: Option<String>,
 }
 
 impl Default for Props {
@@ -95,6 +100,7 @@ impl Default for Props {
             browser_active: false,
             browser_order: f64::INFINITY,
             browser_creation_token: None,
+            interaction_state_key: None,
         }
     }
 }

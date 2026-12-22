@@ -172,6 +172,7 @@ impl WebState {
             }
             "load" => {
                 if let Some(src) = args.get("src").and_then(|src| src.as_str()) {
+                    self.handler.note_url_source_load();
                     self.handler.mark_shell_file_load(src);
                     load_with_headers(&web, src, args.get("headers"));
                 }

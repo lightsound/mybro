@@ -314,3 +314,50 @@ test("a private tab created through the command palette mounts an incognito nati
   expect(name).toBe("mybro/webview");
   expect(props.incognito).toBe(true);
 }, 30000);
+
+// one awake tab plus one sleeping tab outside the center layout: pressing the
+// sleeping row exercises the real activateTab → wakeTab → ViewportPanel mount path
+function sleepingTabSeed() {
+  const base = singleTabSeed() as any;
+  base.tabs.sleepy = tab("sleepy", "https://sleeping.example", "Sleepy", { sleeping: true, order: 2 });
+  return base;
+}
+
+test("a real wake passes the sleeping tab id as the native interaction-state key", async () => {
+  const app = await openSeeded(sleepingTabSeed());
+  await app.waitFor("id:win:main:tab-row:sleepy");
+  expect(nativeWebview(app, "webview-t1").props.interactionStateKey).toBeUndefined();
+
+  await app.press("id:win:main:tab-row:sleepy");
+  await app.waitUntil(() => app.count("id:webview-sleepy") === 1);
+
+  const { props } = nativeWebview(app, "webview-sleepy");
+  expect(props.interactionStateKey).toBe("sleepy");
+  expect(props.src).toBe("https://sleeping.example");
+}, 30000);
+
+test("close then reopen passes the closed tab id once as the native interaction-state key", async () => {
+  const app = await open("./App.tsx", {
+    width: 1200,
+    height: 800,
+    platform: "macos",
+    storage: v5StorageOf(singleTabSeed()),
+    clock: {},
+  });
+  await app.wait(1200);
+
+  // close protection is asynchronous even headless; the manual clock keeps its
+  // timeout deterministic while the committed close runs through the real path
+  await app.keyboard.press("mod+w");
+  await app.waitUntil(() => app.count("id:webview-t1") === 0, { timeout: 7000 });
+
+  await app.keyboard.press("mod+shift+t");
+  await app.waitUntil(() => collectWebviewTestIds(app.layoutTree()).length === 1, { timeout: 7000 });
+  const [host] = collectWebviewTestIds(app.layoutTree());
+  expect(host).toBeTruthy();
+  expect(host).not.toBe("webview-t1");
+
+  const { props } = nativeWebview(app, host);
+  expect(props.src).toBe("https://a.example");
+  expect(props.interactionStateKey).toBe("t1");
+}, 30000);

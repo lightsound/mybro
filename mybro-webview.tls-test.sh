@@ -13,6 +13,9 @@ mybro_real_harness_lock_acquire
 # Release builds ignore this variable. This is evidence of the post-policy
 # fill pipeline, not evidence that a user completed Touch ID.
 export MYBRO_VAULT_TEST_OWNER_AUTH_ACCEPT=1
+# Harness-only corrupt-state seed: the native module still inserts fixed
+# invalid bytes itself; no session-state bytes ever cross the JS boundary.
+export MYBRO_WEBVIEW_TEST_INTERACTION_STATE=1
 
 PORT=18443
 TMPDIR_TLS=$(mktemp -d /tmp/mybro-webview-tls.XXXXXX)
@@ -51,6 +54,7 @@ EOF
 cat >"$TMPDIR_TLS/probe_server.py" <<'PYPROBE'
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
+import html
 import json
 import threading
 import time
@@ -205,6 +209,19 @@ vault_frame_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>m
 
 vault_submit_html = b"""<!doctype html><html><head><meta charset="utf-8"><title>mybro vault submit target</title></head><body>vault submit complete</body></html>"""
 
+def interaction_html(page, token):
+    safe_page = html.escape(page, quote=True)
+    safe_token = html.escape(token, quote=True)
+    blocked_image = ""
+    if token:
+        blocked_image = f'<img src="http://localhost:18080/mybro-content-blocking-selftest/v1/pixel.png?itoken={safe_token}" alt="" style="width:1px;height:1px">'
+    return f"""<!doctype html><html><head><meta charset="utf-8"><title>mybro interaction {safe_page}</title></head><body>
+{blocked_image}
+<div style="height:2200px">interaction fixture page {safe_page}</div>
+<input id="interaction-input" autocomplete="off">
+<script>window.interactionFixturePage = {json.dumps(page)};</script>
+</body></html>""".encode()
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -230,6 +247,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(200, notification_html, "text/html; charset=utf-8")
         elif path == "/thumb":
             self.send_bytes(200, thumb_html, "text/html; charset=utf-8")
+        elif path == "/interaction":
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            page = query.get("page", ["1"])[0]
+            token = query.get("itoken", [""])[0]
+            self.send_bytes(200, interaction_html(page, token), "text/html; charset=utf-8")
         elif path == "/vault-login":
             self.send_bytes(200, vault_login_html, "text/html; charset=utf-8")
         elif path == "/vault-heuristic":

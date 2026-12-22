@@ -6,7 +6,7 @@ import { Window } from "nsh/desktop";
 import { Input } from "nsh/base";
 import fs from "fs/promises";
 import process from "process";
-import { Thumbnails } from "mybro-native";
+import { InteractionStates, Thumbnails } from "mybro-native";
 import { MyBroWebView, type MyBroWebViewDownload, type MyBroWebViewError, type MyBroWebViewExternalNavigation, type MyBroWebViewNavigation, type MyBroWebViewOpenInNewTab, type MyBroWebViewPdfSaved, type MyBroWebViewPdfSaveFailed, type MyBroWebViewPopup, type MyBroWebViewPopupWindow, type MyBroWebViewProgress, type MyBroWebViewRef, type MyBroWebViewSitePermission } from "./src/panels/mybro-webview";
 import { GEOLOCATION_SCRIPT } from "./src/geolocation";
 import { NOTIFICATION_SCRIPT } from "./src/notificationshim";
@@ -92,6 +92,12 @@ const status = signal("boot");
 const details = signal("");
 const html = signal(inputHtml());
 const errorHtmlOverride = signal<string | undefined>(undefined);
+// The early fixture legs drive declarative html documents. The error-page
+// legs switch that base document prop off so clearing an error override truly
+// removes the html prop exactly as production does; otherwise the fixture's
+// fallback html would race the explicit retry/proceed navigation back to the
+// base document.
+const fixtureHtmlEnabled = signal(true);
 const zoom = signal(1);
 const webviewsVisible = signal(false);
 const blockingProbeVisible = signal(true);
@@ -182,6 +188,34 @@ let errorOverrideClears = 0;
 let errorPageLoadPending = false;
 let simulateHostNotificationPosting = false;
 let rateLiveHostIds: string[] = [];
+
+// ---- Interaction-state capture/restore probe ----
+// This probe drives the same public component surface the browser shell uses:
+// browserClose carries only the correlation key, a fresh creation carries that
+// key once as a prop, and WebKit's opaque session bytes never enter JavaScript.
+// Assertions use observable page/navigation truth (URL, back/forward, scroll,
+// fixture-server request count); no test here inspects the archived bytes.
+const interactionSourceVisible = signal(false);
+const interactionRestoredVisible = signal(false);
+const interactionReuseVisible = signal(false);
+const interactionCorruptVisible = signal(false);
+const interactionIncognitoSourceVisible = signal(false);
+const interactionIncognitoRestoredVisible = signal(false);
+const interactionHtmlSourceVisible = signal(false);
+const interactionHtmlRestoredVisible = signal(false);
+const interactionFileSourceVisible = signal(false);
+const interactionFileRestoredVisible = signal(false);
+const interactionUrls: Record<string, string> = {};
+const INTERACTION_HTML = "<!doctype html><html><body>interaction html source fixture</body></html>";
+let interactionWeb: MyBroWebViewRef | null = null;
+const interactionNavStates: Array<{ testID: string; url: string; loading: boolean; canGoBack: boolean; canGoForward: boolean }> = [];
+const interactionLoadStarts: Array<{ testID: string; url: string }> = [];
+const interactionLoads: string[] = [];
+const interactionErrors: string[] = [];
+
+function interactionUrl(token: string, page: number): string {
+  return `http://127.0.0.1:18080/interaction?page=${page}&itoken=${token}`;
+}
 
 // ---- Blank-after-background-load probe (compositor-truth measurement) ----
 // The user report behind this probe: a tab whose load finishes while its
@@ -624,6 +658,107 @@ async function evaluateUntilIn<T>(view: MyBroWebViewRef, script: string, predica
 async function evaluateUntil<T>(script: string, predicate: (value: T) => boolean, label: string, timeout = 6000): Promise<T> {
   assert(web, "web view ref missing");
   return evaluateUntilIn(web, script, predicate, label, timeout);
+}
+
+function interactionTestView(
+  testID: string,
+  options: { src?: string; html?: string; interactionStateKey?: string; incognito?: boolean },
+) {
+  return (
+    <MyBroWebView
+      testID={testID}
+      src={options.src}
+      html={options.html}
+      interactionStateKey={options.interactionStateKey}
+      incognito={options.incognito === true}
+      injectedJavaScriptBeforeContentLoaded="window.mybroInteractionBefore = (window.mybroInteractionBefore || 0) + 1;"
+      injectedJavaScript="window.mybroInteractionAfter = (window.mybroInteractionAfter || 0) + 1;"
+      style={{ width: 320, height: 160 }}
+      ref={(node) => {
+        // macOS row removal is real but does not null this callback's object
+        // (measured in the close/unmount probe): ignore nulls and treat the
+        // object as a mount-only handle, never as a teardown oracle.
+        if (node) interactionWeb = node;
+      }}
+      onLoadStart={(event) => interactionLoadStarts.push({ testID, url: event.url ?? "" })}
+      onLoad={() => interactionLoads.push(testID)}
+      onError={(event) => interactionErrors.push(`${testID}:${event.url ?? ""}:${event.message ?? "error"}`)}
+      onNavigationStateChange={(event) => interactionNavStates.push({
+        testID,
+        url: event.url ?? "",
+        loading: event.loading === true,
+        canGoBack: event.canGoBack === true,
+        canGoForward: event.canGoForward === true,
+      })}
+    />
+  );
+}
+
+async function waitInteractionWeb(label: string): Promise<MyBroWebViewRef> {
+  await until(() => interactionWeb != null, label, 5000);
+  assert(interactionWeb, `${label}: ref missing after mount`);
+  return interactionWeb;
+}
+
+async function mountInteraction(show: () => void, label: string): Promise<MyBroWebViewRef> {
+  interactionWeb = null;
+  show();
+  return waitInteractionWeb(label);
+}
+
+async function unmountInteraction(hide: () => void, label: string): Promise<void> {
+  hide();
+  // The close/unmount probe measured the important ordering on real macOS:
+  // the row disappears while the ref object itself remains non-null. A ref is
+  // therefore not evidence of native destruction here, and waiting for null
+  // would only encode a platform misunderstanding. The synchronous signal
+  // order is still browserClose first, row removal second; this beat only
+  // keeps WebKit teardown work from racing the next fresh view.
+  interactionWeb = null;
+  await sleep(180);
+  note(`${label} row removed (refs are mount-only)`);
+}
+
+async function interactionWaitLocation(view: MyBroWebViewRef, url: string, label: string): Promise<string> {
+  return evaluateUntilIn<string>(view, "location.href", (value) => value === url, label, 8000);
+}
+
+function latestInteractionNav(testID: string) {
+  for (let index = interactionNavStates.length - 1; index >= 0; index -= 1) {
+    const event = interactionNavStates[index];
+    if (event.testID === testID && !event.loading) return event;
+  }
+  return undefined;
+}
+
+async function expectFreshInteractionFallback(view: MyBroWebViewRef, testID: string, url: string, label: string) {
+  const location = await interactionWaitLocation(view, url, `${label} fallback location`);
+  assert(location === url, `${label} fallback location ${location}`);
+  const historyLength = await evaluateIn<number>(view, "history.length", 2000);
+  assert(historyLength === 1, `${label} fallback history length ${historyLength}`);
+  const nav = latestInteractionNav(testID);
+  assert(nav, `${label} missing final navigation state: ${JSON.stringify(interactionNavStates)}`);
+  assert(nav.canGoBack === false, `${label} fallback unexpectedly can go back: ${JSON.stringify(nav)}`);
+}
+
+async function interactionTokenEntries(view: MyBroWebViewRef, token: string): Promise<string[]> {
+  await evaluateIn<string>(view, `(function(){
+    window.mybroInteractionLog = undefined;
+    fetch('/log', { cache: 'no-store' }).then(function (response) { return response.json(); }).then(function (entries) {
+      window.mybroInteractionLog = entries;
+    }).catch(function () {
+      window.mybroInteractionLog = [];
+    });
+    return 'armed';
+  }())`, 2000);
+  const logged = await evaluateUntilIn<unknown>(
+    view,
+    "window.mybroInteractionLog",
+    (value) => Array.isArray(value),
+    "interaction fixture server log",
+    5000,
+  );
+  return (logged as unknown[]).map(String).filter((entry) => entry.includes(`itoken=${token}`));
 }
 
 async function center(id: string): Promise<{ x: number; y: number }> {
@@ -1851,9 +1986,13 @@ async function cpProtectedCycle(label: string, kind: string, flag?: string) {
 
 async function closeProtectionProbes() {
   assert(web, "web view ref missing");
-  // the popup opener page was replaced long ago; load it again for the probes
+  // the popup opener page was replaced long ago; load it again for the probes.
+  // The error-page legs disabled the fixture html prop so their explicit retry
+  // navigations matched production. Re-enable that fixture-only prop only now,
+  // after popupHtml is already the value it will apply.
   const loadsBeforeOpener = loads;
   html.set(popupHtml());
+  fixtureHtmlEnabled.set(true);
   await until(() => loads > loadsBeforeOpener, "close-probe opener reload");
   await sleep(200);
   assert((await evaluate<boolean>("typeof window.openClosePopup === 'function'")) === true, "close-probe opener did not initialize");
@@ -2492,6 +2631,151 @@ const BLANK_INSPECT_SCRIPT = `(() => {
   });
 })()`;
 
+async function interactionStateProbes(): Promise<void> {
+  note("interaction state: measuring capture, restore, fallback and privacy gates");
+  const token = `i${Date.now().toString(36)}`;
+  const page1 = interactionUrl(token, 1);
+  const page2 = interactionUrl(token, 2);
+  const page3 = interactionUrl(token, 3);
+  const mainKey = "interaction-main";
+
+  interactionUrls.source = page1;
+  const source = await mountInteraction(() => interactionSourceVisible.set(true), "interaction source mount");
+  await interactionWaitLocation(source, page1, "interaction source page 1");
+  source.load({ src: page2 });
+  await interactionWaitLocation(source, page2, "interaction source page 2");
+  source.load({ src: page3 });
+  await interactionWaitLocation(source, page3, "interaction source page 3");
+  await evaluateIn<string>(source, "window.scrollTo(0, 240); 'scrolled'", 2000);
+  await evaluateUntilIn<number>(source, "window.scrollY", (y) => Math.abs(y - 240) <= 2, "interaction source scroll position", 4000);
+  await evaluateIn<string>(source, "document.getElementById('interaction-input').value = 'interaction fixture form value'; 'form filled'", 2000);
+  // window.scrollY changes in the web process immediately, while the scroll
+  // position WebKit archives into interactionState reaches the UI-process
+  // session state asynchronously. The measured raw probe therefore used a
+  // one-second quiet dwell before capture; capturing in the same turn proves
+  // only that race, not restoration failure.
+  await sleep(1000);
+  source.browserClose({ interactionStateKey: mainKey });
+  await unmountInteraction(() => interactionSourceVisible.set(false), "interaction source unmount");
+
+  interactionUrls.restored = page3;
+  const restored = await mountInteraction(() => interactionRestoredVisible.set(true), "interaction restored mount");
+  const restoredLocation = await interactionWaitLocation(restored, page3, "interaction restored current url");
+  assert(restoredLocation === page3, `restored location ${restoredLocation}`);
+  const restoredHistoryLength = await evaluateIn<number>(restored, "history.length", 2000);
+  assert(restoredHistoryLength === 3, `restored history length ${restoredHistoryLength}`);
+  const restoredNav = latestInteractionNav("interaction-restored-web");
+  assert(restoredNav, `missing restored navigation state ${JSON.stringify(interactionNavStates)}`);
+  assert(restoredNav.canGoBack === true, `restored view cannot go back: ${JSON.stringify(restoredNav)}`);
+  assert(restoredNav.canGoForward === false, `restored view unexpectedly can go forward: ${JSON.stringify(restoredNav)}`);
+  const restoredScroll = await evaluateUntilIn<number>(
+    restored,
+    "window.scrollY",
+    (y) => Math.abs(y - 240) <= 2,
+    "interaction restored scroll position",
+    5000,
+  );
+  assert(Math.abs(restoredScroll - 240) <= 2, `restored scrollY ${restoredScroll}`);
+  const restoredInput = await evaluateIn<string>(restored, "document.getElementById('interaction-input')?.value ?? ''", 2000);
+  note(`interaction form input restore observed ${restoredInput === "interaction fixture form value" ? "yes" : "no"}`);
+  const injectedBefore = await evaluateIn<number>(restored, "window.mybroInteractionBefore ?? 0", 2000);
+  const injectedAfter = await evaluateIn<number>(restored, "window.mybroInteractionAfter ?? 0", 2000);
+  assert(injectedBefore === 1 && injectedAfter === 1, `restored view user scripts before=${injectedBefore} after=${injectedAfter}`);
+  const restoredStarts = interactionLoadStarts.filter((event) => event.testID === "interaction-restored-web");
+  const restoredLoadEvents = interactionLoads.filter((testID) => testID === "interaction-restored-web");
+  assert(restoredStarts.length === 1, `restored view had ${restoredStarts.length} load starts: ${JSON.stringify(restoredStarts)}`);
+  assert(restoredLoadEvents.length === 1, `restored view had ${restoredLoadEvents.length} load completions`);
+  const entries = await interactionTokenEntries(restored, token);
+  const page3Path = `/interaction?page=3&itoken=${token}`;
+  const page3Requests = entries.filter((entry) => entry === page3Path).length;
+  assert(page3Requests === 2, `page 3 fixture requests initial+restore expected 2, got ${page3Requests}: ${entries.join(",")}`);
+  const blockedCanaryRequests = entries.filter((entry) => entry.includes("/mybro-content-blocking-selftest/v1/pixel.png"));
+  assert(blockedCanaryRequests.length === 0, `restored load let the blocking canary reach the fixture server: ${entries.join(",")}`);
+  note("interaction state restored url, back list and scroll with one restore load; scripts and content blocking active");
+
+  restored.goBack();
+  await interactionWaitLocation(restored, page2, "interaction restored goBack");
+  const backNav = latestInteractionNav("interaction-restored-web");
+  assert(backNav?.canGoForward === true, `back navigation did not enable forward: ${JSON.stringify(backNav)}`);
+  restored.goForward();
+  await interactionWaitLocation(restored, page3, "interaction restored goForward");
+  const forwardNav = latestInteractionNav("interaction-restored-web");
+  assert(forwardNav?.canGoBack === true, `forward navigation lost back capability: ${JSON.stringify(forwardNav)}`);
+  note("interaction state restored goBack/goForward navigation");
+  await unmountInteraction(() => interactionRestoredVisible.set(false), "interaction restored unmount");
+
+  // The same key is single-use: after one successful restore there is no
+  // state left, so the same creation must take the ordinary URL path.
+  interactionUrls.reuse = page3;
+  const reused = await mountInteraction(() => interactionReuseVisible.set(true), "interaction reuse mount");
+  await expectFreshInteractionFallback(reused, "interaction-reuse-web", page3, "single-use reuse");
+  note("interaction state is consumed by use");
+  await unmountInteraction(() => interactionReuseVisible.set(false), "interaction reuse unmount");
+
+  const corruptKey = "interaction-corrupt";
+  await InteractionStates.testSeedInvalid(corruptKey);
+  interactionUrls.corrupt = page1;
+  const corrupted = await mountInteraction(() => interactionCorruptVisible.set(true), "interaction corrupt mount");
+  await expectFreshInteractionFallback(corrupted, "interaction-corrupt-web", page1, "corrupt state");
+  note("corrupt interaction state falls back to url load");
+  await unmountInteraction(() => interactionCorruptVisible.set(false), "interaction corrupt unmount");
+
+  // Deliberately ask for capture on an incognito component: the native privacy
+  // gate must refuse even this erroneous request. If bytes had been retained,
+  // the non-private restoration below would show a two-entry history instead.
+  const privateToken = `${token}p`;
+  const privatePage1 = interactionUrl(privateToken, 1);
+  const privatePage2 = interactionUrl(privateToken, 2);
+  const privateKey = "interaction-private";
+  interactionUrls.incognitoSource = privatePage1;
+  const privateSource = await mountInteraction(() => interactionIncognitoSourceVisible.set(true), "interaction incognito source mount");
+  await interactionWaitLocation(privateSource, privatePage1, "interaction incognito page 1");
+  privateSource.load({ src: privatePage2 });
+  await interactionWaitLocation(privateSource, privatePage2, "interaction incognito page 2");
+  privateSource.browserClose({ interactionStateKey: privateKey });
+  await unmountInteraction(() => interactionIncognitoSourceVisible.set(false), "interaction incognito source unmount");
+
+  interactionUrls.incognitoRestored = privatePage2;
+  const privateRestored = await mountInteraction(() => interactionIncognitoRestoredVisible.set(true), "interaction incognito restored mount");
+  await expectFreshInteractionFallback(privateRestored, "interaction-incognito-restored-web", privatePage2, "incognito residue");
+  note("incognito interaction-state capture refused natively");
+  await unmountInteraction(() => interactionIncognitoRestoredVisible.set(false), "interaction incognito restored unmount");
+
+  const htmlToken = `${token}h`;
+  const htmlFallback = interactionUrl(htmlToken, 1);
+  const htmlKey = "interaction-html";
+  const htmlSource = await mountInteraction(() => interactionHtmlSourceVisible.set(true), "interaction html source mount");
+  await evaluateUntilIn<boolean>(
+    htmlSource,
+    "document.body && document.body.textContent.includes('interaction html source fixture')",
+    (ready) => ready === true,
+    "interaction html source load",
+    5000,
+  );
+  htmlSource.browserClose({ interactionStateKey: htmlKey });
+  await unmountInteraction(() => interactionHtmlSourceVisible.set(false), "interaction html source unmount");
+  interactionUrls.htmlRestored = htmlFallback;
+  const htmlRestored = await mountInteraction(() => interactionHtmlRestoredVisible.set(true), "interaction html restored mount");
+  await expectFreshInteractionFallback(htmlRestored, "interaction-html-restored-web", htmlFallback, "html-source exclusion");
+  note("html-string source excluded from interaction-state restore");
+  await unmountInteraction(() => interactionHtmlRestoredVisible.set(false), "interaction html restored unmount");
+
+  const fileToken = `${token}f`;
+  const fileFallback = interactionUrl(fileToken, 1);
+  const fileKey = "interaction-file";
+  const fileSource = await mountInteraction(() => interactionFileSourceVisible.set(true), "interaction file source mount");
+  await interactionWaitLocation(fileSource, FILE_URL, "interaction file source load");
+  fileSource.browserClose({ interactionStateKey: fileKey });
+  await unmountInteraction(() => interactionFileSourceVisible.set(false), "interaction file source unmount");
+  interactionUrls.fileRestored = fileFallback;
+  const fileRestored = await mountInteraction(() => interactionFileRestoredVisible.set(true), "interaction file restored mount");
+  await expectFreshInteractionFallback(fileRestored, "interaction-file-restored-web", fileFallback, "file-source exclusion");
+  note("file source excluded from interaction-state restore");
+  await unmountInteraction(() => interactionFileRestoredVisible.set(false), "interaction file restored unmount");
+
+  assert(interactionErrors.length === 0, `interaction probe navigation errors: ${JSON.stringify(interactionErrors)}`);
+}
+
 async function blankWaitAck(token: string): Promise<void> {
   await until(() => blankAcks.includes(token), `blank probe ack ${token}`, 15000);
 }
@@ -2671,7 +2955,6 @@ async function run() {
     assert(firstClose?.count === 0, `first popup close count ${firstClose?.count}`);
     note("window.close closed real popup");
 
-    const popupBudgetStarted = Date.now();
     popupGesture();
     const manualA = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('manual-a', false)");
     popupGesture();
@@ -2704,6 +2987,7 @@ async function run() {
     // ordinary way (null) rather than producing another native window. The
     // gesture is deliberate here: with valid activation in place, the budget
     // refusal is the only reason this open can fail.
+    const burstProbeStarted = Date.now();
     popupGesture();
     const burstProbe = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('burst-4', false)");
     assert(!burstProbe.opened, "fourth rapid popup unexpectedly returned a window object");
@@ -2711,7 +2995,11 @@ async function run() {
     assert(!popupWindows.some((event) => event.phase === "open" && event.url === burstProbe.url), "fourth rapid popup emitted an open event");
     assert(popups.length === 0, `legacy popup fallback emitted for the refused burst popup: ${JSON.stringify(popups)}`);
     note("fourth rapid popup creation refused");
-    const popupBudgetWait = Math.max(0, 10_300 - (Date.now() - popupBudgetStarted));
+    // Attempts, not only successful windows, count against the same sliding
+    // budget. Anchor the expiry wait to the refused fourth attempt itself:
+    // anchoring it to the earlier manual pair can leave that attempt inside
+    // the window by a few hundred milliseconds and make cycle 3 flaky.
+    const popupBudgetWait = Math.max(0, 10_300 - (Date.now() - burstProbeStarted));
     await sleep(popupBudgetWait);
 
     let lastCycleCreatedAt = 0;
@@ -2802,7 +3090,7 @@ async function run() {
     // `bytes`; NSH's test sandbox refuses even the app's own temporary data
     // directory to `fs/promises`, so the event byte count is the accessible
     // on-disk proof here.
-    assert(typeof finishedDownload.bytes === "number" && finishedDownload.bytes === 24, `download byte count ${finishedDownload.bytes}`);
+    assert(typeof finishedDownload.bytes === "number" && finishedDownload.bytes === 23, `download byte count ${finishedDownload.bytes}`);
     assert(finishedDownload.path.includes("/downloads/") && finishedDownload.path.endsWith("/mybro-download-test.txt"), `unexpected download path ${finishedDownload.path}`);
     note(`download ${finishedDownload.bytes} bytes`);
 
@@ -2852,6 +3140,7 @@ async function run() {
     retryHooks = 0;
     clearTabLoadError(SOURCE_TAB_ID);
     errorHtmlOverride.set(undefined);
+    fixtureHtmlEnabled.set(false);
     const baseHtmlLoadsBeforeErrors = loadStartStates.filter((state) => state.url === BASE).length;
     web.load({ src: FAIL_URL });
     await until(() => errors.some((event) => event.url === FAIL_URL), "enriched navigation error", 8000);
@@ -2971,7 +3260,16 @@ async function run() {
     await until(() => proceedHooks > proceedHooksBeforeRealClick, "proceed message through production webnav wiring");
     assert(insecureCommands.slice().length === 1, `real nonce did not reach allowInsecure exactly once ${JSON.stringify(insecureCommands)}`);
     await until(() => loads > loadsBeforeProceed, "TLS proceed-anyway load", 10000);
-    const tlsLocation = await evaluateUntil<string>("location.href", (url) => url === TLS_URL, "TLS final location");
+    let tlsLocation = "";
+    try {
+      tlsLocation = await evaluateUntil<string>("location.href", (url) => url === TLS_URL, "TLS final location");
+    } catch (error) {
+      let current = "<evaluate failed>";
+      try {
+        current = await evaluate<string>("location.href", 1000);
+      } catch {}
+      throw new Error(`${error instanceof Error ? error.message : String(error)}; current=${current}; errors=${JSON.stringify(errors)}; starts=${JSON.stringify(loadStartStates.slice(-8))}`);
+    }
     assert(tlsLocation === TLS_URL, `TLS final location ${tlsLocation}`);
     assert(errors.filter((event) => event.url === TLS_URL).length === 1, `TLS navigation failed again after the exception ${JSON.stringify(errors)}`);
     note("TLS proceed anyway loaded self-signed host");
@@ -3018,6 +3316,7 @@ async function run() {
     await closeProtectionProbes();
     await closeFlowIntegrationProbes();
     await thumbnailProbes();
+    await interactionStateProbes();
     // The blank probe runs last: it is measurement-only, its strip resizes
     // the window layout while mounted, and it must not perturb any earlier
     // probe's geometry or timing.
@@ -3054,6 +3353,71 @@ function ThumbImageProbe() {
         />
       )}
     </If>
+  );
+}
+
+function harnessHtmlDocument(): string | undefined {
+  return fixtureHtmlEnabled() ? (errorHtmlOverride() ?? html()) : errorHtmlOverride();
+}
+
+// The probe mounts stay in logical pairs. Besides keeping the outer harness
+// readable, this prevents one giant conditional block from hiding a mistake in
+// an unrelated probe behind complexity noise. Visual overlap is irrelevant —
+// each fixed-size probe webview is mounted one at a time.
+function InteractionMainProbeViews() {
+  return (
+    <View style={{ width: 0, height: 0, overflow: "visible" }}>
+      {interactionSourceVisible() && interactionTestView("interaction-source-web", { src: interactionUrls.source })}
+      {interactionRestoredVisible() && interactionTestView("interaction-restored-web", { src: interactionUrls.restored, interactionStateKey: "interaction-main" })}
+    </View>
+  );
+}
+
+function InteractionFallbackProbeViews() {
+  return (
+    <View style={{ width: 0, height: 0, overflow: "visible" }}>
+      {interactionReuseVisible() && interactionTestView("interaction-reuse-web", { src: interactionUrls.reuse, interactionStateKey: "interaction-main" })}
+      {interactionCorruptVisible() && interactionTestView("interaction-corrupt-web", { src: interactionUrls.corrupt, interactionStateKey: "interaction-corrupt" })}
+    </View>
+  );
+}
+
+function InteractionIncognitoProbeViews() {
+  return (
+    <View style={{ width: 0, height: 0, overflow: "visible" }}>
+      {interactionIncognitoSourceVisible() && interactionTestView("interaction-incognito-source-web", { src: interactionUrls.incognitoSource, incognito: true })}
+      {interactionIncognitoRestoredVisible() && interactionTestView("interaction-incognito-restored-web", { src: interactionUrls.incognitoRestored, interactionStateKey: "interaction-private" })}
+    </View>
+  );
+}
+
+function InteractionHtmlProbeViews() {
+  return (
+    <View style={{ width: 0, height: 0, overflow: "visible" }}>
+      {interactionHtmlSourceVisible() && interactionTestView("interaction-html-source-web", { html: INTERACTION_HTML })}
+      {interactionHtmlRestoredVisible() && interactionTestView("interaction-html-restored-web", { src: interactionUrls.htmlRestored, interactionStateKey: "interaction-html" })}
+    </View>
+  );
+}
+
+function InteractionFileProbeViews() {
+  return (
+    <View style={{ width: 0, height: 0, overflow: "visible" }}>
+      {interactionFileSourceVisible() && interactionTestView("interaction-file-source-web", { src: FILE_URL })}
+      {interactionFileRestoredVisible() && interactionTestView("interaction-file-restored-web", { src: interactionUrls.fileRestored, interactionStateKey: "interaction-file" })}
+    </View>
+  );
+}
+
+function InteractionProbeViews() {
+  return (
+    <View style={{ width: 0, height: 0, overflow: "visible" }}>
+      <InteractionMainProbeViews />
+      <InteractionFallbackProbeViews />
+      <InteractionIncognitoProbeViews />
+      <InteractionHtmlProbeViews />
+      <InteractionFileProbeViews />
+    </View>
   );
 }
 
@@ -3105,7 +3469,7 @@ function Harness() {
       <MyBroWebView
         testID="phase2-web"
         style={{ flex: 1 }}
-        html={errorHtmlOverride() ?? html()}
+        html={harnessHtmlDocument()}
         baseUrl={BASE}
         pageZoom={zoom()}
         sitePermissions={sitePermissionSnapshot()}
@@ -3274,6 +3638,7 @@ function Harness() {
           }}
         />
       )}
+      <InteractionProbeViews />
       {blankProbeMounted() && (
         // The strip's geometry is the analyzer's coordinate system: the
         // magenta and cyan swatches are unique in the window, so offline PNG

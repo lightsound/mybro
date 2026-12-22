@@ -6,7 +6,7 @@ import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInse
 import {
   TabEntity, Space, TabKind, TabLoadError, tabs, tabLoadErrors, spaces, booted,
   isIncognitoTab, panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisibleInSpace, panelsOptionsForSpace, awakeKeysOfSpace, TOOL_PANELS, newTabLoadErrorNonce,
-  closedStack, touchTabMru, forgetTabMru, mruFocusCandidate,
+  closedStack, touchTabMru, forgetTabMru, mruFocusCandidate, CLOSED_TAB_CAP,
 } from "./state";
 import {
   browserPanelKeysInLayout, claimTabInWindow, ensureMainBrowserWindow, focusOwningWindow, forgetIncognitoWindowResidence, isTabOwnedElsewhere,
@@ -26,6 +26,9 @@ import { signalBrowserClose, webRefs } from "./webrefs";
 import {
   captureThumbnailNow, clearTabWoken, noteTabPatchForWake, removeThumbnail,
 } from "./thumbnails";
+import {
+  consumeReopenedInteractionStateKey, discardInteractionStates, rememberReopenedInteractionState,
+} from "./interactionstates";
 import type { DockAreaLayout } from "nsh/base";
 
 // consumers keep a single import site: the domain modules re-export through here
@@ -446,17 +449,39 @@ function focusMruAfterClose(closedId: string, wasActive: boolean, windowId: Wind
 
 function rememberClosedTab(t: TabEntity) {
   if (t.incognito) return;
-  closedStack.set([...closedStack().slice(-24), { url: t.url, title: t.title, favicon: t.favicon, order: t.order, spaceId: t.spaceId }]);
+  const entry = {
+    url: t.url,
+    title: t.title,
+    favicon: t.favicon,
+    order: t.order,
+    spaceId: t.spaceId,
+    // session-only correlation into the native registry; persist.ts strips it
+    interactionStateKey: t.id,
+  };
+  const next = [...closedStack(), entry];
+  const evicted = next.slice(0, Math.max(0, next.length - CLOSED_TAB_CAP));
+  closedStack.set(next.slice(-CLOSED_TAB_CAP));
+  discardInteractionStates(evicted.map((closed) => closed.interactionStateKey));
+}
+
+function normalTabEntity(id: string): TabEntity | null {
+  const t = tabs()[id];
+  return t && t.kind === "normal" ? t : null;
 }
 
 function closeableNormalTab(id: string): TabEntity | null {
-  const t = tabs()[id];
-  if (!t || t.kind !== "normal") return null;
-  signalBrowserClose(id);
+  const t = normalTabEntity(id);
+  if (!t) return null;
+  signalBrowserClose(id, !isIncognitoTab(t));
   return t;
 }
 
-function deleteTabEntity(id: string) {
+function deleteTabEntity(id: string, preserveInteractionState = false) {
+  // If this entity was created by reopenClosedTab but died before its first
+  // viewport mount consumed the correlation, the captured state is still
+  // named after the older closed tab. Nothing can reach that key through the
+  // new entity id, so entity death must discard it too.
+  const unrestoredReopenKey = consumeReopenedInteractionStateKey(id);
   const m = { ...tabs() };
   delete m[id];
   tabs.set(m);
@@ -464,27 +489,35 @@ function deleteTabEntity(id: string) {
   // entity death is the single file-teardown choke point: close, favorite
   // duplicate swallowing and favorite removal all end here. the native side
   // additionally invalidates in-flight captures so a racing completion
-  // cannot recreate the file after this.
+  // cannot recreate the file after this. The interaction-state key is the
+  // same lifecycle boundary except for a normal close, whose state is handed
+  // to the closed-stack entry rememberClosedTab writes immediately after.
   removeThumbnail(id);
   clearTabWoken(id);
+  if (!preserveInteractionState) discardInteractionStates([id]);
+  discardInteractionStates([unrestoredReopenKey]);
 }
 
 // entity teardown once a closing normal tab's panel is already out of the
 // layout: closeTab removes the panel itself, the dock UI's remove path has
 // DockArea do it — both end here so the closed stack and the runtime
 // bookkeeping never diverge
-export function finalizeClosedTab(id: string) {
-  const t = closeableNormalTab(id);
+function finalizeClosedTabAfterSignal(id: string, signalClose: boolean) {
+  const t = signalClose ? closeableNormalTab(id) : normalTabEntity(id);
   if (!t) return;
   batch(() => {
     forgetTabMru(id);
     clearTabMedia(id);
     clearTabLoadError(id);
     releaseTabOwnership(id);
-    deleteTabEntity(id);
+    deleteTabEntity(id, !isIncognitoTab(t));
     rememberClosedTab(t);
     scheduleSave();
   });
+}
+
+export function finalizeClosedTab(id: string) {
+  finalizeClosedTabAfterSignal(id, true);
 }
 
 export function closeTab(id: string) {
@@ -498,7 +531,10 @@ export function closeTab(id: string) {
   const wasActive = hostWindow ? panelOnScreenInWindow(hostWindow.layout(), key, hostWindow) : false;
   batch(() => {
     removePanelFromWindowLayouts(key);
-    finalizeClosedTab(id);
+    // closeTab already sent the synchronous close/capture signal above, while
+    // the live webview was guaranteed to exist. The shared finalize path must
+    // not send a second browserClose or capture over the first one.
+    finalizeClosedTabAfterSignal(id, false);
     focusMruAfterClose(id, wasActive, hostWindowId);
   });
 }
@@ -523,6 +559,7 @@ export function reopenClosedTab(windowId: WindowId): string | null {
   };
   batch(() => {
     closedStack.set(stack.slice(0, -1));
+    if (c.interactionStateKey) rememberReopenedInteractionState(id, c.interactionStateKey);
     tabs.set({ ...tabs(), [id]: ent });
     recordVisit(id, c.url, c.title, ent.spaceId);
     openTabInGroup(id, windowId, targetGroupId(windowId));
@@ -547,7 +584,7 @@ export function sleepTab(id: string) {
   // every teardown signal. sleep deliberately does not wait for the async
   // snapshot: an immediate re-wake may show the previous debounced capture.
   captureThumbnailNow(id);
-  signalBrowserClose(id);
+  signalBrowserClose(id, !isIncognitoTab(t));
   batch(() => {
     detachTabFromWindows(id);
     clearTabWoken(id);
@@ -1248,7 +1285,12 @@ export function reorderSpaces(spaceId: string, insertIndex: number) {
 // the duplicate path swallows the entity entirely instead, where a capture
 // could only race its own deletion.
 function captureBeforeFavoriteTeardown(dup: TabEntity | undefined, id: string) {
-  if (!dup) captureThumbnailNow(id);
+  const surviving = !dup;
+  if (surviving) captureThumbnailNow(id);
+  // Favorite conversion removes the live webview into the same sleep state a
+  // surviving favorite later wakes from. A duplicate swallow is entity death
+  // instead, so it closes without retaining restorable state.
+  signalBrowserClose(id, surviving && !isIncognitoTab(tabs()[id]));
 }
 
 export function convertToFavorite(id: string) {

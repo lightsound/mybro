@@ -6,7 +6,7 @@ use objc2::{
 use objc2_foundation::{NSString, NSURL};
 
 use super::webkit_types::WKContentRuleList;
-use super::{BRIDGE, WebState, class, content_blocking, loading::load_url};
+use super::{BRIDGE, WebState, class, content_blocking, interaction_state, loading::load_url};
 
 impl WebState {
     pub(super) fn apply_all(&mut self) {
@@ -143,17 +143,42 @@ impl WebState {
     }
 
     pub(super) fn load_prop_source(&mut self) {
+        // The interaction-state key is creation-load correlation, not a
+        // repeatable prop: taking it here makes every later html/script/src
+        // application an ordinary load even when the host writes the same
+        // props again.
+        let interaction_key = self.props.interaction_state_key.take();
         if let Some(html) = self.props.html.clone() {
+            interaction_state::discard_interaction_state(interaction_key.as_deref());
             self.load_html(&html);
         } else if let Some(src) = self.props.src.clone().filter(|src| !src.is_empty()) {
-            self.load_src(&src);
+            self.load_src(&src, interaction_key.as_deref());
+        } else {
+            interaction_state::discard_interaction_state(interaction_key.as_deref());
         }
     }
 
-    fn load_src(&mut self, src: &str) {
+    fn load_src(&mut self, src: &str, interaction_key: Option<&str>) {
         let Some(web) = &self.web else { return };
+        self.handler.note_url_source_load();
+        let restore_key = if interaction_state::interaction_state_restore_allowed(src) {
+            interaction_key
+        } else {
+            interaction_state::discard_interaction_state(interaction_key);
+            None
+        };
         self.evaluations.navigated();
         self.handler.mark_shell_file_load(src);
+        // Restoring goes through exactly the preparation above before the
+        // documented interaction-state setter starts WebKit's restore
+        // navigation. If no state exists or WebKit cannot produce a current
+        // item, control falls through to the ordinary URL load instead of
+        // leaving a blank view.
+        if let Some(key) = restore_key
+            && interaction_state::restore_web_state(web, key)
+        {
+            return;
+        }
         load_url(web, src);
     }
 
@@ -169,11 +194,12 @@ impl WebState {
             .and_then(|base| NSURL::URLWithString(&base));
         // SAFETY: WebKit's documented API.
         unsafe {
-            let _: Option<Retained<AnyObject>> = msg_send![
+            let navigation: Option<Retained<AnyObject>> = msg_send![
                 web,
                 loadHTMLString: &*NSString::from_str(html),
                 baseURL: base_url.as_deref()
             ];
+            self.handler.note_html_source_load(navigation.as_deref());
         }
     }
 }

@@ -4,6 +4,7 @@
 import { signal } from "nsh";
 import { isIncognitoTab, newId, tabs } from "./state";
 import { debouncedStorageWriter, readStorageJson } from "./storagelogs";
+import { clearInteractionStates } from "./interactionstates";
 
 export interface HistoryEntry {
   id: string;
@@ -73,6 +74,11 @@ export function deleteHistoryEntry(id: string) {
 }
 
 export function clearHistory() {
+  // Retained wake/reopen interaction states are browsing-history-derived
+  // state too, so the action clears them even when the visible visit log is
+  // already empty. Live webviews' own WebKit back-forward lists are not
+  // affected.
+  clearInteractionStates();
   if (!history().length) return;
   history.set([]);
   scheduleHistorySave();

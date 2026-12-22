@@ -33,6 +33,9 @@ type MyBroWebViewNativeProps = {
   browserActive?: boolean;
   browserOrder?: number;
   browserCreationToken?: string;
+  // creation-time native registry correlation id for wake/reopen restoration;
+  // never the opaque state itself
+  interactionStateKey?: string;
 };
 
 export type MyBroWebViewOpenInNewTab = {
@@ -187,7 +190,9 @@ export type MyBroWebViewRef = WebViewRef & {
   vaultReset: (origin: string) => void;
   // Tells the native browser tab model that the shell has committed to
   // destroying this live document (close, or sleep as extension-visible close).
-  browserClose: () => void;
+  // The optional key asks native to capture this view's opaque interaction
+  // state first; it is correlation metadata only, never the state bytes.
+  browserClose: (options?: { interactionStateKey?: string }) => void;
   // Starts a best-effort close probe: sets the tokened close guard and runs
   // the synthetic beforeunload dispatch in the client content world.
   beginCloseProbe: (token: number) => void;
@@ -257,6 +262,7 @@ const MyBroWebViewNative = nativeComponent<MyBroWebViewNativeProps, MyBroWebView
       "browserActive",
       "browserOrder",
       "browserCreationToken",
+      "interactionStateKey",
     ],
     events: [
       "load",
@@ -312,6 +318,9 @@ export type MyBroWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" |
     // one-time correlation token of the extension `tabs.create` request this
     // webview was created for; consumed natively when the tab first registers.
     browserCreationToken?: string;
+    // one-time correlation id of the native wake/reopen interaction state;
+    // consumed by the initial source load, never session data itself.
+    interactionStateKey?: string;
     onNavigationStateChange?: (e: MyBroWebViewNavigation) => void;
     onError?: (e: MyBroWebViewError) => void;
     allowsBackForwardNavigationGestures?: boolean;
@@ -416,7 +425,7 @@ export function MyBroWebView(props: MyBroWebViewProps) {
     beginCloseProbe: (token) => command("beginCloseProbe", { token }),
     endCloseProbe: (token) => command("endCloseProbe", { token }),
     captureThumbnail: (tabId) => command("captureThumbnail", { tabId }),
-    browserClose: () => command("browserClose"),
+    browserClose: (options) => command("browserClose", options),
     injectJavaScript: (script) => command("injectJavaScript", { script }),
     evaluate: (script, options) => {
       if (!native) {

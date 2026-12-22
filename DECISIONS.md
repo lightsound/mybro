@@ -267,7 +267,7 @@ melon調査で挙がったうち、採用しなかったが否定もしない候
 - **C8 media-session表示**: 任意の磨きとして残るのみ。
 - **A4 melonのsecurity-review/capability文書**: 将来のv0.2 plugin/capability設計の参考資料。参照のみで現行の実装はしない。
 - **A5 generic screenshot-evidence hooks**: 将来の検証基盤アイデアとして残るが低優先・ユーザー判断案件。A2で導入したのは狭いcompositor-truthスクリーンショットプローブ1本であり、generic hook frameworkと見なしてはいけない。
-- **A3 閉じたタブの再開でback/forward履歴を復元できない**: WKWebViewに公開APIが存在しないためで、これはMyBroの実装省略ではなく**プラットフォーム制約**として記録する(`docs/agent/nsh-webkit-platform.md`にも正典として記載)。SPEC.mdは既にsleepで履歴を失うと述べており、重複させるためだけのSPEC編集はしない。再検討トリガ: WebKitに公開APIが追加された場合のみ。
+- **A3 閉じたタブの再開でback/forward履歴を復元できない(2026-12-22撤回)**: ここに記録していた「公開APIが存在しない」判断は、`WKWebView.interactionState`の実機計測で誤りと判明した。現行の実装・測定範囲・caveatは同日のA3撤回エントリと`docs/agent/nsh-webkit-platform.md`を正典とする。
 
 ## 2026-12-19: melon由来の明示的不採用・見送り群
 
@@ -279,3 +279,18 @@ melon調査で挙がったうち、採用しなかったが否定もしない候
 - **自動タブアーカイブは入れない**。
 - **見送り/範囲外**: Little Arc型peekウィンドウ、タブフォルダ、OpenSearch自動発見、ユーザー編集可能/web優先のショートカット体系、SSHリモートspace、クラウドsync、iOS — スコープ外または哲学的不整合。
 - **melonのagent adaptersは直接採用しない**: MyBroはACP-first。
+
+## 2026-12-22: A3撤回 — interactionStateでsleep復帰/閉じたタブ再開の履歴を復元する
+
+旧A3は「`WKWebView.backForwardList`がread-onlyで、履歴をseed/clone/restoreする公開APIがない」という判断だったが、前提確認をやり直したところmacOS 12+の公開プロパティ`WKWebView.interactionState`が該当することが分かった。実装前にObjective-Cの最小実機probeで検証した(macOS 27.2.1 Build 26B131 arm64): loopback HTTP fixtureを3ページ遷移し、opaque state(約1KiB)を取得、元webview破棄後に新規webviewへ設定すると、現在URL(`/3.html`)、2件のback list、`canGoBack`、`goBack`/`goForward`が復元された。scrollはcapture前に1秒のquiet dwellを置いた条件で`scrollY=240`が復元された。fixtureのform input(`draft-probe`)は復元されなかった。
+
+**採用設計**:
+
+- sleepと通常タブcloseに加え、生存するfavorite conversionでも、webview破棄前の確定的な`browserClose`境界でcaptureする。duplicate favoriteに飲み込まれるconversionはentity deathなので保持しない。wake/reopenでは新規webviewの初期load時に1回だけrestoreを試み、restore navigationと通常URL loadが二重に走らないようにする。stateが無い・壊れている・`backForwardList.currentItem`を作れない場合は従来通りURL loadへ落ちる。
+- TypeScriptに渡るのはtab id由来のcorrelation keyだけ。opaque bytesはRust側メモリだけに保持し、解釈せず、JavaScript値・Storage・file・logへ出さない。Appleはbyte formatを保証していないので、同一process内のwake/reopen専用であり、アプリ再起動後の履歴復元には使わない。
+- メモリ上限は1 state 1MiB、128 states、合計8MiBでoldest-first eviction。stateはsingle-use。closed stack上限25から外れたentry、consumption、entity deletion(通常closeのclosed-stack handoffを除く)、Clear Historyで破棄する。incognitoはTypeScript側で要求しないだけでなく、native側でもcaptureを拒否する。`file:`ページとHTML文字列ページはcapture/restore対象外。
+- restoreでも通常load準備(content blocking/user scripts/site permissions、`evaluations.navigated()`、shell file-load marking)を先に実行し、成功時だけURL loadをskipする。corrupt fixtureは通常URL loadにfallbackすることを実機で確認した。
+
+**測定された重要なcaveat**: ページ内の`window.scrollY`はscroll直後に変わるが、UI processのinteraction stateへ入るscroll位置は非同期に追従する。programmatic scrollと同じturnでcaptureしたMyBro harnessでは履歴は復元されてもscrollは0のままだった。1秒待ってcaptureすると240が復元された。したがってinteractionStateのscroll復元は役立つが「直前のscroll位置を保証する機構」ではない。既存のcontinuous scroll reporter + post-load `scrollTo`は残す。form inputはprobe/harnessとも復元されず、復元できるとは書かない。
+
+**証拠**: real webview harness(PHASE2 PASS)で、復元URL・3件履歴・back/forward可否・scrollY=240・load start/completion各1回・page3 fixture requestがsource+restoreの計2回(二重loadなし)・test user scriptがbefore/after各1回・content-blocking canary不到达・goBack/goForward・single-use consumption・corrupt fallback・incognito native refusal・file/HTML exclusionを確認した。headless/Rust testsはkey lifecycle、上限/破棄、privacy seam、永続化strip、wake/reopen prop配線を確認する。単一machine/loopback fixtureの証拠であり、全サイト・全macOS/WebKit版・再起動後復元・form復元を主張しない。

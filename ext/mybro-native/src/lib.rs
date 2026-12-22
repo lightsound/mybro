@@ -50,5 +50,6 @@ fn native(registry: &mut Registry) {
         registry.module::<webview::content_blocking::ContentBlocking>();
         registry.module::<extensions::Extensions>();
         registry.module::<thumbnails::Thumbnails>();
+        registry.module::<webview::interaction_state::InteractionStates>();
     }
 }
