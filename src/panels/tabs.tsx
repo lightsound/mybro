@@ -1,5 +1,6 @@
 // the vertical tabs panel: spaces row, pinned/normal sections, row interactions.
 import { signal, View, Text, Scroll, Image, Clipboard, type AuxClickEvent } from "nsh";
+import { faviconSrcFor } from "../favicon";
 import { Menu, type MenuItem } from "nsh/desktop";
 import { AlertDialog, Button } from "nsh/base";
 import type { TabKind } from "../store";
@@ -25,12 +26,7 @@ import type { BrowserWindowModel } from "../windows";
 // row favicon: the stored one, the host's /favicon.ico convention as in
 // favorites, else the host's initial — sleeping rows keep their identity
 function RowIcon(props: { tab: any }) {
-  const src = () => {
-    const x = props.tab;
-    if (!x) return "";
-    if (x.favicon) return x.favicon;
-    try { return new URL(x.url).origin + "/favicon.ico"; } catch { return ""; }
-  };
+  const src = () => faviconSrcFor(props.tab);
   const letter = () => {
     try { return new URL(props.tab?.url ?? "").hostname.replace(/^www\./, "").charAt(0).toUpperCase() || ""; } catch { return ""; }
   };

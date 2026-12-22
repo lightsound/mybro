@@ -1,6 +1,7 @@
 // the favorites panel: the wrap grid of favorite-site icons.
 // hostOf helper shared by the favicon fallback
 import { signal, View, Text, Scroll, Image } from "nsh";
+import { faviconSrcFor } from "../favicon";
 import { Button } from "nsh/base";
 import { Menu } from "nsh/desktop";
 import { tabs, activateTab, tabOnScreen, removeFavorite } from "../store";
@@ -17,12 +18,7 @@ const TILE_CLASS = "flex-col items-center justify-center rounded-xl";
 
 function FavIcon(props: { tab: any }) {
   const failed = signal(false);
-  const src = () => {
-    const x = props.tab;
-    if (!x) return "";
-    if (x.favicon) return x.favicon;
-    try { return new URL(x.url).origin + "/favicon.ico"; } catch { return ""; }
-  };
+  const src = () => faviconSrcFor(props.tab);
   const letter = () => (hostOf(props.tab?.url ?? "") || "?").replace(/^www\./, "").charAt(0).toUpperCase();
   return (
     <If

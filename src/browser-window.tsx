@@ -1,4 +1,5 @@
 import { batch, cleanup, computed, effect, View, Text, Image, keymap, windowSize } from "nsh";
+import { faviconSrcFor } from "./favicon";
 import { DockArea, TitleBar, type DockAreaLayout, type DockNode, type DockTab, type DockDropIndicator, type DockInfo } from "nsh/base";
 import { currentWindow, windows, type WindowRef } from "nsh/desktop";
 import {
@@ -261,12 +262,7 @@ function GripPill(props: { testID: string }) {
 // convention, or a letter — mirroring the favorites grid, minus the title
 function DragIcon(props: { tabId: string }) {
   const t = () => tabsSignal()[props.tabId];
-  const src = () => {
-    const x = t();
-    if (!x) return "";
-    if (x.favicon) return x.favicon;
-    try { return new URL(x.url).origin + "/favicon.ico"; } catch { return ""; }
-  };
+  const src = () => faviconSrcFor(t());
   const letter = () => {
     const x = t();
     if (!x) return "?";
