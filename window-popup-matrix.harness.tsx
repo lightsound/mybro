@@ -170,100 +170,129 @@ async function recordFocusAfterClose(label: string) {
   return recordFocus(`${label}-1550ms`);
 }
 
+// The simple background-input-model round trip: no native focus assertions,
+// just the open/close sequence with focus observations.
+async function popupFocusRoundTripBackground(windowId: string, tabId: string) {
+  await focusWindow(windowId);
+  await sleep(100);
+  recordFocus(`${windowId}-before-popup`);
+  phase = `open-popup-${windowId}`;
+  publish();
+  const { id, view } = await openPopup(tabId, `${windowId}-unprotected`, false);
+  phase = `popup-open-${windowId}`;
+  publish();
+  await sleep(75);
+  observation(`${windowId} focus while popup open observed (background-target input model)`, recordFocus(`${windowId}-popup-open`));
+  phase = `close-popup-${windowId}`;
+  publish();
+  await closeUnprotectedPopup(id, view, `${windowId}-unprotected`);
+  phase = `popup-closed-${windowId}`;
+  publish();
+  observation(`${windowId} focus after popup close observed (background-target input model)`, await recordFocusAfterClose(`${windowId}-popup-closed`));
+}
+
+function restoredOpenerKey(restore: Record<string, any> | null | undefined): boolean {
+  return restore?.restoreOpener === true && restore?.openerKey === true;
+}
+
+// A popup/focus event carries foreground-key evidence only when the popup was
+// key in an active application; anything else is environmental activation loss.
+function keyInActiveApp(event: Record<string, any> | null | undefined): boolean {
+  return event?.key === true && event?.appActive === true;
+}
+
+type FocusAttemptOutcome = {
+  kind: "invalid" | "done";
+  // attempts invalidated before the close phase never compute one; attempts
+  // that reach the close always do, valid or not, because the final error
+  // detail reads the last close observation.
+  afterClose: Record<string, any> | null;
+};
+
+// One foreground popup open/observe/close cycle. Foreground macOS activation
+// is shared with the machine's real user session, so each validity gate
+// invalidates the attempt instead of silently passing: the caller retries.
+async function attemptNativeFocusRoundTrip(windowId: string, tabId: string, attempt: number): Promise<FocusAttemptOutcome> {
+  await focusWindow(windowId);
+  await sleep(100);
+  const before = recordFocus(`${windowId}-before-popup`);
+  check(`${windowId} focused before popup`, before.focused === windowId, before);
+
+  phase = `open-popup-${windowId}`;
+  publish();
+  const attemptTabId = attempt === 1 ? tabId : `${tabId}Focus${attempt}`;
+  const { id, view } = await openPopup(attemptTabId, `${windowId}-unprotected`, false);
+  phase = `popup-open-${windowId}`;
+  publish();
+  const openEvent = popupEvents(id, "open").at(-1);
+  if (!keyInActiveApp(openEvent)) {
+    observation(`${windowId} popup open attempt ${attempt} invalidated by foreground activation loss`, openEvent);
+    await closeUnprotectedPopup(id, view, `${windowId}-unprotected`);
+    return { kind: "invalid", afterClose: null };
+  }
+  check(`${windowId} native popup is key after open`, keyInActiveApp(openEvent), openEvent);
+  await sleep(75);
+  const whileOpen = recordFocus(`${windowId}-popup-open`);
+  const keyEvidence = popupEvents(id, "title").at(-1) ?? openEvent;
+  if (!keyInActiveApp(keyEvidence)) {
+    observation(`${windowId} popup key evidence invalidated by foreground activation race`, { openEvent, keyEvidence, whileOpen });
+    await closeUnprotectedPopup(id, view, `${windowId}-unprotected`);
+    return { kind: "invalid", afterClose: null };
+  }
+  check(`${windowId} native popup takes key focus`, whileOpen.focused === null, whileOpen);
+
+  phase = `close-popup-${windowId}`;
+  publish();
+  await closeUnprotectedPopup(id, view, `${windowId}-unprotected`);
+  phase = `popup-closed-${windowId}`;
+  publish();
+  const afterClose = await recordFocusAfterClose(`${windowId}-popup-closed`);
+
+  const closeProbe = popupEvents(id, "closeprobe").at(-1);
+  const restore = popupEvents(id, "focusrestore").at(-1);
+  check(`${windowId} popup close emits native handoff evidence`, !!restore, restore);
+  const foregroundValid = keyInActiveApp(closeProbe) && restore?.appActive === true;
+  if (!foregroundValid) {
+    observation(`${windowId} popup close attempt ${attempt} invalidated by foreground activation loss`, {
+      closeProbe,
+      restore,
+      afterClose,
+    });
+    return { kind: "invalid", afterClose };
+  }
+
+  check(
+    `${windowId} popup close native handoff returns opener key`,
+    restoredOpenerKey(restore),
+    restore,
+  );
+  if (afterClose.focused === windowId) {
+    checks.push({ name: `${windowId} popup close returns key focus to opener window`, ok: true });
+    publish();
+  } else {
+    // The native handoff has already been proven above. A null NSH focus
+    // after it means the foreground test app subsequently lost activation to
+    // the host session; focusedWindow() is documented to be null then.
+    observation(`${windowId} foreground focus after close lost outside native handoff`, afterClose);
+  }
+  observation(`${windowId} popup close focus outcome`, afterClose);
+  return { kind: "done", afterClose };
+}
+
 async function popupFocusRoundTrip(windowId: string, tabId: string, assertNativeFocus: boolean) {
   if (!assertNativeFocus) {
-    await focusWindow(windowId);
-    await sleep(100);
-    recordFocus(`${windowId}-before-popup`);
-    phase = `open-popup-${windowId}`;
-    publish();
-    const { id, view } = await openPopup(tabId, `${windowId}-unprotected`, false);
-    phase = `popup-open-${windowId}`;
-    publish();
-    await sleep(75);
-    observation(`${windowId} focus while popup open observed (background-target input model)`, recordFocus(`${windowId}-popup-open`));
-    phase = `close-popup-${windowId}`;
-    publish();
-    await closeUnprotectedPopup(id, view, `${windowId}-unprotected`);
-    phase = `popup-closed-${windowId}`;
-    publish();
-    observation(`${windowId} focus after popup close observed (background-target input model)`, await recordFocusAfterClose(`${windowId}-popup-closed`));
+    await popupFocusRoundTripBackground(windowId, tabId);
     return;
   }
 
-  // Foreground macOS activation is shared with the machine's real user
-  // session. The native handoff is therefore asserted only for attempts whose
-  // close probe proves the popup was key in an active app; attempts invalidated
-  // by external activation loss are recorded and retried, not silently passed.
+  // The native handoff is asserted only for attempts whose close probe proves
+  // the popup was key in an active app; attempts invalidated by external
+  // activation loss are recorded and retried, not silently passed.
   let lastAfterClose: Record<string, any> | null = null;
   for (let attempt = 1; attempt <= 4; attempt += 1) {
-    await focusWindow(windowId);
-    await sleep(100);
-    const before = recordFocus(`${windowId}-before-popup`);
-    check(`${windowId} focused before popup`, before.focused === windowId, before);
-
-    phase = `open-popup-${windowId}`;
-    publish();
-    const attemptTabId = attempt === 1 ? tabId : `${tabId}Focus${attempt}`;
-    const { id, view } = await openPopup(attemptTabId, `${windowId}-unprotected`, false);
-    phase = `popup-open-${windowId}`;
-    publish();
-    const openEvent = popupEvents(id, "open").at(-1);
-    if (openEvent?.key !== true || openEvent?.appActive !== true) {
-      observation(`${windowId} popup open attempt ${attempt} invalidated by foreground activation loss`, openEvent);
-      await closeUnprotectedPopup(id, view, `${windowId}-unprotected`);
-      continue;
-    }
-    check(`${windowId} native popup is key after open`, openEvent?.key === true && openEvent?.appActive === true, openEvent);
-    await sleep(75);
-    const whileOpen = recordFocus(`${windowId}-popup-open`);
-    const keyEvidence = popupEvents(id, "title").at(-1) ?? openEvent;
-    if (keyEvidence?.key !== true || keyEvidence?.appActive !== true) {
-      observation(`${windowId} popup key evidence invalidated by foreground activation race`, { openEvent, keyEvidence, whileOpen });
-      await closeUnprotectedPopup(id, view, `${windowId}-unprotected`);
-      continue;
-    }
-    check(`${windowId} native popup takes key focus`, whileOpen.focused === null, whileOpen);
-
-    phase = `close-popup-${windowId}`;
-    publish();
-    await closeUnprotectedPopup(id, view, `${windowId}-unprotected`);
-    phase = `popup-closed-${windowId}`;
-    publish();
-    const afterClose = await recordFocusAfterClose(`${windowId}-popup-closed`);
-    lastAfterClose = afterClose;
-
-    const closeProbe = popupEvents(id, "closeprobe").at(-1);
-    const restore = popupEvents(id, "focusrestore").at(-1);
-    check(`${windowId} popup close emits native handoff evidence`, !!restore, restore);
-    const foregroundValid = closeProbe?.key === true
-      && closeProbe?.appActive === true
-      && restore?.appActive === true;
-    if (!foregroundValid) {
-      observation(`${windowId} popup close attempt ${attempt} invalidated by foreground activation loss`, {
-        closeProbe,
-        restore,
-        afterClose,
-      });
-      continue;
-    }
-
-    check(
-      `${windowId} popup close native handoff returns opener key`,
-      restore?.restoreOpener === true && restore?.openerKey === true,
-      restore,
-    );
-    if (afterClose.focused === windowId) {
-      checks.push({ name: `${windowId} popup close returns key focus to opener window`, ok: true });
-      publish();
-    } else {
-      // The native handoff has already been proven above. A null NSH focus
-      // after it means the foreground test app subsequently lost activation to
-      // the host session; focusedWindow() is documented to be null then.
-      observation(`${windowId} foreground focus after close lost outside native handoff`, afterClose);
-    }
-    observation(`${windowId} popup close focus outcome`, afterClose);
-    return;
+    const outcome = await attemptNativeFocusRoundTrip(windowId, tabId, attempt);
+    if (outcome.afterClose) lastAfterClose = outcome.afterClose;
+    if (outcome.kind === "done") return;
   }
   throw new Error(`${windowId} had no foreground-valid popup close attempt; last focus=${detailOf(lastAfterClose)}`);
 }
@@ -303,6 +332,28 @@ async function commandRoundTrip(windowId: string, tabId: string) {
   return replacement;
 }
 
+// The native handoff evidence of a protected close, asserted only when the
+// confirmation itself proves the popup was key in an active app; foreground
+// activation loss is recorded, never silently passed.
+function checkProtectedCloseHandoffEvidence(id: number) {
+  const confirmation = popupEvents(id, "closeconfirm").at(-1);
+  const restore = popupEvents(id, "focusrestore").at(-1);
+  if (!keyInActiveApp(confirmation)) {
+    observation("protected popup close focus evidence invalidated by foreground activation loss", { confirmation, restore });
+    return;
+  }
+  check("protected popup close emits native handoff evidence", !!restore, restore);
+  if (restore?.appActive !== true) {
+    observation("protected popup close handoff invalidated by foreground activation loss", restore);
+    return;
+  }
+  check(
+    "protected popup close native handoff returns opener key",
+    restoredOpenerKey(restore),
+    restore,
+  );
+}
+
 async function closeProtectionRoundTrip(tabId: string) {
   const owner = tabOwners()[tabId];
   if (owner === "main" || owner === "win2") {
@@ -321,22 +372,7 @@ async function closeProtectionRoundTrip(tabId: string) {
   await waitFor(() => popupEvents(id, "closeconfirm").length === 2, "protected popup second confirmation");
   view.answerPopupClose(id, true);
   await waitFor(() => popupEvents(id, "close").length === 1, "protected popup close after Leave");
-  const confirmation = popupEvents(id, "closeconfirm").at(-1);
-  const restore = popupEvents(id, "focusrestore").at(-1);
-  if (confirmation?.key === true && confirmation?.appActive === true) {
-    check("protected popup close emits native handoff evidence", !!restore, restore);
-    if (restore?.appActive === true) {
-      check(
-        "protected popup close native handoff returns opener key",
-        restore?.restoreOpener === true && restore?.openerKey === true,
-        restore,
-      );
-    } else {
-      observation("protected popup close handoff invalidated by foreground activation loss", restore);
-    }
-  } else {
-    observation("protected popup close focus evidence invalidated by foreground activation loss", { confirmation, restore });
-  }
+  checkProtectedCloseHandoffEvidence(id);
   checks.push({ name: "protected popup close protection composes in a browser window", ok: true });
   publish();
 }
