@@ -335,3 +335,26 @@ webnav.test.ts の installer 走査 lexer(tokenize/declaredIdentifiers/freeIdent
 - webnav lexer 分解の残り critical(scanRegexLiteral/declareVarStatement 11 等)は字句走査の不可分複雑性に近い。これ以上の分割は指標遊戯の領域
 - store.ts の high 群(8件) — critical なし。分かりやすい受益があるもののみ抽出すべきだが未着手
 - favorites/tabs/browser-window の favicon 3重実装 — fallback glyph が微妙に異なる("?" vs "")ため挙動確定がユーザー判断
+
+## 2026-12-23: リファクタリング第2ラウンドの判断記録(分解終了条件)
+
+第1ラウンドの検証完了後、残存 critical のうち正直に分解できるものへ進んだ。以下の判断を下した。
+
+### 分解したもの(行動保存の証拠つき)
+
+- **popup-matrix harness**: focus round trip を background/attempt/orchestrator の3単位に分離。retry 意味論は厳密に保持した — close phase に到達した attempt のみが最終 close 観測を更新し、invalidate された attempt は continue 前に popup を閉じ、4回の foreground-valid 失敗で同一 detail 付きで throw する。繰り返し出現する key-in-active-app / restored-opener-key の証拠 shape を命名 predicate に統一したところ attempt は cycl 26 → 9 まで低下した。critical mass 38 → 0。
+- **webextension mutation measurement**: 証拠収集(probeMutationAftermath)と判定(assertMutationCallEvidence / assertMutationBrowserStateInert)を分離。assertion テキストと証拠 shape はバイト同一。両関数とも critical を脱した。
+- **mybro-webview.test driver**: ポーリングループに交絡していた3つの独立刺激チャネル(context menu の PDF 駆動・file-grant ペースト・blank-probe screenshot/ack)を命名関数に分離。反復内のサービス順序・タイムアウト・エラー耐性は完全保持。**cognitive 50 → 6** — ツリー内で最大の認知負荷単位だった。
+- **faviconSrcFor**: 3サーフェス(tile/row/drag ghost)で verbatim だった favicon-or-origin-guess 計算のみ共有化。letter 計算は hostOf 経由/直接 URL parse/fallback glyph("?" vs "" vs 空)が**意味論的に異なる意図的分岐**と確定し、サーフェスごとに残置 — 盲目な統一は挙動変更だった。
+
+### 分解しなかったもの(正直な残余とその理由)
+
+- **webextension harness の run(cycl 22)/runLifecyclePhase(cycl 16)**: phase 間が証拠 assembly の戻り値で強結合している(record/installPlan/v1Origin/mutation/secondProbeWeb が最終レポートへ流れる)。抽出は複雑さを消さず配管ノイズへ再配分するだけで、線形証拠スクリプトとしては現状が最も読める形。status.set ラベルが既に phase 区切りとして機能している。**これは時間切れではなく設計判断**。
+- **Harness JSX(cycl 16)の composition root**: 独立 probe の条件ゲート集合であり、さらなる分割は指標の再配分のみ。
+- **store.ts の high 群(pruneTree, focusedActiveTabId 等)**: 精査の結果、再帰的 tree 正規化と状態機械のガード連という不可分複雑性。14行の pruneTree を分割しても理解は助けられない。
+- **dnd-hittest テスト(cycl 15/12, cognitive 0)**: cyclomatic は `?.` チェーンの計測 artifact で、実態は位置的叙事として明快な線形テスト。データ駆動化は叙事の文書価値を損なうため**負債ではない**と確定。
+- **lexer 群(scanRegexLiteral 等)**: 文字レベル走査の本質的複雑性。
+
+### 分解の終了条件について
+
+fallow の strict 閾値(cycl 10, カバレッジゼロ推定による CRAP=cycl² 実質)では、6つ以上の独立した証拠ゲートを持つ証拠インフラ関数は構造上 critical を脱しえない。夜間作業の会計原則として、**critical 件数をゼロにすることは目標ではなく、認知負荷の高い絡み合いを正直な単位に分けることが目標**だった。残りの critical はすべて「測定は超過するが分解すると悪化する」カテゴリに到達したため、baseline が設計どおり残余を記録する形で終了とする。
