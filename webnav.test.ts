@@ -656,78 +656,92 @@ function regexAllowedAfter(previous: string): boolean {
     ["return", "typeof", "case", "delete", "void", "in", "of", "new", "else", "do"].includes(previous);
 }
 
+type Scan = { next: number; token: Token } | null;
+
+function skipInsignificant(source: string, i: number): number | null {
+  const ch = source[i];
+  if (/\s/.test(ch)) return i + 1;
+  if (source.startsWith("//", i)) {
+    const end = source.indexOf("\n", i + 2);
+    return end < 0 ? source.length : end + 1;
+  }
+  if (source.startsWith("/*", i)) {
+    const end = source.indexOf("*/", i + 2);
+    return end < 0 ? source.length : end + 2;
+  }
+  return null;
+}
+
+function scanQuotedString(source: string, i: number): Scan {
+  const quote = source[i];
+  if (quote !== '"' && quote !== "'" && quote !== "`") return null;
+  i += 1;
+  while (i < source.length) {
+    if (source[i] === "\\") i += 2;
+    else if (source[i] === quote) {
+      i += 1;
+      break;
+    } else i += 1;
+  }
+  return { next: i, token: { text: "literal", kind: "literal" } };
+}
+
+function scanRegexLiteral(source: string, i: number, previous: string): Scan {
+  if (source[i] !== "/" || !regexAllowedAfter(previous)) return null;
+  i += 1;
+  let inClass = false;
+  while (i < source.length) {
+    if (source[i] === "\\") i += 2;
+    else if (source[i] === "[") {
+      inClass = true;
+      i += 1;
+    } else if (source[i] === "]") {
+      inClass = false;
+      i += 1;
+    } else if (source[i] === "/" && !inClass) {
+      i += 1;
+      while (/[a-z]/i.test(source[i] ?? "")) i += 1;
+      break;
+    } else i += 1;
+  }
+  return { next: i, token: { text: "literal", kind: "literal" } };
+}
+
+function scanIdentifier(source: string, i: number): Scan {
+  const ident = IDENT.exec(source.slice(i))?.[0];
+  if (!ident) return null;
+  return { next: i + ident.length, token: { text: ident, kind: "id" } };
+}
+
+function scanNumberLiteral(source: string, i: number): Scan {
+  if (!/[0-9]/.test(source[i])) return null;
+  const number = /^[0-9][A-Za-z0-9_.]*/.exec(source.slice(i))?.[0] ?? source[i];
+  return { next: i + number.length, token: { text: "literal", kind: "literal" } };
+}
+
+function scanPunctuation(source: string, i: number): { next: number; token: Token } {
+  return { next: i + 1, token: { text: source[i], kind: "punct" } };
+}
+
 function tokenize(source: string): Token[] {
   const tokens: Token[] = [];
   let i = 0;
   let previous = "";
   while (i < source.length) {
-    const ch = source[i];
-    if (/\s/.test(ch)) {
-      i += 1;
+    const skipped = skipInsignificant(source, i);
+    if (skipped !== null) {
+      i = skipped;
       continue;
     }
-    if (source.startsWith("//", i)) {
-      const end = source.indexOf("\n", i + 2);
-      i = end < 0 ? source.length : end + 1;
-      continue;
-    }
-    if (source.startsWith("/*", i)) {
-      const end = source.indexOf("*/", i + 2);
-      i = end < 0 ? source.length : end + 2;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      const quote = ch;
-      i += 1;
-      while (i < source.length) {
-        if (source[i] === "\\") i += 2;
-        else if (source[i] === quote) {
-          i += 1;
-          break;
-        } else i += 1;
-      }
-      previous = "literal";
-      tokens.push({ text: "literal", kind: "literal" });
-      continue;
-    }
-    if (ch === "/" && regexAllowedAfter(previous)) {
-      i += 1;
-      let inClass = false;
-      while (i < source.length) {
-        if (source[i] === "\\") i += 2;
-        else if (source[i] === "[") {
-          inClass = true;
-          i += 1;
-        } else if (source[i] === "]") {
-          inClass = false;
-          i += 1;
-        } else if (source[i] === "/" && !inClass) {
-          i += 1;
-          while (/[a-z]/i.test(source[i] ?? "")) i += 1;
-          break;
-        } else i += 1;
-      }
-      previous = "literal";
-      tokens.push({ text: "literal", kind: "literal" });
-      continue;
-    }
-    const ident = IDENT.exec(source.slice(i))?.[0];
-    if (ident) {
-      tokens.push({ text: ident, kind: "id" });
-      previous = ident;
-      i += ident.length;
-      continue;
-    }
-    if (/[0-9]/.test(ch)) {
-      const number = /^[0-9][A-Za-z0-9_.]*/.exec(source.slice(i))?.[0] ?? ch;
-      tokens.push({ text: "literal", kind: "literal" });
-      previous = "literal";
-      i += number.length;
-      continue;
-    }
-    tokens.push({ text: ch, kind: "punct" });
-    previous = ch;
-    i += 1;
+    const scanned =
+      scanQuotedString(source, i) ??
+      scanRegexLiteral(source, i, previous) ??
+      scanIdentifier(source, i) ??
+      scanNumberLiteral(source, i) ??
+      scanPunctuation(source, i);
+    tokens.push(scanned.token);
+    previous = scanned.token.text;
+    i = scanned.next;
   }
   return tokens;
 }
@@ -744,49 +758,66 @@ const STANDARD_GLOBALS = new Set([
   "parseFloat", "parseInt", "setTimeout", "clearTimeout",
 ]);
 
+function declareFunctionNames(tokens: Token[], i: number, declared: Set<string>) {
+  if (tokens[i + 1]?.kind === "id") declared.add(tokens[i + 1].text);
+  const open = tokens.findIndex((token, index) => index >= i && token.text === "(");
+  if (open < 0) return;
+  let depth = 0;
+  for (let j = open + 1; j < tokens.length; j += 1) {
+    if (tokens[j].text === "(") depth += 1;
+    if (tokens[j].text === ")") {
+      if (depth === 0) break;
+      depth -= 1;
+    }
+    if (depth === 0 && tokens[j].kind === "id") declared.add(tokens[j].text);
+  }
+}
+
+function declareVarStatement(tokens: Token[], i: number, declared: Set<string>) {
+  let expectName = true;
+  let depth = 0;
+  for (let j = i + 1; j < tokens.length; j += 1) {
+    const token = tokens[j];
+    if (token.text === ";" && depth === 0) break;
+    if (["(", "[", "{"].includes(token.text)) depth += 1;
+    if ([")", "]", "}"].includes(token.text)) depth -= 1;
+    if (depth === 0 && token.text === ",") {
+      expectName = true;
+      continue;
+    }
+    if (depth === 0 && expectName && token.kind === "id") {
+      declared.add(token.text);
+      expectName = false;
+    }
+  }
+}
+
+function declareCatchParam(tokens: Token[], i: number, declared: Set<string>) {
+  if (tokens[i + 1]?.text !== "(") return;
+  for (let j = i + 2; j < tokens.length && tokens[j].text !== ")"; j += 1) {
+    if (tokens[j].kind === "id") declared.add(tokens[j].text);
+  }
+}
+
 function declaredIdentifiers(tokens: Token[]): Set<string> {
   const declared = new Set<string>();
   for (let i = 0; i < tokens.length; i += 1) {
     const text = tokens[i].text;
-    if (text === "function") {
-      if (tokens[i + 1]?.kind === "id") declared.add(tokens[i + 1].text);
-      const open = tokens.findIndex((token, index) => index >= i && token.text === "(");
-      if (open < 0) continue;
-      let depth = 0;
-      for (let j = open + 1; j < tokens.length; j += 1) {
-        if (tokens[j].text === "(") depth += 1;
-        if (tokens[j].text === ")") {
-          if (depth === 0) break;
-          depth -= 1;
-        }
-        if (depth === 0 && tokens[j].kind === "id") declared.add(tokens[j].text);
-      }
-    }
-    if (text === "var" || text === "let" || text === "const") {
-      let expectName = true;
-      let depth = 0;
-      for (let j = i + 1; j < tokens.length; j += 1) {
-        const token = tokens[j];
-        if (token.text === ";" && depth === 0) break;
-        if (["(", "[", "{"].includes(token.text)) depth += 1;
-        if ([")", "]", "}"].includes(token.text)) depth -= 1;
-        if (depth === 0 && token.text === ",") {
-          expectName = true;
-          continue;
-        }
-        if (depth === 0 && expectName && token.kind === "id") {
-          declared.add(token.text);
-          expectName = false;
-        }
-      }
-    }
-    if (text === "catch" && tokens[i + 1]?.text === "(") {
-      for (let j = i + 2; j < tokens.length && tokens[j].text !== ")"; j += 1) {
-        if (tokens[j].kind === "id") declared.add(tokens[j].text);
-      }
-    }
+    if (text === "function") declareFunctionNames(tokens, i, declared);
+    if (text === "var" || text === "let" || text === "const") declareVarStatement(tokens, i, declared);
+    if (text === "catch") declareCatchParam(tokens, i, declared);
   }
   return declared;
+}
+
+function isFreeCandidate(tokens: Token[], i: number, declared: Set<string>): boolean {
+  const token = tokens[i];
+  if (token.kind !== "id" || KEYWORDS.has(token.text) || STANDARD_GLOBALS.has(token.text) || declared.has(token.text)) return false;
+  const previous = tokens[i - 1]?.text ?? "";
+  const next = tokens[i + 1]?.text ?? "";
+  if (previous === ".") return false;
+  if ((previous === "{" || previous === ",") && next === ":") return false;
+  return true;
 }
 
 function freeIdentifiers(source: string): string[] {
@@ -794,13 +825,7 @@ function freeIdentifiers(source: string): string[] {
   const declared = declaredIdentifiers(tokens);
   const free = new Set<string>();
   for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i];
-    if (token.kind !== "id" || KEYWORDS.has(token.text) || STANDARD_GLOBALS.has(token.text) || declared.has(token.text)) continue;
-    const previous = tokens[i - 1]?.text ?? "";
-    const next = tokens[i + 1]?.text ?? "";
-    if (previous === ".") continue;
-    if ((previous === "{" || previous === ",") && next === ":") continue;
-    free.add(token.text);
+    if (isFreeCandidate(tokens, i, declared)) free.add(tokens[i].text);
   }
   return [...free].sort();
 }
