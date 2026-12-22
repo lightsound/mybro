@@ -835,14 +835,15 @@ function setupFindInPage(args: { tabId: string; web: () => MyBroWebViewRef | nul
 // NSH's host runtime does not mount fragment roots (measured: a fragment-
 // returning component renders nothing at all), so every bar control here is
 // its own single-root component instead of one fragment-returning cluster.
-function BackButton(props: { nav: () => WebViewNavigation | null; web: () => MyBroWebViewRef | null }) {
-  const { nav, web } = props;
-  return <IconBtn label="◀" dim={!nav()?.canGoBack} onPress={() => nav()?.canGoBack && web()?.goBack()} />;
-}
-
-function ForwardButton(props: { nav: () => WebViewNavigation | null; web: () => MyBroWebViewRef | null }) {
-  const { nav, web } = props;
-  return <IconBtn label="▶" dim={!nav()?.canGoForward} onPress={() => nav()?.canGoForward && web()?.goForward()} />;
+function NavStepButton(props: { nav: () => WebViewNavigation | null; web: () => MyBroWebViewRef | null; direction: "back" | "forward" }) {
+  const { nav, web, direction } = props;
+  const capability = direction === "back" ? "canGoBack" : "canGoForward";
+  const step = () => {
+    if (!nav()?.[capability]) return;
+    if (direction === "back") web()?.goBack();
+    else web()?.goForward();
+  };
+  return <IconBtn label={direction === "back" ? "◀" : "▶"} dim={!nav()?.[capability]} onPress={step} />;
 }
 
 function ReloadOrStopButton(props: { nav: () => WebViewNavigation | null; web: () => MyBroWebViewRef | null }) {
@@ -882,8 +883,8 @@ function ViewportAddressBar(props: {
   const { tabId, win, nav, editing, web, submit } = props;
   return (
     <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-background">
-      <BackButton nav={nav} web={web} />
-      <ForwardButton nav={nav} web={web} />
+      <NavStepButton nav={nav} web={web} direction="back" />
+      <NavStepButton nav={nav} web={web} direction="forward" />
       <ReloadOrStopButton nav={nav} web={web} />
       <View class="flex-1">
         <Input
