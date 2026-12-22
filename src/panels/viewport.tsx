@@ -832,6 +832,44 @@ function setupFindInPage(args: { tabId: string; web: () => MyBroWebViewRef | nul
 // per-viewport address bar: navigation buttons, the url/search field and the
 // split controls. every dynamic read stays inside JSX expressions, which are
 // the reactive positions in NSH
+// NSH's host runtime does not mount fragment roots (measured: a fragment-
+// returning component renders nothing at all), so every bar control here is
+// its own single-root component instead of one fragment-returning cluster.
+function BackButton(props: { nav: () => WebViewNavigation | null; web: () => MyBroWebViewRef | null }) {
+  const { nav, web } = props;
+  return <IconBtn label="◀" dim={!nav()?.canGoBack} onPress={() => nav()?.canGoBack && web()?.goBack()} />;
+}
+
+function ForwardButton(props: { nav: () => WebViewNavigation | null; web: () => MyBroWebViewRef | null }) {
+  const { nav, web } = props;
+  return <IconBtn label="▶" dim={!nav()?.canGoForward} onPress={() => nav()?.canGoForward && web()?.goForward()} />;
+}
+
+function ReloadOrStopButton(props: { nav: () => WebViewNavigation | null; web: () => MyBroWebViewRef | null }) {
+  const { nav, web } = props;
+  return <IconBtn label={nav()?.loading ? "✕" : "⟳"} onPress={() => (nav()?.loading ? web()?.stopLoading() : web()?.reload())} />;
+}
+
+function splitBeside(tabId: string, axis: "horizontal" | "vertical") {
+  const nid = splitViewportWithNewTab(tabId, axis);
+  if (nid) setTimeout(() => { try { addrRefs.get(nid)?.focus?.(); } catch {} }, 100);
+}
+
+function UnsplitButton(props: { tabId: string; win: BrowserWindowModel }) {
+  const { tabId, win } = props;
+  const unsplitHere = () => {
+    const l = win.layout();
+    if (!l) return;
+    const g = findGroupOfPanel(centerOf(l), panelKey(tabId));
+    if (g) unsplitGroup(win.id, g.id as number);
+  };
+  return <IconBtn label="⧉" onPress={unsplitHere} />;
+}
+
+function SplitButton(props: { tabId: string; axis: "horizontal" | "vertical"; label: string }) {
+  return <IconBtn label={props.label} onPress={() => splitBeside(props.tabId, props.axis)} />;
+}
+
 function ViewportAddressBar(props: {
   tabId: string;
   win: BrowserWindowModel;
@@ -842,15 +880,11 @@ function ViewportAddressBar(props: {
   assignAddrInput: (r: any) => void;
 }) {
   const { tabId, win, nav, editing, web, submit } = props;
-  const splitBeside = (axis: "horizontal" | "vertical") => {
-    const nid = splitViewportWithNewTab(tabId, axis);
-    if (nid) setTimeout(() => { try { addrRefs.get(nid)?.focus?.(); } catch {} }, 100);
-  };
   return (
     <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border bg-background">
-      <IconBtn label="◀" dim={!nav()?.canGoBack} onPress={() => nav()?.canGoBack && web()?.goBack()} />
-      <IconBtn label="▶" dim={!nav()?.canGoForward} onPress={() => nav()?.canGoForward && web()?.goForward()} />
-      <IconBtn label={nav()?.loading ? "✕" : "⟳"} onPress={() => (nav()?.loading ? web()?.stopLoading() : web()?.reload())} />
+      <BackButton nav={nav} web={web} />
+      <ForwardButton nav={nav} web={web} />
+      <ReloadOrStopButton nav={nav} web={web} />
       <View class="flex-1">
         <Input
           ref={keyedRef(addrRefs, tabId, props.assignAddrInput)}
@@ -867,15 +901,10 @@ function ViewportAddressBar(props: {
         />
       </View>
       {(() => { const l = win.layout(); return l && allGroupsInCenter(l).length > 1; })() && (
-        <IconBtn label="⧉" onPress={() => {
-          const l = win.layout();
-          if (!l) return;
-          const g = findGroupOfPanel(centerOf(l), panelKey(tabId));
-          if (g) unsplitGroup(win.id, g.id as number);
-        }} />
+        <UnsplitButton tabId={tabId} win={win} />
       )}
-      <IconBtn label="◫" onPress={() => splitBeside("horizontal")} />
-      <IconBtn label="⬒" onPress={() => splitBeside("vertical")} />
+      <SplitButton tabId={tabId} axis="horizontal" label="◫" />
+      <SplitButton tabId={tabId} axis="vertical" label="⬒" />
     </View>
   );
 }

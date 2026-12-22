@@ -2871,6 +2871,460 @@ async function blankLoadProbes(): Promise<void> {
   blankProbeMounted.set(false);
 }
 
+
+// ——— run() phases: extracted verbatim from the original linear flow.
+// probe order, waits and assertion text are unchanged; the orchestrator below
+// is the same sequence as named units. ———
+
+async function zoomAndTrustedInputProbes() {
+  assert(web, "web view ref missing");
+  const widthBefore = await evaluate<number>("window.innerWidth");
+  zoom.set(1.5);
+  await sleep(500);
+  const widthZoomed = await evaluate<number>("window.innerWidth");
+  const ratio = widthBefore / widthZoomed;
+  assert(Math.abs(ratio - 1.5) < 0.08, `pageZoom innerWidth ratio ${ratio} (before ${widthBefore}, after ${widthZoomed})`);
+  note(`pageZoom ${widthBefore}->${widthZoomed}`);
+  // Keep the zoom applied: the click below also proves sendInput's
+  // pageZoom/magnification coordinate conversion, not only trusted delivery.
+  const button = await center("clickme");
+  web.sendInput({ type: "click", x: button.x, y: button.y });
+  await sleep(350);
+  const clickResult = await evaluate<any>("window.result");
+  assert(clickResult.clicks === 1, `trusted click count ${clickResult.clicks}`);
+  assert(clickResult.clickTrusted === true, "click event was not trusted");
+  note("click trusted");
+
+  const field = await center("field");
+  web.sendInput({ type: "click", x: field.x, y: field.y });
+  await sleep(200);
+  web.sendInput({ type: "text", text: "abc" });
+  await sleep(350);
+  const textResult = await evaluate<any>("window.result");
+  assert(textResult.value === "abc", `typed value ${JSON.stringify(textResult.value)}`);
+  assert(textResult.allKeysTrusted === true, "a keydown event was not trusted");
+  assert(textResult.inputTrusted === true, "an input event was not trusted");
+  note("text trusted");
+}
+
+async function firstRealPopupProbe() {
+  assert(web, "web view ref missing");
+  html.set(popupHtml());
+  await expectLoad(2);
+  assert((await evaluate<boolean>("typeof window.openTestPopup === 'function'")) === true, "popup probe page did not initialize");
+
+  popupGesture();
+  const first = await evaluate<{ opened: boolean; url: string; label: string }>("window.openTestPopup('auto-1', true)");
+  assert(first.opened, "window.open returned null for the real popup");
+  await until(() => popupWindows.some((event) => event.phase === "open" && event.url === first.url), "real popup open event");
+  const firstOpen = popupWindows.find((event) => event.phase === "open" && event.url === first.url);
+  assert(firstOpen, "missing first popup open event");
+  assert(firstOpen.count === 1, `first popup open count ${firstOpen.count}`);
+  assert(firstOpen.width === 420 && firstOpen.height === 360, `windowFeatures size ${firstOpen.width}x${firstOpen.height}`);
+  assert(popups.length === 0, `legacy popup fallback emitted for a real popup: ${JSON.stringify(popups)}`);
+  assert(!tabIdWithUrl(first.url), "real popup incorrectly opened through tab wiring");
+  await until(() => popupWindows.some((event) => event.phase === "title" && event.id === firstOpen.id && (event.title ?? "").includes("opener=yes")), "popup opener proof in title");
+  const firstTitle = popupWindows.find((event) => event.phase === "title" && event.id === firstOpen.id);
+  assert(firstTitle, "missing first popup title event");
+  assert(firstTitle.url === first.url, `popup loaded URL ${firstTitle.url}; expected ${first.url}`);
+  assert((firstTitle.title ?? "").includes("MYBRO auto-1 opener=yes"), `popup title proof ${firstTitle.title}`);
+  note(`real popup opener/title ${firstTitle.title}`);
+  await sleep(250);
+  assert(!bridgeMessages.includes("mybro-popup-bridge-probe"), "a popup posted into the tab's nsh bridge");
+  note("inherited popup bridge messages ignored");
+  await until(() => popupWindows.some((event) => event.phase === "close" && event.id === firstOpen.id), "window.close popup teardown");
+  const firstClose = popupWindows.find((event) => event.phase === "close" && event.id === firstOpen.id);
+  assert(firstClose?.count === 0, `first popup close count ${firstClose?.count}`);
+  note("window.close closed real popup");
+}
+
+async function simultaneousPopupProbes(): Promise<number> {
+  assert(web, "web view ref missing");
+  popupGesture();
+  const manualA = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('manual-a', false)");
+  popupGesture();
+  const manualB = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('manual-b', false)");
+  assert(manualA.opened && manualB.opened, "simultaneous window.open calls returned null");
+  await until(() => popupWindows.filter((event) => event.phase === "open" && (event.url === manualA.url || event.url === manualB.url)).length === 2, "simultaneous popup opens");
+  const openA = popupWindows.find((event) => event.phase === "open" && event.url === manualA.url);
+  const openB = popupWindows.find((event) => event.phase === "open" && event.url === manualB.url);
+  assert(openA && openB, "missing simultaneous popup open records");
+  assert(openB.count === 2, `simultaneous popup count ${openB.count}`);
+  await until(() => popupWindows.some((event) => event.phase === "title" && event.id === openA.id && (event.title ?? "").includes("opener=yes")), "manual-a opener proof");
+  await until(() => popupWindows.some((event) => event.phase === "title" && event.id === openB.id && (event.title ?? "").includes("opener=yes")), "manual-b opener proof");
+  note("two simultaneous popups tracked independently");
+  // closePopup drives performClose:, the documented user-close path: it
+  // consults windowShouldClose: exactly like the red button, so the close
+  // probe runs first. these pages install no beforeunload handler, so the
+  // probe answers unprotected within milliseconds and approval closes.
+  web.closePopup(openA.id);
+  await until(() => popupWindows.some((event) => event.phase === "close" && event.id === openA.id), "manual-a native close");
+  const closeA = popupWindows.find((event) => event.phase === "close" && event.id === openA.id);
+  assert(closeA?.count === 1, `manual-a close count ${closeA?.count}`);
+  web.closePopup(openB.id);
+  await until(() => popupWindows.some((event) => event.phase === "close" && event.id === openB.id), "manual-b native close");
+  const closeB = popupWindows.find((event) => event.phase === "close" && event.id === openB.id);
+  assert(closeB?.count === 0, `manual-b close count ${closeB?.count}`);
+  note("NSWindow close path torn down cleanly");
+  return openA.id;
+}
+
+async function burstRefusalProbe() {
+  assert(web, "web view ref missing");
+  // auto-1, manual-a and manual-b fill the shared three-per-ten-second
+  // window-creation budget. The next window.open must fail in WebKit's
+  // ordinary way (null) rather than producing another native window. The
+  // gesture is deliberate here: with valid activation in place, the budget
+  // refusal is the only reason this open can fail.
+  const burstProbeStarted = Date.now();
+  popupGesture();
+  const burstProbe = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('burst-4', false)");
+  assert(!burstProbe.opened, "fourth rapid popup unexpectedly returned a window object");
+  await sleep(250);
+  assert(!popupWindows.some((event) => event.phase === "open" && event.url === burstProbe.url), "fourth rapid popup emitted an open event");
+  assert(popups.length === 0, `legacy popup fallback emitted for the refused burst popup: ${JSON.stringify(popups)}`);
+  note("fourth rapid popup creation refused");
+  // Attempts, not only successful windows, count against the same sliding
+  // budget. Anchor the expiry wait to the refused fourth attempt itself:
+  // anchoring it to the earlier manual pair can leave that attempt inside
+  // the window by a few hundred milliseconds and make cycle 3 flaky.
+  const popupBudgetWait = Math.max(0, 10_300 - (Date.now() - burstProbeStarted));
+  await sleep(popupBudgetWait);
+}
+
+async function popupCycleProbes(firstPopupCloseId: number) {
+  assert(web, "web view ref missing");
+  let lastCycleCreatedAt = 0;
+  for (let index = 1; index <= 3; index += 1) {
+    popupGesture();
+    const cycle = await evaluate<{ opened: boolean; url: string }>(`window.openTestPopup('cycle-${index}', true)`);
+    lastCycleCreatedAt = Date.now();
+    assert(cycle.opened, `cycle ${index} window.open returned null`);
+    await until(() => popupWindows.some((event) => event.phase === "open" && event.url === cycle.url), `cycle ${index} open`);
+    const cycleOpen = popupWindows.find((event) => event.phase === "open" && event.url === cycle.url);
+    assert(cycleOpen, `cycle ${index} open record missing`);
+    await until(() => popupWindows.some((event) => event.phase === "close" && event.id === cycleOpen.id), `cycle ${index} close`);
+  }
+  assert(!popupWindows.some((event) => event.phase === "close" && event.count !== 0 && event.id !== firstPopupCloseId), `unexpected overlapping close counts ${JSON.stringify(popupWindows)}`);
+  assert(popups.length === 0, `legacy popup fallback emitted during popup cycles: ${JSON.stringify(popups)}`);
+  note("3 repeated open/close cycles clean");
+  // The three cycle popups refill the same burst budget. Let it expire
+  // before the nested-popup behavior probe, which is not itself a burst probe.
+  const cycleBudgetWait = Math.max(0, 10_300 - (Date.now() - lastCycleCreatedAt));
+  await sleep(cycleBudgetWait);
+}
+
+async function nestedPopupProbe() {
+  assert(web, "web view ref missing");
+  popupGesture();
+  const nested = await evaluate<{ opened: boolean; url: string; innerUrl: string }>("window.openTestPopup('nested-blank', false)");
+  assert(nested.opened && nested.innerUrl, "nested popup probe did not initialize");
+  await until(() => popupWindows.some((event) => event.phase === "open" && event.url === nested.url), "nested popup open");
+  const nestedOpen = popupWindows.find((event) => event.phase === "open" && event.url === nested.url);
+  assert(nestedOpen, "missing nested popup open record");
+  const opensBeforeInner = popupWindows.filter((event) => event.phase === "open").length;
+  // The popup cannot click its own target=_blank anchor anymore: without a
+  // user gesture in the popup, javaScriptCanOpenWindowsAutomatically=false
+  // popup-blocks the navigation before the native rewrite can apply
+  // (measured). Production users click with real activation inside the
+  // popup; the harness has no input channel into popups, so the opener
+  // drives the same anchor click cross-document instead. blob: popups are
+  // same-origin with the opener, the click executes inside an evaluation
+  // task whose activation WebKit honors (measured), and the navigation
+  // still reaches decidePolicy as a nil-target link activation, so the
+  // same-popup rewrite evidence below is unchanged.
+  popupGesture();
+  let nestedClick = false;
+  const nestedClickDeadline = Date.now() + 4000;
+  while (!nestedClick && Date.now() < nestedClickDeadline) {
+    nestedClick = await evaluate<boolean>(`(() => {
+      const child = window.popupProbeLastChild;
+      if (!child || child.closed) return false;
+      const anchor = child.document ? child.document.getElementById("inner-link") : null;
+      if (!anchor) return false;
+      anchor.click();
+      return true;
+    })()`);
+    if (!nestedClick) await sleep(60);
+  }
+  assert(nestedClick, "nested inner anchor never became clickable from the opener");
+  await until(() => popupWindows.some((event) => event.phase === "title" && event.id === nestedOpen.id && (event.title ?? "").includes("nested-inner opener=yes")), "target=_blank inside popup title");
+  assert(!popupWindows.some((event) => event.phase === "open" && event.url === nested.innerUrl), "target=_blank inside popup created another native popup");
+  assert(popupWindows.filter((event) => event.phase === "open").length === opensBeforeInner, "target=_blank inside popup increased the popup count");
+  web.closePopup(nestedOpen.id);
+  await until(() => popupWindows.some((event) => event.phase === "close" && event.id === nestedOpen.id), "nested popup close");
+  note("target blank inside popup stayed same-window");
+}
+
+async function plainLinkClickProbe() {
+  assert(web, "web view ref missing");
+  const plainLink = await center("plain");
+  web.sendInput({ type: "click", x: plainLink.x, y: plainLink.y });
+  await sleep(350);
+  assert((await evaluate<string>("location.href")).includes("#middle"), "plain same-frame click was cancelled or did not navigate");
+  note("plain click stayed same-frame");
+}
+
+async function downloadClickProbe() {
+  assert(web, "web view ref missing");
+  html.set(downloadHtml());
+  await expectLoad(4);
+  downloads.length = 0;
+  const downloadLink = await center("download");
+  web.sendInput({ type: "click", x: downloadLink.x, y: downloadLink.y });
+  await sleep(350);
+  const downloadProbe = JSON.parse(await evaluate<string>("JSON.stringify(window.downloadProbe)"));
+  assert(downloadProbe.clicks === 1, `download link click count ${downloadProbe.clicks} href ${downloadProbe.href}`);
+  await until(() => downloads.some((d) => d.state === "finished" || d.state === "failed"), "download terminal event", 10000);
+  const startedDownload = downloads.find((d) => d.state === "started");
+  const finishedDownload = downloads.find((d) => d.state === "finished");
+  const failedDownload = downloads.find((d) => d.state === "failed");
+  if (failedDownload) throw new Error(`download failed: ${failedDownload.message ?? "unknown"}`);
+  assert(startedDownload && finishedDownload, `download events ${JSON.stringify(downloads)}`);
+  assert(startedDownload.id === finishedDownload.id, "download id changed between started and finished");
+  assert(finishedDownload.filename === "mybro-download-test.txt", `download filename ${finishedDownload.filename}`);
+  // The native side reads the finished file's metadata before emitting
+  // `bytes`; NSH's test sandbox refuses even the app's own temporary data
+  // directory to `fs/promises`, so the event byte count is the accessible
+  // on-disk proof here.
+  assert(typeof finishedDownload.bytes === "number" && finishedDownload.bytes === 23, `download byte count ${finishedDownload.bytes}`);
+  assert(finishedDownload.path.includes("/downloads/") && finishedDownload.path.endsWith("/mybro-download-test.txt"), `unexpected download path ${finishedDownload.path}`);
+  note(`download ${finishedDownload.bytes} bytes`);
+}
+
+async function dialogProbes() {
+  assert(web, "web view ref missing");
+  html.set(dialogHtml());
+  await expectLoad(5);
+  await evaluate<string>(`(() => {
+    window.dialogResults = [];
+    setTimeout(() => {
+      alert('phase2-alert');
+      window.dialogResults.push('alert');
+      const confirmed = confirm('phase2-confirm');
+      window.dialogResults.push('confirm:' + confirmed);
+      const answer = prompt('phase2-prompt', 'phase2-default');
+      window.dialogResults.push('prompt:' + answer);
+    }, 0);
+    return 'scheduled';
+  })()`);
+  await sleep(1800);
+  let dialogResults: string[] = [];
+  try {
+    dialogResults = await evaluate<string[]>("window.dialogResults", 2500);
+  } catch {
+    // Without MYBRO_WEBVIEW_TEST_DIALOGS=1 the real modal sheets correctly
+    // wait for a human; do not turn that into a hanging automated run.
+  }
+  if (dialogResults.length === 0) {
+    note("dialogs manual/env-gated");
+  } else {
+    assert(dialogResults.includes("alert"), `alert did not complete: ${JSON.stringify(dialogResults)}`);
+    assert(dialogResults.includes("confirm:true"), `confirm did not complete true: ${JSON.stringify(dialogResults)}`);
+    assert(dialogResults.includes("prompt:phase2-default"), `prompt did not complete with default: ${JSON.stringify(dialogResults)}`);
+    note("dialogs completed");
+  }
+}
+
+async function spaNavigationProbe() {
+  assert(web, "web view ref missing");
+  html.set(spaHtml());
+  await expectLoad(6);
+  navStates.length = 0;
+  await evaluate<string>(`document.title = 'SPA pushed'; history.pushState({}, '', '/spa?x=1#frag'); 'pushed'`);
+  await until(() => navStates.some((n) => n.url === SPA_URL && n.title === "SPA pushed"), "same-document navigation state");
+  const sameDocument = navStates.find((n) => n.url === SPA_URL && n.title === "SPA pushed");
+  assert(sameDocument, `pushState states ${JSON.stringify(navStates)}`);
+  note("pushState navigationStateChange");
+}
+
+async function connectionFailureProbe(): Promise<{ retryNonce: string | null | undefined; baseHtmlLoadsBeforeErrors: number }> {
+  assert(web, "web view ref missing");
+  errors.length = 0;
+  retryHooks = 0;
+  clearTabLoadError(SOURCE_TAB_ID);
+  errorHtmlOverride.set(undefined);
+  fixtureHtmlEnabled.set(false);
+  const baseHtmlLoadsBeforeErrors = loadStartStates.filter((state) => state.url === BASE).length;
+  web.load({ src: FAIL_URL });
+  await until(() => errors.some((event) => event.url === FAIL_URL), "enriched navigation error", 8000);
+  const failure = errors.find((event) => event.url === FAIL_URL);
+  assert(failure, "missing failing-url error event");
+  assert(failure.domain === "NSURLErrorDomain", `error domain ${failure.domain}`);
+  assert(failure.nsError === -1004, `error code ${failure.nsError}`);
+  assert(typeof failure.message === "string" && failure.message.length > 0, `error message ${failure.message}`);
+  assert(failure.code === undefined, `navigation failure fabricated code ${failure.code}`);
+  assert(failure.provisional === true, `provisional flag ${failure.provisional}`);
+  assert(errorPageDecision(failure), "errorPageDecision rejected the connection failure");
+  assert(tabLoadErrors()[SOURCE_TAB_ID]?.url === FAIL_URL, `stored error url ${tabLoadErrors()[SOURCE_TAB_ID]?.url}`);
+  const retryNonce = tabLoadErrors()[SOURCE_TAB_ID]?.nonce;
+  assert(typeof retryNonce === "string" && /^[0-9a-f]{32}$/.test(retryNonce), "missing 128-bit retry error nonce");
+  note(`error ${failure.domain} ${failure.nsError} provisional`);
+  return { retryNonce, baseHtmlLoadsBeforeErrors };
+}
+
+async function errorPageRetryProbe(retryNonce: string | null | undefined, baseHtmlLoadsBeforeErrors: number) {
+  assert(web, "web view ref missing");
+
+  const retryText = await evaluateUntil<string>(
+    "document.getElementById('retry')?.textContent || ''",
+    (text) => text === "Try Again",
+    "generated error page content",
+  );
+  assert(retryText === "Try Again", `retry button text ${JSON.stringify(retryText)}`);
+  const startsBeforeRetry = loadStarts;
+  const stateClearsBeforeRetry = errorStateClears;
+  const overrideClearsBeforeRetry = errorOverrideClears;
+  try {
+    await evaluate<string>("document.getElementById('retry').click(); 'retry clicked'", 1000);
+  } catch {
+    // clicking retry can navigate before the evaluation's own reply returns
+  }
+  await until(() => retryHooks === 1, "retry message through production webnav wiring");
+  await until(() => tabLoadErrors()[SOURCE_TAB_ID]?.nonce === null || tabLoadErrors()[SOURCE_TAB_ID] === undefined, "retry nonce consumption");
+  await until(() => loadStarts > startsBeforeRetry, "retry navigation loadStart");
+  assert(errorStateClears > stateClearsBeforeRetry, `retry loadStart did not clear the error state; starts ${JSON.stringify(loadStartStates)} pending ${errorPageLoadPending}`);
+  assert(errorOverrideClears > overrideClearsBeforeRetry, "retry loadStart did not remove the error html override");
+  await until(() => errors.filter((event) => event.url === FAIL_URL).length >= 2, "second failure proving retry reload", 8000);
+  const replacementRetryNonce = tabLoadErrors()[SOURCE_TAB_ID]?.nonce;
+  assert(typeof replacementRetryNonce === "string" && replacementRetryNonce !== retryNonce, "failed retry did not receive a fresh nonce");
+  // The connection failure and the generated-page load can race the harness
+  // statements above. Count base-URL document loads from a checkpoint taken
+  // before the first failure: the first and second generated error pages
+  // are the two new loads. Titles cannot identify them because loadStart
+  // reports the previous document's title.
+  await until(
+    () => loadStartStates.filter((state) => state.url === BASE).length >= baseHtmlLoadsBeforeErrors + 2,
+    "second error page loadStart",
+  );
+  note("error page retry reloaded failing url");
+}
+
+async function htmlRemovalProbe() {
+  assert(web, "web view ref missing");
+  const removalProbe = "<!doctype html><html><head><title>removal probe</title></head><body>removal probe</body></html>";
+  const startsBeforeRemovalProbe = loadStarts;
+  errorHtmlOverride.set(removalProbe);
+  await until(() => loadStarts > startsBeforeRemovalProbe, "removal probe html loadStart");
+  const startsBeforeRemoval = loadStarts;
+  errorHtmlOverride.set(undefined);
+  await sleep(500);
+  assert(loadStarts === startsBeforeRemoval, "removing html unexpectedly reloaded the stale src prop");
+  note("html removal did not reload stale src");
+}
+
+async function tlsForgeryNegativeProbe() {
+  assert(web, "web view ref missing");
+  clearTabLoadError(SOURCE_TAB_ID);
+  errorHtmlOverride.set(undefined);
+  errorPageLoadPending = false;
+  errors.length = 0;
+  proceedHooks = 0;
+  insecureCommands.length = 0;
+  bridgeMessages.length = 0;
+  // Reproduce the audit's attack shape: the old document spams both missing-
+  // nonce and wrong-nonce commands while the TLS failure and generated error
+  // page are racing into place. Neither may register an exception or reload.
+  await evaluate<string>(`window.mybroForgeCount = 0; window.mybroForgeTimer = setInterval(function(){
+    window.mybroForgeCount += 1;
+    window.nsh.postMessage(JSON.stringify({type:"mybro:proceed-insecure"}));
+    window.nsh.postMessage(JSON.stringify({type:"mybro:proceed-insecure",nonce:"ffffffffffffffffffffffffffffffff"}));
+  }, 1); 'forgery armed'`);
+  web.load({ src: TLS_URL });
+  await until(() => errors.some((event) => event.url === TLS_URL), "self-signed TLS navigation error", 8000);
+  // If the interval died with the old document before the error state was
+  // visible, post the same forged messages directly from the active page.
+  // Either path is page-controlled input over the production bridge.
+  try {
+    await evaluate<string>(`window.nsh.postMessage(JSON.stringify({type:"mybro:proceed-insecure"}));
+      window.nsh.postMessage(JSON.stringify({type:"mybro:proceed-insecure",nonce:"ffffffffffffffffffffffffffffffff"}));
+      'forged directly'`, 1000);
+  } catch {
+    // The generated page may replace the document mid-evaluation; the spam
+    // above still counts as the same attacker-controlled input.
+  }
+  await sleep(500);
+  const forgedCount = bridgeMessages.filter((data) => data.includes("mybro:proceed-insecure")).length;
+  assert(forgedCount > 0, "TLS negative test did not receive any forged proceed messages");
+  assert(insecureCommands.length === 0, `forged proceed registered certificate exceptions ${JSON.stringify(insecureCommands)}`);
+  assert(errors.filter((event) => event.url === TLS_URL).length === 1, `forged proceed caused another TLS navigation/error ${JSON.stringify(errors)}`);
+  assert(!navStates.some((state) => state.url === TLS_URL && state.loading === false), `forged proceed committed the TLS page ${JSON.stringify(navStates)}`);
+  note(`forged proceed ignored ${forgedCount}x`);
+  const tlsFailure = errors.find((event) => event.url === TLS_URL);
+  assert(tlsFailure, "missing TLS failure event");
+  assert(tlsFailure.domain === "NSURLErrorDomain", `TLS error domain ${tlsFailure.domain}`);
+  assert(tlsFailure.nsError === -1200 || tlsFailure.nsError === -1202, `TLS error code ${tlsFailure.nsError}; start the self-signed test server on 127.0.0.1:18443`);
+  assert(errorPageDecision(tlsFailure), "errorPageDecision rejected the TLS failure");
+  assert(tabLoadErrors()[SOURCE_TAB_ID]?.url === TLS_URL, `stored TLS error url ${tabLoadErrors()[SOURCE_TAB_ID]?.url}`);
+  assert(typeof tabLoadErrors()[SOURCE_TAB_ID]?.nonce === "string", "TLS error state lost its nonce before the real error-page action");
+  note(`tls error ${tlsFailure.nsError}`);
+}
+
+async function tlsProceedAnywayProbe() {
+  assert(web, "web view ref missing");
+
+  const proceedText = await evaluateUntil<string>(
+    "document.getElementById('proceed-insecure')?.textContent || ''",
+    (text) => text === "Proceed anyway (unsafe)",
+    "TLS proceed action",
+  );
+  assert(proceedText === "Proceed anyway (unsafe)", `proceed button text ${JSON.stringify(proceedText)}`);
+  const loadsBeforeProceed = loads;
+  const proceedHooksBeforeRealClick = proceedHooks;
+  try {
+    await evaluate<string>("document.getElementById('proceed-insecure').click(); 'proceed clicked'", 1000);
+  } catch {
+    // clicking proceed can navigate before the evaluation's own reply returns
+  }
+  await until(() => proceedHooks > proceedHooksBeforeRealClick, "proceed message through production webnav wiring");
+  assert(insecureCommands.slice().length === 1, `real nonce did not reach allowInsecure exactly once ${JSON.stringify(insecureCommands)}`);
+  await until(() => loads > loadsBeforeProceed, "TLS proceed-anyway load", 10000);
+  let tlsLocation = "";
+  try {
+    tlsLocation = await evaluateUntil<string>("location.href", (url) => url === TLS_URL, "TLS final location");
+  } catch (error) {
+    let current = "<evaluate failed>";
+    try {
+      current = await evaluate<string>("location.href", 1000);
+    } catch {}
+    throw new Error(`${error instanceof Error ? error.message : String(error)}; current=${current}; errors=${JSON.stringify(errors)}; starts=${JSON.stringify(loadStartStates.slice(-8))}`);
+  }
+  assert(tlsLocation === TLS_URL, `TLS final location ${tlsLocation}`);
+  assert(errors.filter((event) => event.url === TLS_URL).length === 1, `TLS navigation failed again after the exception ${JSON.stringify(errors)}`);
+  note("TLS proceed anyway loaded self-signed host");
+}
+
+async function explicitDownloadProbes() {
+  assert(web, "web view ref missing");
+  const explicitDownloadStart = downloads.length;
+  web.startDownload(TLS_URL);
+  await until(() => downloads.slice(explicitDownloadStart).some((event) => event.state === "finished" || event.state === "failed"), "explicit startDownload terminal event", 10000);
+  const explicitEvents = downloads.slice(explicitDownloadStart);
+  const explicitStarted = explicitEvents.find((event) => event.state === "started");
+  const explicitFinished = explicitEvents.find((event) => event.state === "finished");
+  const explicitFailed = explicitEvents.find((event) => event.state === "failed");
+  if (explicitFailed) throw new Error(`explicit startDownload failed: ${explicitFailed.message ?? "unknown"}`);
+  assert(explicitStarted && explicitFinished, `explicit startDownload events ${JSON.stringify(explicitEvents)}`);
+  assert(explicitStarted.id === explicitFinished.id, "explicit startDownload id changed");
+  assert(explicitFinished.url === TLS_URL, `explicit startDownload url ${explicitFinished.url}`);
+  note("startDownload finished through download delegate");
+
+  const cancelDownloadStart = downloads.length;
+  web.startDownload("http://127.0.0.1:18080/slow-download");
+  await until(() => downloads.slice(cancelDownloadStart).some((event) => event.state === "started"), "slow download started event", 10000);
+  const cancelStarted = downloads.slice(cancelDownloadStart).find((event) => event.state === "started");
+  assert(cancelStarted, `slow download events ${JSON.stringify(downloads.slice(cancelDownloadStart))}`);
+  web.cancelDownload(cancelStarted.id);
+  await until(
+    () => downloads.slice(cancelDownloadStart).some((event) => event.state === "cancelled" && event.id === cancelStarted.id),
+    "cancelDownload cancellation event",
+    10000,
+  );
+  const cancelEvents = downloads.slice(cancelDownloadStart).filter((event) => event.id === cancelStarted.id);
+  assert(!cancelEvents.some((event) => event.state === "failed"), `cancel surfaced as failed ${JSON.stringify(cancelEvents)}`);
+  assert(cancelEvents.find((event) => event.state === "cancelled")?.reason === "app", `cancel reason ${JSON.stringify(cancelEvents)}`);
+  note("cancelDownload cancelled a slow transfer");
+}
 async function run() {
   try {
     seedIntegrationStore();
@@ -2897,415 +3351,49 @@ async function run() {
     privateProbeVisible.set(false);
     await sleep(300);
 
-    const widthBefore = await evaluate<number>("window.innerWidth");
-    zoom.set(1.5);
-    await sleep(500);
-    const widthZoomed = await evaluate<number>("window.innerWidth");
-    const ratio = widthBefore / widthZoomed;
-    assert(Math.abs(ratio - 1.5) < 0.08, `pageZoom innerWidth ratio ${ratio} (before ${widthBefore}, after ${widthZoomed})`);
-    note(`pageZoom ${widthBefore}->${widthZoomed}`);
-    // Keep the zoom applied: the click below also proves sendInput's
-    // pageZoom/magnification coordinate conversion, not only trusted delivery.
-    const button = await center("clickme");
-    web.sendInput({ type: "click", x: button.x, y: button.y });
-    await sleep(350);
-    const clickResult = await evaluate<any>("window.result");
-    assert(clickResult.clicks === 1, `trusted click count ${clickResult.clicks}`);
-    assert(clickResult.clickTrusted === true, "click event was not trusted");
-    note("click trusted");
-
-    const field = await center("field");
-    web.sendInput({ type: "click", x: field.x, y: field.y });
-    await sleep(200);
-    web.sendInput({ type: "text", text: "abc" });
-    await sleep(350);
-    const textResult = await evaluate<any>("window.result");
-    assert(textResult.value === "abc", `typed value ${JSON.stringify(textResult.value)}`);
-    assert(textResult.allKeysTrusted === true, "a keydown event was not trusted");
-    assert(textResult.inputTrusted === true, "an input event was not trusted");
-    note("text trusted");
+    await zoomAndTrustedInputProbes();
 
     await geolocationProbe();
 
-    html.set(popupHtml());
-    await expectLoad(2);
-    assert((await evaluate<boolean>("typeof window.openTestPopup === 'function'")) === true, "popup probe page did not initialize");
+    await firstRealPopupProbe();
 
-    popupGesture();
-    const first = await evaluate<{ opened: boolean; url: string; label: string }>("window.openTestPopup('auto-1', true)");
-    assert(first.opened, "window.open returned null for the real popup");
-    await until(() => popupWindows.some((event) => event.phase === "open" && event.url === first.url), "real popup open event");
-    const firstOpen = popupWindows.find((event) => event.phase === "open" && event.url === first.url);
-    assert(firstOpen, "missing first popup open event");
-    assert(firstOpen.count === 1, `first popup open count ${firstOpen.count}`);
-    assert(firstOpen.width === 420 && firstOpen.height === 360, `windowFeatures size ${firstOpen.width}x${firstOpen.height}`);
-    assert(popups.length === 0, `legacy popup fallback emitted for a real popup: ${JSON.stringify(popups)}`);
-    assert(!tabIdWithUrl(first.url), "real popup incorrectly opened through tab wiring");
-    await until(() => popupWindows.some((event) => event.phase === "title" && event.id === firstOpen.id && (event.title ?? "").includes("opener=yes")), "popup opener proof in title");
-    const firstTitle = popupWindows.find((event) => event.phase === "title" && event.id === firstOpen.id);
-    assert(firstTitle, "missing first popup title event");
-    assert(firstTitle.url === first.url, `popup loaded URL ${firstTitle.url}; expected ${first.url}`);
-    assert((firstTitle.title ?? "").includes("MYBRO auto-1 opener=yes"), `popup title proof ${firstTitle.title}`);
-    note(`real popup opener/title ${firstTitle.title}`);
-    await sleep(250);
-    assert(!bridgeMessages.includes("mybro-popup-bridge-probe"), "a popup posted into the tab's nsh bridge");
-    note("inherited popup bridge messages ignored");
-    await until(() => popupWindows.some((event) => event.phase === "close" && event.id === firstOpen.id), "window.close popup teardown");
-    const firstClose = popupWindows.find((event) => event.phase === "close" && event.id === firstOpen.id);
-    assert(firstClose?.count === 0, `first popup close count ${firstClose?.count}`);
-    note("window.close closed real popup");
+    const firstPopupCloseId = await simultaneousPopupProbes();
 
-    popupGesture();
-    const manualA = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('manual-a', false)");
-    popupGesture();
-    const manualB = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('manual-b', false)");
-    assert(manualA.opened && manualB.opened, "simultaneous window.open calls returned null");
-    await until(() => popupWindows.filter((event) => event.phase === "open" && (event.url === manualA.url || event.url === manualB.url)).length === 2, "simultaneous popup opens");
-    const openA = popupWindows.find((event) => event.phase === "open" && event.url === manualA.url);
-    const openB = popupWindows.find((event) => event.phase === "open" && event.url === manualB.url);
-    assert(openA && openB, "missing simultaneous popup open records");
-    assert(openB.count === 2, `simultaneous popup count ${openB.count}`);
-    await until(() => popupWindows.some((event) => event.phase === "title" && event.id === openA.id && (event.title ?? "").includes("opener=yes")), "manual-a opener proof");
-    await until(() => popupWindows.some((event) => event.phase === "title" && event.id === openB.id && (event.title ?? "").includes("opener=yes")), "manual-b opener proof");
-    note("two simultaneous popups tracked independently");
-    // closePopup drives performClose:, the documented user-close path: it
-    // consults windowShouldClose: exactly like the red button, so the close
-    // probe runs first. these pages install no beforeunload handler, so the
-    // probe answers unprotected within milliseconds and approval closes.
-    web.closePopup(openA.id);
-    await until(() => popupWindows.some((event) => event.phase === "close" && event.id === openA.id), "manual-a native close");
-    const closeA = popupWindows.find((event) => event.phase === "close" && event.id === openA.id);
-    assert(closeA?.count === 1, `manual-a close count ${closeA?.count}`);
-    web.closePopup(openB.id);
-    await until(() => popupWindows.some((event) => event.phase === "close" && event.id === openB.id), "manual-b native close");
-    const closeB = popupWindows.find((event) => event.phase === "close" && event.id === openB.id);
-    assert(closeB?.count === 0, `manual-b close count ${closeB?.count}`);
-    note("NSWindow close path torn down cleanly");
+    await burstRefusalProbe();
 
-    // auto-1, manual-a and manual-b fill the shared three-per-ten-second
-    // window-creation budget. The next window.open must fail in WebKit's
-    // ordinary way (null) rather than producing another native window. The
-    // gesture is deliberate here: with valid activation in place, the budget
-    // refusal is the only reason this open can fail.
-    const burstProbeStarted = Date.now();
-    popupGesture();
-    const burstProbe = await evaluate<{ opened: boolean; url: string }>("window.openTestPopup('burst-4', false)");
-    assert(!burstProbe.opened, "fourth rapid popup unexpectedly returned a window object");
-    await sleep(250);
-    assert(!popupWindows.some((event) => event.phase === "open" && event.url === burstProbe.url), "fourth rapid popup emitted an open event");
-    assert(popups.length === 0, `legacy popup fallback emitted for the refused burst popup: ${JSON.stringify(popups)}`);
-    note("fourth rapid popup creation refused");
-    // Attempts, not only successful windows, count against the same sliding
-    // budget. Anchor the expiry wait to the refused fourth attempt itself:
-    // anchoring it to the earlier manual pair can leave that attempt inside
-    // the window by a few hundred milliseconds and make cycle 3 flaky.
-    const popupBudgetWait = Math.max(0, 10_300 - (Date.now() - burstProbeStarted));
-    await sleep(popupBudgetWait);
+    await popupCycleProbes(firstPopupCloseId);
 
-    let lastCycleCreatedAt = 0;
-    for (let index = 1; index <= 3; index += 1) {
-      popupGesture();
-      const cycle = await evaluate<{ opened: boolean; url: string }>(`window.openTestPopup('cycle-${index}', true)`);
-      lastCycleCreatedAt = Date.now();
-      assert(cycle.opened, `cycle ${index} window.open returned null`);
-      await until(() => popupWindows.some((event) => event.phase === "open" && event.url === cycle.url), `cycle ${index} open`);
-      const cycleOpen = popupWindows.find((event) => event.phase === "open" && event.url === cycle.url);
-      assert(cycleOpen, `cycle ${index} open record missing`);
-      await until(() => popupWindows.some((event) => event.phase === "close" && event.id === cycleOpen.id), `cycle ${index} close`);
-    }
-    assert(!popupWindows.some((event) => event.phase === "close" && event.count !== 0 && event.id !== openA.id), `unexpected overlapping close counts ${JSON.stringify(popupWindows)}`);
-    assert(popups.length === 0, `legacy popup fallback emitted during popup cycles: ${JSON.stringify(popups)}`);
-    note("3 repeated open/close cycles clean");
-    // The three cycle popups refill the same burst budget. Let it expire
-    // before the nested-popup behavior probe, which is not itself a burst probe.
-    const cycleBudgetWait = Math.max(0, 10_300 - (Date.now() - lastCycleCreatedAt));
-    await sleep(cycleBudgetWait);
-
-    popupGesture();
-    const nested = await evaluate<{ opened: boolean; url: string; innerUrl: string }>("window.openTestPopup('nested-blank', false)");
-    assert(nested.opened && nested.innerUrl, "nested popup probe did not initialize");
-    await until(() => popupWindows.some((event) => event.phase === "open" && event.url === nested.url), "nested popup open");
-    const nestedOpen = popupWindows.find((event) => event.phase === "open" && event.url === nested.url);
-    assert(nestedOpen, "missing nested popup open record");
-    const opensBeforeInner = popupWindows.filter((event) => event.phase === "open").length;
-    // The popup cannot click its own target=_blank anchor anymore: without a
-    // user gesture in the popup, javaScriptCanOpenWindowsAutomatically=false
-    // popup-blocks the navigation before the native rewrite can apply
-    // (measured). Production users click with real activation inside the
-    // popup; the harness has no input channel into popups, so the opener
-    // drives the same anchor click cross-document instead. blob: popups are
-    // same-origin with the opener, the click executes inside an evaluation
-    // task whose activation WebKit honors (measured), and the navigation
-    // still reaches decidePolicy as a nil-target link activation, so the
-    // same-popup rewrite evidence below is unchanged.
-    popupGesture();
-    let nestedClick = false;
-    const nestedClickDeadline = Date.now() + 4000;
-    while (!nestedClick && Date.now() < nestedClickDeadline) {
-      nestedClick = await evaluate<boolean>(`(() => {
-        const child = window.popupProbeLastChild;
-        if (!child || child.closed) return false;
-        const anchor = child.document ? child.document.getElementById("inner-link") : null;
-        if (!anchor) return false;
-        anchor.click();
-        return true;
-      })()`);
-      if (!nestedClick) await sleep(60);
-    }
-    assert(nestedClick, "nested inner anchor never became clickable from the opener");
-    await until(() => popupWindows.some((event) => event.phase === "title" && event.id === nestedOpen.id && (event.title ?? "").includes("nested-inner opener=yes")), "target=_blank inside popup title");
-    assert(!popupWindows.some((event) => event.phase === "open" && event.url === nested.innerUrl), "target=_blank inside popup created another native popup");
-    assert(popupWindows.filter((event) => event.phase === "open").length === opensBeforeInner, "target=_blank inside popup increased the popup count");
-    web.closePopup(nestedOpen.id);
-    await until(() => popupWindows.some((event) => event.phase === "close" && event.id === nestedOpen.id), "nested popup close");
-    note("target blank inside popup stayed same-window");
+    await nestedPopupProbe();
 
     await targetBlankAndBridgeProbes();
 
     await externalNavigationProbes();
 
-    const plainLink = await center("plain");
-    web.sendInput({ type: "click", x: plainLink.x, y: plainLink.y });
-    await sleep(350);
-    assert((await evaluate<string>("location.href")).includes("#middle"), "plain same-frame click was cancelled or did not navigate");
-    note("plain click stayed same-frame");
+    await plainLinkClickProbe();
 
-    html.set(downloadHtml());
-    await expectLoad(4);
-    downloads.length = 0;
-    const downloadLink = await center("download");
-    web.sendInput({ type: "click", x: downloadLink.x, y: downloadLink.y });
-    await sleep(350);
-    const downloadProbe = JSON.parse(await evaluate<string>("JSON.stringify(window.downloadProbe)"));
-    assert(downloadProbe.clicks === 1, `download link click count ${downloadProbe.clicks} href ${downloadProbe.href}`);
-    await until(() => downloads.some((d) => d.state === "finished" || d.state === "failed"), "download terminal event", 10000);
-    const startedDownload = downloads.find((d) => d.state === "started");
-    const finishedDownload = downloads.find((d) => d.state === "finished");
-    const failedDownload = downloads.find((d) => d.state === "failed");
-    if (failedDownload) throw new Error(`download failed: ${failedDownload.message ?? "unknown"}`);
-    assert(startedDownload && finishedDownload, `download events ${JSON.stringify(downloads)}`);
-    assert(startedDownload.id === finishedDownload.id, "download id changed between started and finished");
-    assert(finishedDownload.filename === "mybro-download-test.txt", `download filename ${finishedDownload.filename}`);
-    // The native side reads the finished file's metadata before emitting
-    // `bytes`; NSH's test sandbox refuses even the app's own temporary data
-    // directory to `fs/promises`, so the event byte count is the accessible
-    // on-disk proof here.
-    assert(typeof finishedDownload.bytes === "number" && finishedDownload.bytes === 23, `download byte count ${finishedDownload.bytes}`);
-    assert(finishedDownload.path.includes("/downloads/") && finishedDownload.path.endsWith("/mybro-download-test.txt"), `unexpected download path ${finishedDownload.path}`);
-    note(`download ${finishedDownload.bytes} bytes`);
+    await downloadClickProbe();
 
     await pdfSaveProbe();
 
-    html.set(dialogHtml());
-    await expectLoad(5);
-    await evaluate<string>(`(() => {
-      window.dialogResults = [];
-      setTimeout(() => {
-        alert('phase2-alert');
-        window.dialogResults.push('alert');
-        const confirmed = confirm('phase2-confirm');
-        window.dialogResults.push('confirm:' + confirmed);
-        const answer = prompt('phase2-prompt', 'phase2-default');
-        window.dialogResults.push('prompt:' + answer);
-      }, 0);
-      return 'scheduled';
-    })()`);
-    await sleep(1800);
-    let dialogResults: string[] = [];
-    try {
-      dialogResults = await evaluate<string[]>("window.dialogResults", 2500);
-    } catch {
-      // Without MYBRO_WEBVIEW_TEST_DIALOGS=1 the real modal sheets correctly
-      // wait for a human; do not turn that into a hanging automated run.
-    }
-    if (dialogResults.length === 0) {
-      note("dialogs manual/env-gated");
-    } else {
-      assert(dialogResults.includes("alert"), `alert did not complete: ${JSON.stringify(dialogResults)}`);
-      assert(dialogResults.includes("confirm:true"), `confirm did not complete true: ${JSON.stringify(dialogResults)}`);
-      assert(dialogResults.includes("prompt:phase2-default"), `prompt did not complete with default: ${JSON.stringify(dialogResults)}`);
-      note("dialogs completed");
-    }
+    await dialogProbes();
 
-    html.set(spaHtml());
-    await expectLoad(6);
-    navStates.length = 0;
-    await evaluate<string>(`document.title = 'SPA pushed'; history.pushState({}, '', '/spa?x=1#frag'); 'pushed'`);
-    await until(() => navStates.some((n) => n.url === SPA_URL && n.title === "SPA pushed"), "same-document navigation state");
-    const sameDocument = navStates.find((n) => n.url === SPA_URL && n.title === "SPA pushed");
-    assert(sameDocument, `pushState states ${JSON.stringify(navStates)}`);
-    note("pushState navigationStateChange");
+    await spaNavigationProbe();
 
-    errors.length = 0;
-    retryHooks = 0;
-    clearTabLoadError(SOURCE_TAB_ID);
-    errorHtmlOverride.set(undefined);
-    fixtureHtmlEnabled.set(false);
-    const baseHtmlLoadsBeforeErrors = loadStartStates.filter((state) => state.url === BASE).length;
-    web.load({ src: FAIL_URL });
-    await until(() => errors.some((event) => event.url === FAIL_URL), "enriched navigation error", 8000);
-    const failure = errors.find((event) => event.url === FAIL_URL);
-    assert(failure, "missing failing-url error event");
-    assert(failure.domain === "NSURLErrorDomain", `error domain ${failure.domain}`);
-    assert(failure.nsError === -1004, `error code ${failure.nsError}`);
-    assert(typeof failure.message === "string" && failure.message.length > 0, `error message ${failure.message}`);
-    assert(failure.code === undefined, `navigation failure fabricated code ${failure.code}`);
-    assert(failure.provisional === true, `provisional flag ${failure.provisional}`);
-    assert(errorPageDecision(failure), "errorPageDecision rejected the connection failure");
-    assert(tabLoadErrors()[SOURCE_TAB_ID]?.url === FAIL_URL, `stored error url ${tabLoadErrors()[SOURCE_TAB_ID]?.url}`);
-    const retryNonce = tabLoadErrors()[SOURCE_TAB_ID]?.nonce;
-    assert(typeof retryNonce === "string" && /^[0-9a-f]{32}$/.test(retryNonce), "missing 128-bit retry error nonce");
-    note(`error ${failure.domain} ${failure.nsError} provisional`);
+    const failureCheckpoint = await connectionFailureProbe();
 
-    const retryText = await evaluateUntil<string>(
-      "document.getElementById('retry')?.textContent || ''",
-      (text) => text === "Try Again",
-      "generated error page content",
-    );
-    assert(retryText === "Try Again", `retry button text ${JSON.stringify(retryText)}`);
-    const startsBeforeRetry = loadStarts;
-    const stateClearsBeforeRetry = errorStateClears;
-    const overrideClearsBeforeRetry = errorOverrideClears;
-    try {
-      await evaluate<string>("document.getElementById('retry').click(); 'retry clicked'", 1000);
-    } catch {
-      // clicking retry can navigate before the evaluation's own reply returns
-    }
-    await until(() => retryHooks === 1, "retry message through production webnav wiring");
-    await until(() => tabLoadErrors()[SOURCE_TAB_ID]?.nonce === null || tabLoadErrors()[SOURCE_TAB_ID] === undefined, "retry nonce consumption");
-    await until(() => loadStarts > startsBeforeRetry, "retry navigation loadStart");
-    assert(errorStateClears > stateClearsBeforeRetry, `retry loadStart did not clear the error state; starts ${JSON.stringify(loadStartStates)} pending ${errorPageLoadPending}`);
-    assert(errorOverrideClears > overrideClearsBeforeRetry, "retry loadStart did not remove the error html override");
-    await until(() => errors.filter((event) => event.url === FAIL_URL).length >= 2, "second failure proving retry reload", 8000);
-    const replacementRetryNonce = tabLoadErrors()[SOURCE_TAB_ID]?.nonce;
-    assert(typeof replacementRetryNonce === "string" && replacementRetryNonce !== retryNonce, "failed retry did not receive a fresh nonce");
-    // The connection failure and the generated-page load can race the harness
-    // statements above. Count base-URL document loads from a checkpoint taken
-    // before the first failure: the first and second generated error pages
-    // are the two new loads. Titles cannot identify them because loadStart
-    // reports the previous document's title.
-    await until(
-      () => loadStartStates.filter((state) => state.url === BASE).length >= baseHtmlLoadsBeforeErrors + 2,
-      "second error page loadStart",
-    );
-    note("error page retry reloaded failing url");
+    await errorPageRetryProbe(failureCheckpoint.retryNonce, failureCheckpoint.baseHtmlLoadsBeforeErrors);
 
-    const removalProbe = "<!doctype html><html><head><title>removal probe</title></head><body>removal probe</body></html>";
-    const startsBeforeRemovalProbe = loadStarts;
-    errorHtmlOverride.set(removalProbe);
-    await until(() => loadStarts > startsBeforeRemovalProbe, "removal probe html loadStart");
-    const startsBeforeRemoval = loadStarts;
-    errorHtmlOverride.set(undefined);
-    await sleep(500);
-    assert(loadStarts === startsBeforeRemoval, "removing html unexpectedly reloaded the stale src prop");
-    note("html removal did not reload stale src");
+    await htmlRemovalProbe();
 
-    clearTabLoadError(SOURCE_TAB_ID);
-    errorHtmlOverride.set(undefined);
-    errorPageLoadPending = false;
-    errors.length = 0;
-    proceedHooks = 0;
-    insecureCommands.length = 0;
-    bridgeMessages.length = 0;
-    // Reproduce the audit's attack shape: the old document spams both missing-
-    // nonce and wrong-nonce commands while the TLS failure and generated error
-    // page are racing into place. Neither may register an exception or reload.
-    await evaluate<string>(`window.mybroForgeCount = 0; window.mybroForgeTimer = setInterval(function(){
-      window.mybroForgeCount += 1;
-      window.nsh.postMessage(JSON.stringify({type:"mybro:proceed-insecure"}));
-      window.nsh.postMessage(JSON.stringify({type:"mybro:proceed-insecure",nonce:"ffffffffffffffffffffffffffffffff"}));
-    }, 1); 'forgery armed'`);
-    web.load({ src: TLS_URL });
-    await until(() => errors.some((event) => event.url === TLS_URL), "self-signed TLS navigation error", 8000);
-    // If the interval died with the old document before the error state was
-    // visible, post the same forged messages directly from the active page.
-    // Either path is page-controlled input over the production bridge.
-    try {
-      await evaluate<string>(`window.nsh.postMessage(JSON.stringify({type:"mybro:proceed-insecure"}));
-        window.nsh.postMessage(JSON.stringify({type:"mybro:proceed-insecure",nonce:"ffffffffffffffffffffffffffffffff"}));
-        'forged directly'`, 1000);
-    } catch {
-      // The generated page may replace the document mid-evaluation; the spam
-      // above still counts as the same attacker-controlled input.
-    }
-    await sleep(500);
-    const forgedCount = bridgeMessages.filter((data) => data.includes("mybro:proceed-insecure")).length;
-    assert(forgedCount > 0, "TLS negative test did not receive any forged proceed messages");
-    assert(insecureCommands.length === 0, `forged proceed registered certificate exceptions ${JSON.stringify(insecureCommands)}`);
-    assert(errors.filter((event) => event.url === TLS_URL).length === 1, `forged proceed caused another TLS navigation/error ${JSON.stringify(errors)}`);
-    assert(!navStates.some((state) => state.url === TLS_URL && state.loading === false), `forged proceed committed the TLS page ${JSON.stringify(navStates)}`);
-    note(`forged proceed ignored ${forgedCount}x`);
-    const tlsFailure = errors.find((event) => event.url === TLS_URL);
-    assert(tlsFailure, "missing TLS failure event");
-    assert(tlsFailure.domain === "NSURLErrorDomain", `TLS error domain ${tlsFailure.domain}`);
-    assert(tlsFailure.nsError === -1200 || tlsFailure.nsError === -1202, `TLS error code ${tlsFailure.nsError}; start the self-signed test server on 127.0.0.1:18443`);
-    assert(errorPageDecision(tlsFailure), "errorPageDecision rejected the TLS failure");
-    assert(tabLoadErrors()[SOURCE_TAB_ID]?.url === TLS_URL, `stored TLS error url ${tabLoadErrors()[SOURCE_TAB_ID]?.url}`);
-    assert(typeof tabLoadErrors()[SOURCE_TAB_ID]?.nonce === "string", "TLS error state lost its nonce before the real error-page action");
-    note(`tls error ${tlsFailure.nsError}`);
+    await tlsForgeryNegativeProbe();
 
-    const proceedText = await evaluateUntil<string>(
-      "document.getElementById('proceed-insecure')?.textContent || ''",
-      (text) => text === "Proceed anyway (unsafe)",
-      "TLS proceed action",
-    );
-    assert(proceedText === "Proceed anyway (unsafe)", `proceed button text ${JSON.stringify(proceedText)}`);
-    const loadsBeforeProceed = loads;
-    const proceedHooksBeforeRealClick = proceedHooks;
-    try {
-      await evaluate<string>("document.getElementById('proceed-insecure').click(); 'proceed clicked'", 1000);
-    } catch {
-      // clicking proceed can navigate before the evaluation's own reply returns
-    }
-    await until(() => proceedHooks > proceedHooksBeforeRealClick, "proceed message through production webnav wiring");
-    assert(insecureCommands.slice().length === 1, `real nonce did not reach allowInsecure exactly once ${JSON.stringify(insecureCommands)}`);
-    await until(() => loads > loadsBeforeProceed, "TLS proceed-anyway load", 10000);
-    let tlsLocation = "";
-    try {
-      tlsLocation = await evaluateUntil<string>("location.href", (url) => url === TLS_URL, "TLS final location");
-    } catch (error) {
-      let current = "<evaluate failed>";
-      try {
-        current = await evaluate<string>("location.href", 1000);
-      } catch {}
-      throw new Error(`${error instanceof Error ? error.message : String(error)}; current=${current}; errors=${JSON.stringify(errors)}; starts=${JSON.stringify(loadStartStates.slice(-8))}`);
-    }
-    assert(tlsLocation === TLS_URL, `TLS final location ${tlsLocation}`);
-    assert(errors.filter((event) => event.url === TLS_URL).length === 1, `TLS navigation failed again after the exception ${JSON.stringify(errors)}`);
-    note("TLS proceed anyway loaded self-signed host");
+    await tlsProceedAnywayProbe();
 
     assert(progressEvents.length > 0, `no estimatedProgress events reached TS ${JSON.stringify(progressEvents)}`);
     assert(progressEvents.every((event) => event.progress >= 0 && event.progress <= 1), `progress out of range ${JSON.stringify(progressEvents)}`);
     note(`progress events ${progressEvents.length} in range`);
 
-    const explicitDownloadStart = downloads.length;
-    web.startDownload(TLS_URL);
-    await until(() => downloads.slice(explicitDownloadStart).some((event) => event.state === "finished" || event.state === "failed"), "explicit startDownload terminal event", 10000);
-    const explicitEvents = downloads.slice(explicitDownloadStart);
-    const explicitStarted = explicitEvents.find((event) => event.state === "started");
-    const explicitFinished = explicitEvents.find((event) => event.state === "finished");
-    const explicitFailed = explicitEvents.find((event) => event.state === "failed");
-    if (explicitFailed) throw new Error(`explicit startDownload failed: ${explicitFailed.message ?? "unknown"}`);
-    assert(explicitStarted && explicitFinished, `explicit startDownload events ${JSON.stringify(explicitEvents)}`);
-    assert(explicitStarted.id === explicitFinished.id, "explicit startDownload id changed");
-    assert(explicitFinished.url === TLS_URL, `explicit startDownload url ${explicitFinished.url}`);
-    note("startDownload finished through download delegate");
-
-    const cancelDownloadStart = downloads.length;
-    web.startDownload("http://127.0.0.1:18080/slow-download");
-    await until(() => downloads.slice(cancelDownloadStart).some((event) => event.state === "started"), "slow download started event", 10000);
-    const cancelStarted = downloads.slice(cancelDownloadStart).find((event) => event.state === "started");
-    assert(cancelStarted, `slow download events ${JSON.stringify(downloads.slice(cancelDownloadStart))}`);
-    web.cancelDownload(cancelStarted.id);
-    await until(
-      () => downloads.slice(cancelDownloadStart).some((event) => event.state === "cancelled" && event.id === cancelStarted.id),
-      "cancelDownload cancellation event",
-      10000,
-    );
-    const cancelEvents = downloads.slice(cancelDownloadStart).filter((event) => event.id === cancelStarted.id);
-    assert(!cancelEvents.some((event) => event.state === "failed"), `cancel surfaced as failed ${JSON.stringify(cancelEvents)}`);
-    assert(cancelEvents.find((event) => event.state === "cancelled")?.reason === "app", `cancel reason ${JSON.stringify(cancelEvents)}`);
-    note("cancelDownload cancelled a slow transfer");
+    await explicitDownloadProbes();
 
     await vaultProbes();
 
