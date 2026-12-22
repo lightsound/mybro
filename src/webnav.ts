@@ -503,13 +503,21 @@ function contextMenuActions(hooks: WebNavHooks): WebMenuActions {
   };
 }
 
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function stringOrEmpty(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
 function routeContextMenuMessage(sourceTabId: string, m: any, hooks: WebNavHooks): boolean {
   if (m?.type !== "mybro:context-menu") return false;
   const items = webMenuItems(
     sourceTabId,
-    typeof m?.link?.url === "string" ? m.link.url : null,
-    typeof m?.link?.text === "string" ? m.link.text : "",
-    typeof m?.image?.url === "string" ? m.image.url : null,
+    stringOrNull(m?.link?.url),
+    stringOrEmpty(m?.link?.text),
+    stringOrNull(m?.image?.url),
     contextMenuActions(hooks),
   );
   // no position: the menu opens at the pointer, where the right click was

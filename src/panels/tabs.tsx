@@ -232,6 +232,22 @@ async function openTabRowMenu(win: BrowserWindowModel, tabId: string, e: any) {
   ], e?.pagePosition);
 }
 
+// the row's state class: selection outranks mere on-screen presence, and a
+// drag-dimmed row outranks the sleeping ghost
+function rowStateClass(sel: boolean, onScreen: boolean, dimmed: boolean, sleeping: boolean): string {
+  const bg = sel ? "bg-primary/20 " : onScreen ? "bg-primary/10 " : "hover:bg-muted ";
+  const opacity = dimmed ? "opacity-30 " : sleeping ? "opacity-50" : "";
+  return "flex-row items-center gap-1.5 px-2 py-1 rounded " + bg + opacity;
+}
+
+// status glyphs ahead of the title: private, asleep, playing, muted
+function rowTitlePrefix(tt: any, tabId: string): string {
+  return incognitoPrefix(tt) +
+    (tt.sleeping ? "💤 " : "") +
+    (mediaPlayingTabs().has(tabId) ? "▶ " : "") +
+    (mutedTabs().has(tabId) ? "🔇 " : "");
+}
+
 function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
   const win = props.window;
   const t = () => tabs()[props.tabId];
@@ -254,11 +270,7 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
   const onScreen = () => tabOnScreen(props.tabId, win.id);
   return (
     <View
-      class={
-        "flex-row items-center gap-1.5 px-2 py-1 rounded " +
-        (sel() ? "bg-primary/20 " : onScreen() ? "bg-primary/10 " : "hover:bg-muted ") +
-        (dimmed() ? "opacity-30 " : tt().sleeping ? "opacity-50" : "")
-      }
+      class={rowStateClass(sel(), onScreen(), dimmed(), tt().sleeping)}
       style={{ cursor: "default" }}
       {...rowDragTouchHandlers(win.id, props.tabId)}
       onContextMenu={openMenu}
@@ -270,10 +282,7 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
       <RowIcon tab={tt()} />
       <View class="flex-1" testID={`win:${win.id}:tab-row:${props.tabId}`} onPress={(e) => pressRowTitle(win, props.tabId, e)}>
         <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
-          {incognitoPrefix(tt())}
-          {tt().sleeping ? "💤 " : ""}
-          {mediaPlayingTabs().has(props.tabId) ? "▶ " : ""}
-          {mutedTabs().has(props.tabId) ? "🔇 " : ""}
+          {rowTitlePrefix(tt(), props.tabId)}
           {tt().title || tt().url || "New tab"}
         </Text>
       </View>

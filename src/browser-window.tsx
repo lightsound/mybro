@@ -12,7 +12,7 @@ import type { PageZoomCommand } from "./zoom";
 import { requestCloseTab } from "./closeflow";
 import { isIncognitoTab } from "./state";
 import { claimTabInWindow, windowModels, type BrowserWindowModel, type WindowId } from "./windows";
-import { dockDragActiveForWindow, dockDragPreviewEnded, dockDragPreviewStarted, spaceDragForWindow, tabDragForWindow } from "./dnd";
+import { dockDragActiveForWindow, dockDragPreviewEnded, dockDragPreviewStarted, spaceDragForWindow, tabDragForWindow, type DragTargetInfo } from "./dnd";
 import type { TabsTree } from "./tree";
 
 // the white island's outer radius. the focus ring is flush with that edge,
@@ -282,35 +282,52 @@ function DragIcon(props: { tabId: string }) {
   return <Image src={src()} style={{ width: 20, height: 20, borderRadius: 4 }} />;
 }
 
+// the drop-zone glyph of a tab drag target: direction arrows for the split
+// zones, a star for the favorites strip, the join disc otherwise
+const DRAG_TARGET_GLYPHS: Record<string, string> = {
+  left: "◀",
+  right: "▶",
+  top: "▲",
+  bottom: "▼",
+  favorite: "★",
+};
+
+function dragTargetGlyph(kind: string): string {
+  return DRAG_TARGET_GLYPHS[kind] ?? "⊕";
+}
+
+// the drop highlight's exact frame inside the viewport: the target exists
+// only while the pointer is over a zone, which the enclosing If establishes
+function TabDropHighlight(props: { target: () => DragTargetInfo }) {
+  const rect = () => props.target().rect;
+  return (
+    <View
+      class="absolute border-2 border-primary rounded-lg"
+      style={{
+        left: rect().x,
+        top: rect().y,
+        width: rect().w,
+        height: rect().h,
+        backgroundColor: "rgba(59,130,246,0.15)",
+      }}
+    >
+      <View class="flex-1 items-center justify-center">
+        <View class="w-10 h-10 rounded-full bg-primary/80 items-center justify-center">
+          <Text class="text-base text-primary-foreground">{dragTargetGlyph(props.target().kind)}</Text>
+        </View>
+      </View>
+    </View>
+  );
+}
+
 // tab drag overlay: drop highlight + pointer-following preview (hit-test excluded)
 function TabDragOverlay(props: { windowId: WindowId }) {
   const ownTabDrag = () => tabDragForWindow(props.windowId);
   return (
     <If when={ownTabDrag() != null}>
       <View class="absolute inset-0" style={{ zIndex: 999, pointerEvents: "none" }}>
-        <If when={ownTabDrag()?.target != null}>
-          <View
-            class="absolute border-2 border-primary rounded-lg"
-            style={{
-              left: ownTabDrag()?.target?.rect.x ?? 0,
-              top: ownTabDrag()?.target?.rect.y ?? 0,
-              width: ownTabDrag()?.target?.rect.w ?? 0,
-              height: ownTabDrag()?.target?.rect.h ?? 0,
-              backgroundColor: "rgba(59,130,246,0.15)",
-            }}
-          >
-            <View class="flex-1 items-center justify-center">
-              <View class="w-10 h-10 rounded-full bg-primary/80 items-center justify-center">
-                <Text class="text-base text-primary-foreground">
-                  {ownTabDrag()?.target?.kind === "left" ? "◀" :
-                   ownTabDrag()?.target?.kind === "right" ? "▶" :
-                   ownTabDrag()?.target?.kind === "top" ? "▲" :
-                   ownTabDrag()?.target?.kind === "bottom" ? "▼" :
-                   ownTabDrag()?.target?.kind === "favorite" ? "★" : "⊕"}
-                </Text>
-              </View>
-            </View>
-          </View>
+        <If when={ownTabDrag()?.target ?? null}>
+          {(target) => <TabDropHighlight target={target} />}
         </If>
         <View
           class="absolute items-center justify-center rounded-md bg-popover border border-border"
