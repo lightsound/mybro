@@ -59,6 +59,11 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
 
+      # Before rust-cache on purpose: the lock then both pins what nsh resolves
+      # and becomes part of the cache key, so changing it saves a new cache.
+      - name: Pin the dependencies of nsh's generated Cargo workspaces
+        run: scripts/nsh-rust-lock.sh seed
+
       # Same cache generation as verify.yml because the lanes compile the same
       # dependency tree. The nsh-version component stays coupled to setup-nsh
       # because nsh pins the generated host dependency tree. save-if: false
@@ -220,6 +225,11 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+
+      # Before rust-cache on purpose: the lock then both pins what nsh resolves
+      # and becomes part of the cache key, so changing it saves a new cache.
+      - name: Pin the dependencies of nsh's generated Cargo workspaces
+        run: scripts/nsh-rust-lock.sh seed
 
       # Same cache generation as verify.yml because the lanes compile the same
       # dependency tree. The nsh-version component stays coupled to setup-nsh
