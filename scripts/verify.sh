@@ -21,8 +21,8 @@ commands:
   coverage            headless NSH suite with coverage evidence
   fallow              fallow audit (FALLOW_BASE overrides the base ref, default HEAD)
   quick               guard + rust-fmt + check + fallow
-  core                guard + rust gates + check + build + NSH tests + fallow
-  ci                  core + coverage; CI runs the two side by side
+  checks              guard + rust gates + check + build + fallow
+  ci                  checks + test + coverage; CI runs the three side by side
   all                 alias for ci
   real-webview        real macOS webview/TLS/vault/content-blocking harness
   real-multiwindow    real macOS multi-window/popup harness
@@ -31,6 +31,9 @@ commands:
   real-preflight      all four real macOS harnesses serially, fail-fast
 
 artifacts are written to .nsh/verification (override with MYBRO_VERIFY_ARTIFACTS)
+MYBRO_TEST_JOBS sets how many test files run at once (default 4)
+MYBRO_CRATE_TESTS=elsewhere leaves mybro-native's cargo tests out of test and
+coverage; only for CI, where the checks lane runs them
 EOF
 }
 
@@ -64,7 +67,7 @@ run_step() {
 
 guard() {
   run_step static-guardrails python3 scripts/check-static-guardrails.py
-  run_step shell-syntax sh -c 'for file in scripts/real-harness-lock.sh scripts/test-real-harness-lock.sh scripts/verify.sh mybro-webview.tls-test.sh mybro-multiwindow-real.test.sh mybro-webextension.test.sh mybro-webext-chrome.test.sh; do sh -n "$file"; done'
+  run_step shell-syntax sh -c 'for file in scripts/real-harness-lock.sh scripts/test-real-harness-lock.sh scripts/verify.sh scripts/nsh-rust-lock.sh scripts/ci-bin/cargo mybro-webview.tls-test.sh mybro-multiwindow-real.test.sh mybro-webextension.test.sh mybro-webext-chrome.test.sh; do sh -n "$file"; done'
   run_step harness-lock sh scripts/test-real-harness-lock.sh
 }
 
@@ -152,12 +155,21 @@ build() {
   run_step build nsh build
 }
 
+nsh_test() {
+  if [ "${MYBRO_CRATE_TESTS:-}" = elsewhere ]; then
+    # nsh takes $CARGO before the cargo on PATH.
+    env -u CARGO PATH="$ROOT/scripts/ci-bin:$PATH" nsh test "$@"
+  else
+    nsh test "$@"
+  fi
+}
+
 headless_test() {
-  run_step headless-test nsh test --junit "$ARTIFACT_DIR/headless-junit.xml" -j "${MYBRO_TEST_JOBS:-4}"
+  run_step headless-test nsh_test --junit "$ARTIFACT_DIR/headless-junit.xml" -j "${MYBRO_TEST_JOBS:-4}"
 }
 
 coverage_test() {
-  run_step coverage-test nsh test --coverage --junit "$ARTIFACT_DIR/coverage-junit.xml" -j "${MYBRO_TEST_JOBS:-4}"
+  run_step coverage-test nsh_test --coverage --junit "$ARTIFACT_DIR/coverage-junit.xml" -j "${MYBRO_TEST_JOBS:-4}"
   if [ -f "$ROOT/.nsh/coverage/lcov.info" ]; then
     cp "$ROOT/.nsh/coverage/lcov.info" "$ARTIFACT_DIR/lcov.info"
     echo "coverage artifact: $ARTIFACT_DIR/lcov.info"
@@ -175,19 +187,19 @@ quick() {
   fallow_audit
 }
 
-core() {
+checks() {
   guard
   rust_fmt
   check
   build
   rust_clippy
   rust_test
-  headless_test
   fallow_audit
 }
 
 ci() {
-  core
+  checks
+  headless_test
   coverage_test
 }
 
@@ -214,7 +226,7 @@ case "$command" in
   coverage) coverage_test ;;
   fallow) fallow_audit ;;
   quick) quick ;;
-  core) core ;;
+  checks) checks ;;
   ci) ci ;;
   all) ci ;;
   real-webview) run_step real-webview ./mybro-webview.tls-test.sh ;;

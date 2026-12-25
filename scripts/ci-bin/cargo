@@ -1,0 +1,30 @@
+#!/bin/sh
+# First on PATH for `nsh test` in CI's test lanes only (scripts/verify.sh with
+# MYBRO_CRATE_TESTS=elsewhere). Everything but the two cases below goes to the
+# real cargo.
+set -eu
+
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# nsh passes resolved paths, so resolve symlinks here too.
+ROOT=$(CDPATH= cd -- "$HERE/../.." && pwd -P)
+
+# `nsh test` starts with `cargo test` for each crate of the app. The checks lane
+# runs mybro-native's; a crate added later is not skipped.
+if [ "$#" -eq 4 ] && [ "$1" = test ] && [ "$2" = --manifest-path ] &&
+  [ "$3" = "$ROOT/ext/mybro-native/Cargo.toml" ] && [ "$4" = --no-fail-fast ]; then
+  exit 0
+fi
+
+# With a restored test runner nsh has nothing to build. A build here means its
+# record did not match, and without the dependency cache it would take about 30
+# minutes: fail instead.
+if [ "${MYBRO_TEST_RUNNER:-}" = restored ] && [ "${1:-}" = build ]; then
+  echo "nsh did not accept the restored test runner and wants to build it:" >&2
+  echo "cargo $*" >&2
+  echo "Something it fingerprints is missing from the cache key in .github/workflows/verify.yml." >&2
+  exit 1
+fi
+
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$HERE" | paste -sd: -)
+export PATH
+exec cargo "$@"

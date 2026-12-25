@@ -38,15 +38,19 @@ check() {
   trap 'rm -rf "$tmp"' EXIT
   registry_packages "$PINNED" >"$tmp/pinned"
   status=0
-  for dir in rust rust-describe; do
+  for dir in ${1:-rust rust-describe}; do
     lock=$ROOT/.nsh/$dir/Cargo.lock
     if [ ! -f "$lock" ]; then
       echo ".nsh/$dir/Cargo.lock is missing: run nsh check and nsh test first" >&2
       status=1
       continue
     fi
+    # nsh-rust.lock is .nsh/rust's own lock, so that one must be the same file:
+    # nsh fingerprints it before a build that may change it, and would then not
+    # accept the saved test runner again.
     registry_packages "$lock" >"$tmp/$dir"
-    if diff "$tmp/pinned" "$tmp/$dir"; then
+    if diff "$tmp/pinned" "$tmp/$dir" &&
+      { [ "$dir" != rust ] || diff "$PINNED" "$lock"; }; then
       echo ".nsh/$dir/Cargo.lock matches nsh-rust.lock"
     else
       echo ".nsh/$dir/Cargo.lock differs from nsh-rust.lock: run scripts/nsh-rust-lock.sh update and commit the result" >&2
@@ -73,10 +77,10 @@ update() {
 
 case "${1:-}" in
   seed) seed ;;
-  check) check ;;
+  check) check "${2:-}" ;;
   update) update ;;
   *)
-    echo "usage: scripts/nsh-rust-lock.sh seed|check|update" >&2
+    echo "usage: scripts/nsh-rust-lock.sh seed|check [rust|rust-describe]|update" >&2
     exit 2
     ;;
 esac
