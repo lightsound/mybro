@@ -44,6 +44,11 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
 
+      # Before rust-cache on purpose: the lock then both pins what nsh resolves
+      # and becomes part of the cache key, so changing it saves a new cache.
+      - name: Pin the dependencies of nsh's generated Cargo workspaces
+        run: scripts/nsh-rust-lock.sh seed
+
       # Two target dirs compile in this lane: ext/mybro-native/target (cargo
       # clippy/test) and the repo-root target/ that nsh builds its generated
       # .nsh/rust workspace into. rust-cache keeps only dependency artifacts,
@@ -86,6 +91,9 @@ jobs:
 
       - name: Verify
         run: scripts/verify.sh ci
+
+      - name: Check that nsh kept the pinned dependencies
+        run: scripts/nsh-rust-lock.sh check
 
       - name: Upload verification artifacts
         if: always()
