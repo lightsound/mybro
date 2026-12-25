@@ -13,21 +13,27 @@ on:
 permissions:
   contents: read
 
+# Every job needs the same CARGO_* values: they are part of the Rust cache keys
+# and of nsh's record of what it built. rust-cache would otherwise set
+# CARGO_INCREMENTAL in the jobs that use it and not in the others. Debug info
+# only makes the cache of ext/mybro-native larger. The versions are used below
+# and must match real-harness.yml.
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  MYBRO_NSH: v0.10.1
+  MYBRO_RUST: 1.101.0
+
 concurrency:
   group: verify-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # The two lanes together are scripts/verify.sh ci, side by side.
-  verify:
-    name: ${{ matrix.lane }}
+  # The three lanes together are scripts/verify.sh ci, side by side. None waits
+  # for another: a second round of macOS runners costs more than it saves.
+  checks:
     runs-on: macos-latest
-    # A run without a cache takes about 40 minutes.
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        lane: [core, coverage]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,43 +56,34 @@ jobs:
 
       - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
         with:
-          version: v0.10.1
+          version: ${{ env.MYBRO_NSH }}
 
       # Pinned, and the same in verify.yml and real-harness.yml: every Rust
-      # release would otherwise drop the whole cache (about 40 minutes).
+      # release would otherwise drop the whole cache (about 40 minutes). The
+      # image's own stable goes, because rust-cache's key names every toolchain.
       - name: Install Rust
         run: |
-          rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
-          rustup default 1.101.0
+          rustup toolchain install "$MYBRO_RUST" --profile minimal --component rustfmt,clippy
+          rustup default "$MYBRO_RUST"
+          rustup toolchain uninstall stable
 
       # Before rust-cache on purpose: the lock then both pins what nsh resolves
       # and becomes part of the cache key, so changing it saves a new cache.
       - name: Pin the dependencies of nsh's generated Cargo workspaces
         run: scripts/nsh-rust-lock.sh seed
 
-      # Two target dirs compile in this lane: ext/mybro-native/target (cargo
-      # clippy/test) and the repo-root target/ that nsh builds its generated
-      # .nsh/rust workspace into. rust-cache keeps only dependency artifacts,
-      # which dominate the cold-compile cost. The shared key is stable across
-      # jobs so the real-harness workflow reuses this cache; bump the nsh
-      # suffix in lockstep with the setup-nsh version because the host
-      # dependency tree is pinned by nsh itself, not only by the ext lockfile.
-      # The 0.10.0 upgrade starts a clean r1 generation because the nsh-version
-      # component is part of the key; do not reuse or mutate 0.9 entries. In
-      # the 0.9 generation, the original r1 key (mybro-nsh-0.9.0) was first
-      # written as a partial cache by a fast real-harness experiment leg racing
-      # this longer verify lane, and exact cache keys are immutable, so that
-      # entry could never be completed in place. Leave the old remote entries
-      # to age out; do not delete them as part of this correction.
+      # What this lane compiles: the crate's own target (nsh check, clippy,
+      # cargo test) and target/describe, where nsh check and nsh build put the
+      # program that describes the crate. rust-cache keeps dependencies only.
+      # Not saved after a failure: a key is never overwritten, so a job that
+      # stopped early would leave every later run with a partial cache.
+      # Bump the nsh version in the key together with MYBRO_NSH.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: mybro-nsh-0.10.1-r1
-          cache-on-failure: true
-          # One writer: core compiles everything coverage needs, and more.
-          save-if: ${{ matrix.lane == 'core' }}
+          shared-key: mybro-nsh-0.10.1-r2-checks
           workspaces: |
             ext/mybro-native
-            .nsh/rust -> ../../target
+            .nsh/rust-describe -> ../../target
 
       - name: Install JavaScript tooling
         run: bun install --frozen-lockfile
@@ -107,10 +104,107 @@ jobs:
           echo "fallow base: $base"
 
       - name: Verify
-        run: scripts/verify.sh ${{ matrix.lane }}
+        run: scripts/verify.sh checks
 
       - name: Check that nsh kept the pinned dependencies
-        run: scripts/nsh-rust-lock.sh check
+        run: scripts/nsh-rust-lock.sh check rust-describe
+
+      - name: Upload verification artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mybro-verification-checks-${{ github.run_id }}
+          path: |
+            .nsh/verification/
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  tests:
+    name: ${{ matrix.lane }}
+    runs-on: macos-latest
+    # Without any cache nsh compiles its runner first, about 30 minutes.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [test, coverage]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
+        with:
+          version: ${{ env.MYBRO_NSH }}
+
+      # nsh test runs the tests in a program it builds from ext/mybro-native. It
+      # skips that build when its record (.nsh/rust/.built) still matches, but
+      # the record does not cover nsh.json (compiled into the crate), the Rust
+      # version or the macOS SDK. So this key names every input, and there are
+      # deliberately no restore-keys: a near match could test an old program.
+      - name: Name the test runner this commit needs
+        id: runner
+        env:
+          SOURCES: ${{ hashFiles('ext/**', 'nsh.json', 'nsh.lock', 'nsh-rust.lock', '.cargo/**', 'rust-toolchain*', 'scripts/ci-bin/**', '.github/workflows/verify.yml') }}
+        run: |
+          set -o pipefail
+          apple=$( (xcrun --sdk macosx --show-sdk-build-version && clang --version) | shasum -a 256 | cut -c1-12)
+          echo "key=mybro-test-runner-v1-$RUNNER_OS-$RUNNER_ARCH-$apple-nsh-$MYBRO_NSH-rust-$MYBRO_RUST-$SOURCES" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the test runner
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.runner.outputs.key }}
+          path: &runner-files |
+            .nsh/rust/.built
+            .nsh/rust/Cargo.lock
+            .nsh/rust/description.json
+            .nsh/rust/hack
+            target/debug/nsh-app-mybro-native-describe
+            target/debug/nsh-app-mybro-native-test
+
+      # The steps up to Verify only matter when the runner has to be built.
+      - name: Install Rust
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install "$MYBRO_RUST" --profile minimal --component rustfmt,clippy
+          rustup default "$MYBRO_RUST"
+          rustup toolchain uninstall stable
+
+      - name: Pin the dependencies of nsh's generated Cargo workspaces
+        run: scripts/nsh-rust-lock.sh seed
+
+      # One writer, and real-harness.yml restores the same cache: a key is never
+      # overwritten, so a job that compiles less must not be the one to save it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.restore.outputs.cache-hit != 'true'
+        with:
+          shared-key: mybro-nsh-0.10.1-r2-tests
+          save-if: ${{ matrix.lane == 'test' }}
+          workspaces: .nsh/rust -> ../../target
+
+      # Most of a test file's time is waiting, so more files than cores run at
+      # once. The longest file takes about 28 seconds; more jobs gain little.
+      - name: Verify
+        run: scripts/verify.sh ${{ matrix.lane }}
+        env:
+          MYBRO_TEST_JOBS: "8"
+          MYBRO_CRATE_TESTS: elsewhere
+          MYBRO_TEST_RUNNER: ${{ steps.restore.outputs.cache-hit == 'true' && 'restored' || 'built' }}
+
+      - name: Check that nsh kept the pinned dependencies
+        id: lock
+        if: ${{ !cancelled() }}
+        run: scripts/nsh-rust-lock.sh check rust
+
+      # Also after a failing test: the next push then starts from the runner.
+      - name: Save the test runner
+        if: >-
+          !cancelled() && steps.lock.outcome == 'success' && matrix.lane == 'test' && steps.restore.outputs.cache-hit != 'true'
+          && hashFiles('.nsh/rust/.built/*-native-test.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.runner.outputs.key }}
+          path: *runner-files
 
       - name: Upload verification artifacts
         if: always()
