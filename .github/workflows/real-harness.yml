@@ -54,10 +54,12 @@ jobs:
         with:
           version: v0.10.1
 
-      - name: Install Rust stable
+      # Pinned, and the same in verify.yml and real-harness.yml: every Rust
+      # release would otherwise drop the whole cache (about 40 minutes).
+      - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.101.0
 
       # Before rust-cache on purpose: the lock then both pins what nsh resolves
       # and becomes part of the cache key, so changing it saves a new cache.
@@ -90,7 +92,7 @@ jobs:
       # without guessing. No secret values are read or printed anywhere.
       - name: Preflight diagnostics
         run: |
-          set +e
+          set +e -o pipefail
           echo "== runner =="
           echo "user=$(id -un) uid=$(id -u)"
           sw_vers
@@ -221,10 +223,12 @@ jobs:
         with:
           version: v0.10.1
 
-      - name: Install Rust stable
+      # Pinned, and the same in verify.yml and real-harness.yml: every Rust
+      # release would otherwise drop the whole cache (about 40 minutes).
+      - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.101.0
 
       # Before rust-cache on purpose: the lock then both pins what nsh resolves
       # and becomes part of the cache key, so changing it saves a new cache.
@@ -257,7 +261,7 @@ jobs:
       # without guessing. No secret values are read or printed anywhere.
       - name: Preflight diagnostics
         run: |
-          set +e
+          set +e -o pipefail
           echo "== runner =="
           echo "user=$(id -un) uid=$(id -u)"
           sw_vers

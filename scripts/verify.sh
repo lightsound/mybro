@@ -21,7 +21,8 @@ commands:
   coverage            headless NSH suite with coverage evidence
   fallow              fallow audit (FALLOW_BASE overrides the base ref, default HEAD)
   quick               guard + rust-fmt + check + fallow
-  ci                  guard + rust gates + check + build + NSH/coverage tests + fallow
+  core                guard + rust gates + check + build + NSH tests + fallow
+  ci                  core + coverage; CI runs the two side by side
   all                 alias for ci
   real-webview        real macOS webview/TLS/vault/content-blocking harness
   real-multiwindow    real macOS multi-window/popup harness
@@ -174,7 +175,7 @@ quick() {
   fallow_audit
 }
 
-ci() {
+core() {
   guard
   rust_fmt
   check
@@ -182,8 +183,12 @@ ci() {
   rust_clippy
   rust_test
   headless_test
-  coverage_test
   fallow_audit
+}
+
+ci() {
+  core
+  coverage_test
 }
 
 real_preflight() {
@@ -209,6 +214,7 @@ case "$command" in
   coverage) coverage_test ;;
   fallow) fallow_audit ;;
   quick) quick ;;
+  core) core ;;
   ci) ci ;;
   all) ci ;;
   real-webview) run_step real-webview ./mybro-webview.tls-test.sh ;;
