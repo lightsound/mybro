@@ -449,3 +449,18 @@ fallow は TS/JS しか見ないため、コードの半分以上を占める `e
   - ワーカーが受け取れない接続を待たせる処理 (`hold_for_worker`) が 3 箇所に書かれていた。
   - ポートの状態を表から写し取る処理 (`open_port`) が 2 箇所に書かれていた。
 - cargo-dupes の上限は、完全一致を 81 から 80 グループ、5.1% から 4.9% に下げた。
+
+## 2026-12-28: TypeScript の明示的な any をなくす (まず src)
+
+`src` に明示的な `any` が 229 個あった (ガードレールが禁じていたのは `as any` だけ)。全部に型を付けて 0 個にし、ガードレールで `src` の `any` を禁止した。テストと harness にはまだ 336 行に残っており、こちらは上限 (`MAX_TEST_ANY_LINES`) を置いて次の変更で減らす。
+
+- **ページに注入するスクリプトは、型だけを足した**。`installNavBridge` などの 4 つは、コンパイル後の `.toString()` がそのままページに注入される。型を消したあとの JavaScript を変更前と比べ、4 つとも 1 文字も変わっていないことを確かめた (認証情報を扱う `vaultcapture.ts` を含む)。JavaScript を変えずに型が通らない箇所だけ、`as` と `!` を理由つきで使っている。
+- **ページから届く値は `unknown` で受け、使う前に確かめる**。`PageMessage` は「JSON のオブジェクト」という型で、各フィールドは `unknown`。これに合わせて挙動が 2 つ変わった。
+  - `parsePageMessage` は、オブジェクト以外の JSON (`null`、数値、文字列) を `null` として捨てる。以前はそのまま返し、後段の `m?.type` が結果的に無視していた。
+  - 保存データの `searchEngine` と `contentBlocking` は、`normalizePersistedV5` の時点で読めない値を落とす。以前は読み込み時 (`searchEngineIdFrom`) まで素通しで、最終的な設定値は変わらない。
+- **`evaluateJavaScript` の応答の `code` と `message` は、文字列のときだけ使う**。以前は真値なら何でも `Error` に渡していた。
+- 保存データのタブ本体 (`TabEntity` の各フィールド) は検証していない。以前からそうで、今回は `as` とコメントでその事実を見えるようにしただけ。ここは残る型の穴。
+- 型を付ける途中で見つけたものを片付けた: ドラッグ中の並びを作る `previewOrder` の行キーが `tabs.tsx` と `favorites.tsx` に重複していたのを `previewrow.ts` にまとめ、書くだけで読まれない `addrInput` を消した。
+- **ファイルを分けた理由は fallow の audit**。500 行を超えるファイルは 5 行までしか伸ばせないので、型の分だけ伸びた 3 つから切り出した: `navpage.ts` (ナビゲーション用スクリプトが読むページの型)、`panels/webview-evaluation.ts` (評価の応答の解釈。`mybro-webview.tsx` は 500 行を下回った)、`previewrow.ts`。インストーラ本体を別ファイルに移す案は、audit が移動先の既存の重複を「新しい重複」と数えるので見送った。4 つのインストーラに共通する起動部分の重複は残っている。
+- health の baseline は 253 から 249 に減った。
+- Linux では `nsh` が動かないため、型検査は CI が生成した `.nsh/types` を使って `tsc --noEmit` で行った (PR 11 で artifact 化)。テストの実行は CI のみ。
