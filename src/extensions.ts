@@ -111,13 +111,8 @@ export function patternReachesEveryWebsite(pattern: string): boolean {
 }
 
 function hostListCopy(patterns: string[]): string {
-  const hosts: string[] = [];
-  for (const pattern of patterns) {
-    const host = patternHost(pattern);
-    if (!host) continue;
-    const shown = host.startsWith("*.") ? host.slice(2) + " and its subdomains" : host;
-    if (!hosts.includes(shown)) hosts.push(shown);
-  }
+  const label = (host: string) => (host.startsWith("*.") ? host.slice(2) + " and its subdomains" : host);
+  const hosts = [...new Set(patterns.map(patternHost).filter((host): host is string => !!host).map(label))];
   if (hosts.length === 0) return "";
   const shown = hosts.slice(0, MAX_HOST_LIST).map((host) => cleanDisplayText(host, 60));
   const extra = hosts.length - shown.length;

@@ -14,7 +14,7 @@ import { requestCloseTab } from "./closeflow";
 import { isIncognitoTab } from "./state";
 import { claimTabInWindow, windowModels, type BrowserWindowModel, type WindowId } from "./windows";
 import { dockDragActiveForWindow, dockDragPreviewEnded, dockDragPreviewStarted, spaceDragForWindow, tabDragForWindow, type DragTargetInfo } from "./dnd";
-import type { TabsTree } from "./tree";
+import { withPanelActivated, type TabsTree } from "./tree";
 
 // the white island's outer radius. the focus ring is flush with that edge,
 // so its corner radius is the same outer radius, not the smaller inner one
@@ -125,24 +125,13 @@ function focusedGroup(windowId: WindowId): TabsTree | null {
   return groups.find((x) => x.id === fg) ?? groups[0] ?? null;
 }
 
-// point a group's active panel at `key`: panels may mix tab and tool keys,
-// so the index is resolved inside the group's own panel list
+// point a group's active panel at `key` and focus the group
 function activateGroupKey(windowId: WindowId, groupId: number, key: string) {
   const win = modelOf(windowId);
   const l = win?.layout();
   if (!win || !l) return;
-  const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-  const apply = (node: DockNode | null | undefined) => {
-    if (!node) return;
-    if (node.type === "tabs" && node.id === groupId) {
-      const i = (node.panels ?? []).indexOf(key);
-      if (i >= 0) node.activeIndex = i;
-    }
-    if (node.type === "split") for (const c of node.children ?? []) apply(c);
-  };
-  apply(copy.center);
   batch(() => {
-    win.layout.set(copy);
+    win.layout.set(withPanelActivated(l, groupId, key));
     win.focusedGroupId.set(groupId);
     const tid = tabIdOf(key);
     if (tid) touchTabMru(tid);
@@ -228,12 +217,15 @@ export function focusedTabKey(windowId: WindowId): string | null {
   const l = win?.layout();
   if (!win || !l) return null;
   for (const g of allGroupsInCenter(l)) {
-    if (g.id === win.focusedGroupId()) {
-      const key = (g.panels ?? [])[g.activeIndex ?? 0];
-      return key && key.startsWith("tab:") ? key : null;
-    }
+    if (g.id === win.focusedGroupId()) return activeTabKey(g);
   }
   return null;
+}
+
+// the browser panel a group is showing, if it is showing one
+function activeTabKey(group: TabsTree): string | null {
+  const key = (group.panels ?? [])[group.activeIndex ?? 0];
+  return key?.startsWith("tab:") ? key : null;
 }
 
 function browserWindowContentWidth(nshWindow: WindowRef): number | null {
@@ -504,12 +496,11 @@ function renderBrowserDragPreview(ctx: BrowserWindowContext, tab: DockTab) {
   );
 }
 
+// the edge a drop would split toward; a drop into the group itself shows ⊕
+const DROP_ARROWS: Record<string, string> = { left: "◀", right: "▶", top: "▲", bottom: "▼" };
+
 function renderBrowserDropIndicator(ind: DockDropIndicator) {
-  const arrow =
-    ind.side === "left" ? "◀" :
-    ind.side === "right" ? "▶" :
-    ind.side === "top" ? "▲" :
-    ind.side === "bottom" ? "▼" : "⊕";
+  const arrow = DROP_ARROWS[ind.side ?? ""] ?? "⊕";
   return (
     <View class="flex-1 items-center justify-center">
       <View class="w-10 h-10 rounded-full bg-primary/80 items-center justify-center" style={{ cursor: "grabbing" }}>

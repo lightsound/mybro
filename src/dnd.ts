@@ -146,11 +146,8 @@ export function registerRef(refs: Map<string, ViewRef>, id: string): (r: ViewRef
 function selectionDragMovers(d: { tabId: string; selectedTabIds?: ReadonlySet<string> }, dragged: Pick<TabEntity, "kind" | "spaceId">): Set<string> | null {
   const sel = d.selectedTabIds ?? new Set<string>();
   if (!sel.has(d.tabId) || sel.size <= 1) return null;
-  const out = new Set<string>();
-  for (const x of Object.values(tabs())) {
-    if (sel.has(x.id) && x.kind === dragged.kind && x.spaceId === dragged.spaceId) out.add(x.id);
-  }
-  return out;
+  const sameSection = (x: TabEntity) => x.kind === dragged.kind && x.spaceId === dragged.spaceId;
+  return new Set(Object.values(tabs()).filter((x) => sel.has(x.id) && sameSection(x)).map((x) => x.id));
 }
 
 function dragMovers(d: { tabId: string; selectedTabIds?: ReadonlySet<string> }): Set<string> {

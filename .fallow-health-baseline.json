@@ -755,31 +755,8 @@
           "count": 1
         }
       },
-      "src/autosleep.ts\u0000autoSleepDueIds": {
-        "complexity_moderate": {
-          "count": 1
-        }
-      },
       "src/browser-window.tsx\u0000<file>": {
         "file_lines_moderate": {
-          "count": 1
-        }
-      },
-      "src/browser-window.tsx\u0000apply": {
-        "complexity_moderate": {
-          "count": 1
-        },
-        "crap_moderate": {
-          "count": 1
-        }
-      },
-      "src/browser-window.tsx\u0000focusedTabKey": {
-        "complexity_moderate": {
-          "count": 1
-        }
-      },
-      "src/browser-window.tsx\u0000renderBrowserDropIndicator": {
-        "complexity_moderate": {
           "count": 1
         }
       },
@@ -793,31 +770,8 @@
           "count": 1
         }
       },
-      "src/closeflow.ts\u0000probeTargets": {
-        "complexity_moderate": {
-          "count": 1
-        }
-      },
-      "src/closeflow.ts\u0000resolveDeferredCloseTarget": {
-        "complexity_moderate": {
-          "count": 1
-        },
-        "crap_moderate": {
-          "count": 1
-        }
-      },
       "src/dnd.ts\u0000<file>": {
         "file_lines_moderate": {
-          "count": 1
-        }
-      },
-      "src/dnd.ts\u0000selectionDragMovers": {
-        "crap_moderate": {
-          "count": 1
-        }
-      },
-      "src/extensions.ts\u0000hostListCopy": {
-        "complexity_moderate": {
           "count": 1
         }
       },
@@ -854,11 +808,6 @@
           "count": 1
         }
       },
-      "src/state.ts\u0000mruFocusCandidate": {
-        "complexity_moderate": {
-          "count": 1
-        }
-      },
       "src/store.ts\u0000<arrow>": {
         "crap_moderate": {
           "count": 1
@@ -869,36 +818,7 @@
           "count": 1
         }
       },
-      "src/store.ts\u0000openTabInGroup": {
-        "crap_moderate": {
-          "count": 1
-        }
-      },
-      "src/store.ts\u0000pruneTree": {
-        "complexity_moderate": {
-          "count": 1
-        },
-        "crap_moderate": {
-          "count": 1
-        }
-      },
       "src/store.ts\u0000tabMovePlacement": {
-        "complexity_moderate": {
-          "count": 1
-        },
-        "crap_moderate": {
-          "count": 1
-        }
-      },
-      "src/store.ts\u0000targetGroupId": {
-        "complexity_moderate": {
-          "count": 1
-        }
-      },
-      "src/tree.ts\u0000strip": {
-        "complexity_moderate": {
-          "count": 1
-        },
         "crap_moderate": {
           "count": 1
         }
@@ -1034,12 +954,12 @@
       "closeflow-property-fixtures.ts\u0000<file>": {
         "cyclomatic": 0,
         "cognitive": 0,
-        "lines": 517
+        "lines": 504
       },
       "closeflow.test.ts\u0000<file>": {
         "cyclomatic": 0,
         "cognitive": 0,
-        "lines": 993
+        "lines": 979
       },
       "contentblocking.test.ts\u0000test(\"bundled content rules are valid conserva...\")": {
         "cyclomatic": 10,
@@ -1049,7 +969,7 @@
       "dnd-hittest.test.ts\u0000<file>": {
         "cyclomatic": 0,
         "cognitive": 0,
-        "lines": 514
+        "lines": 504
       },
       "dnd-hittest.test.ts\u0000test(\"drag session keeps state object identity...\")": {
         "cyclomatic": 18,
@@ -1059,7 +979,7 @@
       "dnd-measure.test.ts\u0000<file>": {
         "cyclomatic": 0,
         "cognitive": 0,
-        "lines": 515
+        "lines": 507
       },
       "errorpage.test.ts\u0000test(\"tab load errors are session-only runtime...\")": {
         "cyclomatic": 8,
@@ -1596,30 +1516,10 @@
         "cognitive": 7,
         "lines": 37
       },
-      "src/autosleep.ts\u0000autoSleepDueIds": {
-        "cyclomatic": 6,
-        "cognitive": 9,
-        "lines": 18
-      },
       "src/browser-window.tsx\u0000<file>": {
         "cyclomatic": 0,
         "cognitive": 0,
-        "lines": 664
-      },
-      "src/browser-window.tsx\u0000apply": {
-        "cyclomatic": 9,
-        "cognitive": 10,
-        "lines": 8
-      },
-      "src/browser-window.tsx\u0000focusedTabKey": {
-        "cyclomatic": 10,
-        "cognitive": 11,
-        "lines": 12
-      },
-      "src/browser-window.tsx\u0000renderBrowserDropIndicator": {
-        "cyclomatic": 5,
-        "cognitive": 10,
-        "lines": 14
+        "lines": 655
       },
       "src/closeflow.ts\u0000<file>": {
         "cyclomatic": 0,
@@ -1631,30 +1531,10 @@
         "cognitive": 6,
         "lines": 10
       },
-      "src/closeflow.ts\u0000probeTargets": {
-        "cyclomatic": 7,
-        "cognitive": 12,
-        "lines": 18
-      },
-      "src/closeflow.ts\u0000resolveDeferredCloseTarget": {
-        "cyclomatic": 9,
-        "cognitive": 12,
-        "lines": 12
-      },
       "src/dnd.ts\u0000<file>": {
         "cyclomatic": 0,
         "cognitive": 0,
-        "lines": 918
-      },
-      "src/dnd.ts\u0000selectionDragMovers": {
-        "cyclomatic": 8,
-        "cognitive": 7,
-        "lines": 9
-      },
-      "src/extensions.ts\u0000hostListCopy": {
-        "cyclomatic": 7,
-        "cognitive": 9,
-        "lines": 13
+        "lines": 916
       },
       "src/panels/tabs.tsx\u0000TabRow": {
         "cyclomatic": 8,
@@ -1686,11 +1566,6 @@
         "cognitive": 0,
         "lines": 510
       },
-      "src/state.ts\u0000mruFocusCandidate": {
-        "cyclomatic": 8,
-        "cognitive": 11,
-        "lines": 11
-      },
       "src/store.ts\u0000<arrow>": {
         "cyclomatic": 8,
         "cognitive": 6,
@@ -1699,32 +1574,12 @@
       "src/store.ts\u0000<file>": {
         "cyclomatic": 0,
         "cognitive": 0,
-        "lines": 1403
-      },
-      "src/store.ts\u0000openTabInGroup": {
-        "cyclomatic": 8,
-        "cognitive": 8,
-        "lines": 25
-      },
-      "src/store.ts\u0000pruneTree": {
-        "cyclomatic": 9,
-        "cognitive": 11,
-        "lines": 13
+        "lines": 1390
       },
       "src/store.ts\u0000tabMovePlacement": {
         "cyclomatic": 8,
-        "cognitive": 9,
+        "cognitive": 8,
         "lines": 15
-      },
-      "src/store.ts\u0000targetGroupId": {
-        "cyclomatic": 9,
-        "cognitive": 9,
-        "lines": 16
-      },
-      "src/tree.ts\u0000strip": {
-        "cyclomatic": 10,
-        "cognitive": 13,
-        "lines": 11
       },
       "src/vaultcapture.ts\u0000canonicalPageOrigin": {
         "cyclomatic": 9,
@@ -1779,12 +1634,12 @@
       "src/webnav.ts\u0000<file>": {
         "cyclomatic": 0,
         "cognitive": 0,
-        "lines": 532
+        "lines": 530
       },
       "src/windows.ts\u0000<file>": {
         "cyclomatic": 0,
         "cognitive": 0,
-        "lines": 542
+        "lines": 536
       },
       "src/windows.ts\u0000normalizeHostOwnership": {
         "cyclomatic": 8,
