@@ -360,11 +360,11 @@ export function requestCloseTabs(ids: string[], _source: CloseSource) {
 }
 
 // Close Other/Unselected: the invoking window active space's normal tabs outside the kept set
-export function closeOthers(keepIds: Set<string>, source: CloseSource, spaceId: string) {
+export function closeOthers(keepIds: Set<string>, spaceId: string) {
   const ids = Object.values(tabs())
     .filter((t) => t.kind === "normal" && t.spaceId === spaceId && !keepIds.has(t.id))
     .map((t) => t.id);
-  if (ids.length) requestCloseTabs(ids, source);
+  if (ids.length) requestCloseTabs(ids, "close-others");
 }
 
 function windowCloseTargetIds(windowId: WindowId): Set<string> {

@@ -148,7 +148,7 @@ function closeOthersItems(n: number, ids: string[], hasOtherNormals: boolean, wi
   return [{
     label: n > 1 ? "Close Unselected Tabs" : "Close Other Tabs",
     destructive: true,
-    onSelect: () => { closeOthers(new Set(ids), "close-others", win.activeSpaceId()); win.selectedTabIds.set(new Set()); },
+    onSelect: () => { closeOthers(new Set(ids), win.activeSpaceId()); win.selectedTabIds.set(new Set()); },
   }];
 }
 

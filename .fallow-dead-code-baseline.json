@@ -170,16 +170,7 @@
     "unrendered_components": [],
     "unused_component_props": [],
     "absent_component_props": [],
-    "constant_parameters": [
-      "constant-parameter:src/closeflow.ts:closeOthers:source",
-      "constant-parameter:src/history.ts:stringOr:fallback",
-      "constant-parameter:src/panels/rowformat.ts:compactTimestamp:now",
-      "constant-parameter:src/sitesettings.ts:forgetSiteSettings:incognito",
-      "constant-parameter:src/storagelogs.ts:debouncedStorageWriter:delay",
-      "constant-parameter:src/webnav.ts:burstWindowAdmission:limit",
-      "constant-parameter:src/webnav.ts:burstWindowAdmission:windowMs",
-      "constant-parameter:src/windows.ts:ensureMainBrowserWindow:signals"
-    ],
+    "constant_parameters": [],
     "unused_component_emits": [],
     "unused_component_inputs": [],
     "unused_component_outputs": [],

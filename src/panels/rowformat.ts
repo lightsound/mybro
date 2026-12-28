@@ -11,9 +11,9 @@ export function hostOf(url: string): string {
 // Compact relative time for dense rows: minutes/hours/days while recent,
 // then a short absolute date. Invalid or missing times render as nothing
 // rather than a misleading epoch.
-export function compactTimestamp(at: number | undefined, now: number = Date.now()): string {
+export function compactTimestamp(at: number | undefined): string {
   if (typeof at !== "number" || !isFinite(at) || at <= 0) return "";
-  const delta = Math.max(0, now - at);
+  const delta = Math.max(0, Date.now() - at);
   const minute = 60_000;
   const hour = 60 * minute;
   const day = 24 * hour;

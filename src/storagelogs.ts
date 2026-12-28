@@ -4,14 +4,17 @@
 import { Storage } from "nsh";
 import { booted } from "./state";
 
-export function debouncedStorageWriter(key: string, serialize: () => string, delay = 400) {
+// how long a log waits for further changes before it is written
+const WRITE_DELAY_MS = 400;
+
+export function debouncedStorageWriter(key: string, serialize: () => string) {
   let timer: number | null = null;
   return () => {
     if (!booted()) return;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       Storage.setItem(key, serialize());
-    }, delay);
+    }, WRITE_DELAY_MS);
   };
 }
 
