@@ -421,14 +421,16 @@ fn emit_download(
         "path": entry.path.to_string_lossy(),
         "source": "transfer",
     });
-    if let Some(bytes) = bytes {
-        payload["bytes"] = bytes.into();
-    }
-    if let Some(message) = message {
-        payload["message"] = message.into();
-    }
-    if let Some(reason) = reason {
-        payload["reason"] = reason.into();
+    if let Some(fields) = payload.as_object_mut() {
+        if let Some(bytes) = bytes {
+            fields.insert("bytes".to_owned(), bytes.into());
+        }
+        if let Some(message) = message {
+            fields.insert("message".to_owned(), message.into());
+        }
+        if let Some(reason) = reason {
+            fields.insert("reason".to_owned(), reason.into());
+        }
     }
     cx.emit("download", payload);
 }

@@ -336,8 +336,10 @@ fn convert_pattern(raw: &str) -> Result<PatternShape, &'static str> {
 
 /// Extracts the host portion of a domain-anchor pattern remainder.
 fn anchor_host(rest: &str) -> &str {
-    let end = rest.find(['^', '/', '*', ':', '?']).unwrap_or(rest.len());
-    rest[..end].trim_end_matches('.')
+    rest.split(['^', '/', '*', ':', '?'])
+        .next()
+        .unwrap_or(rest)
+        .trim_end_matches('.')
 }
 
 /// Whether a host-only pattern would block one of the protected mixed-use
@@ -541,11 +543,11 @@ fn parse_line(line: &str, order: usize) -> Result<Candidate, String> {
     if rest.is_empty() {
         return Err("invalid-pattern".to_owned());
     }
-    let (pattern, options_text) = match rest.find('$') {
+    let (pattern, options_text) = match rest.split_once('$') {
         // Only treat `$` as the options separator when what follows parses
         // as options; otherwise the `$` is pattern content. The first `$`
         // wins, matching mainstream ABP parser behavior.
-        Some(index) => (&rest[..index], Some(&rest[index + 1..])),
+        Some((pattern, options)) => (pattern, Some(options)),
         None => (rest, None),
     };
     if pattern.len() >= 2 && pattern.starts_with('/') && pattern.ends_with('/') {

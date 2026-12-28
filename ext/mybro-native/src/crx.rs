@@ -103,9 +103,9 @@ fn length_delimited_fields(buf: &[u8]) -> Result<Vec<(u64, &[u8])>> {
                     .map_err(|_| "the CRX header is truncated")?;
                 let end = pos
                     .checked_add(length)
-                    .filter(|end| *end <= buf.len())
                     .ok_or("the CRX header is truncated")?;
-                fields.push((number, &buf[pos..end]));
+                let field = buf.get(pos..end).ok_or("the CRX header is truncated")?;
+                fields.push((number, field));
                 pos = end;
             }
             5 => {
@@ -125,7 +125,7 @@ fn length_delimited_fields(buf: &[u8]) -> Result<Vec<(u64, &[u8])>> {
 pub(crate) fn extension_id_of_key(public_key: &[u8]) -> String {
     let hash = Sha256::digest(public_key);
     let mut id = String::with_capacity(32);
-    for byte in &hash[..16] {
+    for byte in hash.iter().take(16) {
         id.push((b'a' + (byte >> 4)) as char);
         id.push((b'a' + (byte & 0xf)) as char);
     }
@@ -174,7 +174,11 @@ pub fn pack_crx(zip: &[u8], private_key: &rsa::RsaPrivateKey) -> Result<Vec<u8>>
         .map_err(|error| format!("the public key could not be encoded: {error}"))?
         .as_bytes()
         .to_vec();
-    let id_bytes: Vec<u8> = Sha256::digest(&public_der)[..16].to_vec();
+    let id_bytes: Vec<u8> = Sha256::digest(&public_der)
+        .iter()
+        .take(16)
+        .copied()
+        .collect();
     let mut signed_data = Vec::new();
     emit_field(1, &id_bytes, &mut signed_data);
 
@@ -231,8 +235,9 @@ pub(crate) fn verify(bytes: &[u8]) -> Result<VerifiedCrx> {
         .checked_add(header_len)
         .filter(|end| *end < bytes.len())
         .ok_or("the CRX header is truncated")?;
-    let header = &bytes[12..zip_offset];
-    let zip = &bytes[zip_offset..];
+    let (Some(header), Some(zip)) = (bytes.get(12..zip_offset), bytes.get(zip_offset..)) else {
+        return refuse("the CRX header is truncated");
+    };
     if !zip.starts_with(b"PK\x03\x04") && !zip.starts_with(b"PK\x05\x06") {
         return refuse("the CRX payload is not a zip archive");
     }
@@ -362,7 +367,9 @@ pub(crate) fn unpack_crx(bytes: &[u8], dest: &Path) -> Result<(VerifiedCrx, Extr
 /// `temp` must not exist yet; on error the partial tree is removed.
 pub(crate) fn extract_verified_crx(bytes: &[u8], temp: &Path) -> Result<(VerifiedCrx, Extraction)> {
     let verified = verify(bytes)?;
-    let zip = &bytes[verified.zip_offset..];
+    let zip = bytes
+        .get(verified.zip_offset..)
+        .ok_or("the CRX header is truncated")?;
     let outcome = ext_package::extract_with(zip, temp, MAX_CRX_WRITTEN, true)
         .and_then(|report| ext_package::check_manifest(temp).map(|()| report));
     match outcome {

@@ -8,11 +8,11 @@ use std::process::exit;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() != 2 {
+    let [_, dir] = args.as_slice() else {
         let _ = writeln!(std::io::stderr(), "usage: tree-validate <extension-dir>");
         exit(2);
-    }
-    match mybro_native::validate_tree_chrome_for_harness(Path::new(&args[1])) {
+    };
+    match mybro_native::validate_tree_chrome_for_harness(Path::new(dir)) {
         Ok(policy) => {
             let _ = writeln!(std::io::stdout(), "VALIDATE OK: {policy:?}");
         }

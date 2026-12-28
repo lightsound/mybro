@@ -537,24 +537,29 @@ fn emit_popup_event(
         "url": url,
         "count": popup_count(),
     });
-    if let Some(title) = title {
-        payload["title"] = json!(title);
-    }
-    if let Some((width, height)) = size {
-        payload["width"] = json!(width);
-        payload["height"] = json!(height);
-    }
     let key = POPUPS.with(|popups| {
         popups
             .borrow()
             .get(&id)
             .map(|state| state.window.isKeyWindow())
     });
-    if let Some(key) = key {
-        payload["key"] = json!(key);
-    }
-    if let Some(mtm) = MainThreadMarker::new() {
-        payload["appActive"] = json!(NSApplication::sharedApplication(mtm).isActive());
+    if let Some(fields) = payload.as_object_mut() {
+        if let Some(title) = title {
+            fields.insert("title".to_owned(), json!(title));
+        }
+        if let Some((width, height)) = size {
+            fields.insert("width".to_owned(), json!(width));
+            fields.insert("height".to_owned(), json!(height));
+        }
+        if let Some(key) = key {
+            fields.insert("key".to_owned(), json!(key));
+        }
+        if let Some(mtm) = MainThreadMarker::new() {
+            fields.insert(
+                "appActive".to_owned(),
+                json!(NSApplication::sharedApplication(mtm).isActive()),
+            );
+        }
     }
     events.emit("popupWindow", payload);
 }

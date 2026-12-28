@@ -683,12 +683,8 @@ fn present_fill_confirmation(inner: &Rc<VaultInner>, id: u64) {
         .collect::<Vec<_>>();
     let alert = NSAlert::new(inner.mtm);
     alert.setMessageText(&NSString::from_str("Fill password?"));
-    let informative = if display_accounts.len() == 1 {
-        format!(
-            "Fill the password for “{}” on {}?",
-            display_accounts[0],
-            origin.canonical()
-        )
+    let informative = if let [only] = display_accounts.as_slice() {
+        format!("Fill the password for “{only}” on {}?", origin.canonical())
     } else {
         let shown = display_accounts
             .iter()

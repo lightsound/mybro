@@ -16,6 +16,13 @@ use objc2_foundation::{NSData, NSError, NSJSONSerialization, NSString};
 
 const CHANNEL_HOST: &str = "app.mybro.channel";
 
+/// The longest start of `text` that fits in `max` bytes and ends between
+/// characters. Extension data is UTF-8 of any script, and cutting it by a
+/// bare byte count panics when the count falls inside a character.
+fn prefix(text: &str, max: usize) -> &str {
+    text.get(..text.floor_char_boundary(max)).unwrap_or(text)
+}
+
 /// Spike diagnostics: a file trace independent of the thread-local channel
 /// log, so it stays visible no matter which thread a reader lands on. Like
 /// the log it exists only in fixture mode: the channel carries extension
@@ -444,14 +451,14 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
     });
     trace(&format!(
         "dispatch key={key} ns={namespace} method={method} params={}",
-        &params_text[..params_text.len().min(160)]
+        prefix(&params_text, 160)
     ));
     log_channel(serde_json::json!({
         "kind": "call",
         "extensionId": extension_id,
         "namespace": namespace,
         "method": method,
-        "params": if params_text.len() > 8192 { format!("{}…", &params_text[..8192]) } else { params_text },
+        "params": if params_text.len() > 8192 { format!("{}…", prefix(&params_text, 8192)) } else { params_text },
     }));
     // Dispatch visibility for the echo-loss investigation: the raw port
     // traffic is already traced, this names what each inbound message was.
@@ -795,5 +802,15 @@ mod tests {
     #[test]
     fn channel_host_is_namespaced_to_mybro() {
         assert_eq!(super::CHANNEL_HOST, "app.mybro.channel");
+    }
+
+    #[test]
+    fn log_prefix_ends_on_a_character_boundary() {
+        // Each of these characters is three bytes: a cut at byte 4 falls
+        // inside the second one, where slicing by bytes would panic.
+        assert_eq!(super::prefix("あいう", 4), "あ");
+        assert_eq!(super::prefix("あいう", 2), "");
+        assert_eq!(super::prefix("abc", 2), "ab");
+        assert_eq!(super::prefix("abc", 10), "abc");
     }
 }
