@@ -726,14 +726,15 @@ fn status_json() -> String {
 pub(crate) fn page_configuration_for_url(url: &str) -> Option<Retained<AnyObject>> {
     use objc2::msg_send;
     MainThreadMarker::new()?;
-    let scheme_end = url.find("://")?;
-    let scheme = &url[..scheme_end];
+    let (scheme, rest) = url.split_once("://")?;
     if scheme != "chrome-extension" && scheme != "webkit-extension" {
         return None;
     }
-    let rest = &url[scheme_end + 3..];
-    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let host = rest[..host_end].to_ascii_lowercase();
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(rest)
+        .to_ascii_lowercase();
     if host.is_empty() {
         return None;
     }

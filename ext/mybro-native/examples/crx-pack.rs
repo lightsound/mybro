@@ -9,19 +9,23 @@ use std::process::exit;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() != 3 && args.len() != 4 {
-        let _ = writeln!(
-            std::io::stderr(),
-            "usage: crx-pack <extension-dir> <output.crx> [max-written-mb]"
-        );
-        exit(2);
-    }
-    let source = Path::new(&args[1]);
+    let (source_arg, output, cap) = match args.as_slice() {
+        [_, source, output] => (source, output, None),
+        [_, source, output, cap] => (source, output, Some(cap)),
+        _ => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "usage: crx-pack <extension-dir> <output.crx> [max-written-mb]"
+            );
+            exit(2);
+        }
+    };
+    let source = Path::new(source_arg);
     if !source.join("manifest.json").is_file() {
         let _ = writeln!(std::io::stderr(), "{}: no manifest.json", source.display());
         exit(1);
     }
-    let zip = match args.get(3) {
+    let zip = match cap {
         // The chrome route's own extraction cap is 256 MB; the argument
         // exists for real-world packages like Bitwarden that exceed the
         // scoped route's 64 MB while staying well inside it.
@@ -56,15 +60,13 @@ fn main() {
             exit(1);
         }
     };
-    if let Err(error) = fs::write(&args[2], &bytes) {
+    if let Err(error) = fs::write(output, &bytes) {
         let _ = writeln!(std::io::stderr(), "write failed: {error}");
         exit(1);
     }
     let _ = writeln!(
         std::io::stdout(),
-        "packed {} -> {} ({} bytes)",
-        args[1],
-        args[2],
+        "packed {source_arg} -> {output} ({} bytes)",
         bytes.len()
     );
 }

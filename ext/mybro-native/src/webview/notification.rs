@@ -450,9 +450,7 @@ fn origin_scheme_host(origin: &str) -> Option<(&str, &str)> {
         return None;
     }
     if let Some(ipv6) = rest.strip_prefix('[') {
-        let end = ipv6.find(']')?;
-        let host = &ipv6[..end];
-        let after = &ipv6[end + 1..];
+        let (host, after) = ipv6.split_once(']')?;
         if after.is_empty() || after.starts_with(':') {
             return Some((scheme, host));
         }

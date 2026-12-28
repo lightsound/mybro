@@ -169,19 +169,14 @@ pub(super) fn file_credit_key(url: &str) -> Option<String> {
 /// for any other URL and for a file on another host.
 fn local_file_path(url: &str) -> Option<&str> {
     const SCHEME: &str = "file://";
-    if !url
-        .get(..SCHEME.len())
-        .is_some_and(|s| s.eq_ignore_ascii_case(SCHEME))
-    {
+    let (scheme, rest) = url.split_at_checked(SCHEME.len())?;
+    if !scheme.eq_ignore_ascii_case(SCHEME) {
         return None;
     }
-    let rest = &url[SCHEME.len()..];
-    let slash = rest.find('/')?;
-    let host = &rest[..slash];
+    let (host, path) = rest.split_at_checked(rest.find('/')?)?;
     if !(host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
         return None;
     }
-    let path = &rest[slash..];
     Some(path.split(['?', '#']).next().unwrap_or(path))
 }
 
@@ -199,7 +194,7 @@ pub(super) fn file_read_scope(uri: &str) -> Option<&str> {
         return None;
     }
     let end = path.rfind('/')? + 1;
-    (end > 1).then(|| &path[..end])
+    if end > 1 { path.get(..end) } else { None }
 }
 
 /// `s` with each `%XX` turned into its byte; a `%` not followed by two hex
@@ -208,12 +203,12 @@ fn percent_decoded(s: &str) -> Vec<u8> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
+    while let Some(&byte) = bytes.get(i) {
         let hex = |b: u8| {
             let digit = (b as char).to_digit(16)?;
             u8::try_from(digit).ok()
         };
-        if bytes[i] == b'%'
+        if byte == b'%'
             && let (Some(h), Some(l)) = (
                 bytes.get(i + 1).copied().and_then(hex),
                 bytes.get(i + 2).copied().and_then(hex),
@@ -222,7 +217,7 @@ fn percent_decoded(s: &str) -> Vec<u8> {
             out.push(h * 16 + l);
             i += 3;
         } else {
-            out.push(bytes[i]);
+            out.push(byte);
             i += 1;
         }
     }

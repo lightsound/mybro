@@ -78,9 +78,7 @@ pub(super) fn canonical_http_origin(input: &str) -> Option<String> {
         return None;
     }
     let (host, port) = if let Some(ipv6) = rest.strip_prefix('[') {
-        let end = ipv6.find(']')?;
-        let host = &ipv6[..end];
-        let after = &ipv6[end + 1..];
+        let (host, after) = ipv6.split_once(']')?;
         if !valid_ipv6_host(host) {
             return None;
         }
@@ -91,15 +89,13 @@ pub(super) fn canonical_http_origin(input: &str) -> Option<String> {
         };
         (format!("[{}]", host.to_ascii_lowercase()), port)
     } else {
-        let parts: Vec<&str> = rest.split(':').collect();
-        if parts.len() > 2 {
+        let mut parts = rest.split(':');
+        let host = parts.next()?.to_ascii_lowercase();
+        let port = parts.next();
+        if parts.next().is_some() || !valid_host(&host) {
             return None;
         }
-        let host = parts[0].to_ascii_lowercase();
-        if !valid_host(&host) {
-            return None;
-        }
-        (host, parts.get(1).copied())
+        (host, port)
     };
     let port = match port {
         None => None,

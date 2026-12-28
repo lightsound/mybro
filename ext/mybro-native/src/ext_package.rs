@@ -549,7 +549,10 @@ fn hostish(permission: &str) -> bool {
 
 fn file_scheme(pattern: &str) -> bool {
     let pattern = pattern.trim_start();
-    pattern.len() >= 5 && pattern.as_bytes()[..5].eq_ignore_ascii_case(b"file:")
+    pattern
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case(b"file:"))
 }
 
 fn validate_match_scheme(pattern: &str) -> Result<()> {

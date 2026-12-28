@@ -229,21 +229,29 @@ fn rewrite_html_pages(root: &Path) -> Result<usize> {
             .strip_prefix(root)
             .map_or(0, |rel| rel.components().count().saturating_sub(1));
         let tags = shim_tags_for(depth);
-        let lower = text.to_lowercase();
-        let insertion = if let Some(head) = lower.find("<head") {
-            lower[head..].find('>').map(|end| head + end + 1)
-        } else if let Some(html) = lower.find("<html") {
-            lower[html..].find('>').map(|end| html + end + 1)
+        // ASCII lowercasing keeps every byte in place, so an offset found in
+        // the copy is the same offset in the page. Full lowercasing does not:
+        // some characters change length.
+        let lower = text.to_ascii_lowercase();
+        let after_tag = |tag: &str| {
+            let start = lower.find(tag)?;
+            let close = lower.get(start..)?.find('>')?;
+            Some(start + close + 1)
+        };
+        let insertion = if lower.contains("<head") {
+            after_tag("<head")
+        } else if lower.contains("<html") {
+            after_tag("<html")
         } else {
             Some(0)
         };
-        let Some(at) = insertion else {
+        let Some((before, after)) = insertion.and_then(|at| text.split_at_checked(at)) else {
             continue;
         };
         let mut updated = String::with_capacity(text.len() + tags.len());
-        updated.push_str(&text[..at]);
+        updated.push_str(before);
         updated.push_str(&tags);
-        updated.push_str(&text[at..]);
+        updated.push_str(after);
         overwrite_checked(&page, updated.as_bytes())?;
         rewritten += 1;
     }
@@ -465,6 +473,30 @@ mod tests {
         let _ = head_end;
         let nested = fs::read_to_string(root.path().join("deep/nested/page.html")).unwrap();
         assert!(nested.contains("<script src=\"../../_mybro/mybro-shim-core.js\"></script>"));
+    }
+
+    #[test]
+    fn html_rewrite_keeps_its_place_after_a_character_that_grows_in_lowercase() {
+        // U+0130 is two bytes and its lowercase is three, so an offset taken
+        // from a fully lowercased copy lands one byte late in the page.
+        let root = tree(&[
+            (
+                "manifest.json",
+                r#"{"manifest_version":3,"name":"x","version":"1"}"#,
+            ),
+            (
+                "page.html",
+                "<!-- \u{130} --><html><head></head><body>x</body></html>",
+            ),
+        ]);
+        prepare_chrome_tree(root.path()).unwrap();
+        let page = fs::read_to_string(root.path().join("page.html")).unwrap();
+        assert!(
+            page.starts_with(
+                "<!-- \u{130} --><html><head><script src=\"_mybro/mybro-shim-core.js\"></script>"
+            ),
+            "unexpected page: {page}"
+        );
     }
 
     #[test]
