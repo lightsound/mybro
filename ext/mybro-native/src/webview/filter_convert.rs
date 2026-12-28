@@ -370,6 +370,62 @@ struct Options {
     match_case: bool,
 }
 
+/// The WebKit resource types a rule applies to, from the type options it
+/// named (`positive`) or excluded (`negative`). The counts include the types
+/// that are never emitted, so "only such types" is told from "no type option".
+fn resource_types(
+    mut positive: Vec<&'static str>,
+    positive_count: usize,
+    negative: &[&'static str],
+    negative_count: usize,
+) -> Result<Vec<&'static str>, String> {
+    if positive_count > 0 {
+        if positive.is_empty() {
+            return Err("resource-document-only".to_owned());
+        }
+        positive.sort_unstable();
+        positive.dedup();
+        if positive.contains(&"other") {
+            if positive.contains(&"ping") {
+                // WebKit "other" covers ping loads already: the list asked
+                // for both, so one entry expresses the union exactly.
+                positive.retain(|t| *t != "ping");
+            } else {
+                // ABP `other` without `ping` cannot be expressed in WebKit's
+                // lattice without also blocking pings. Never broaden: drop.
+                positive.retain(|t| *t != "other");
+                if positive.is_empty() {
+                    return Err("type-other-inexpressible".to_owned());
+                }
+            }
+        }
+        Ok(positive)
+    } else if negative_count > 0 {
+        let ping_excluded = negative.contains(&"ping");
+        let mut expanded: Vec<&'static str> = PRECISE_TYPES
+            .iter()
+            .copied()
+            .filter(|t| !negative.contains(t))
+            // WebKit "other" covers ping loads, so a negated ping is only
+            // honored when "other" leaves the expansion too. Genuine-other
+            // coverage is lost with it: narrowing, exactness impossible.
+            .filter(|t| !(ping_excluded && *t == "other"))
+            .collect();
+        // Where "other" survives, a separate "ping" entry is redundant.
+        if expanded.contains(&"other") {
+            expanded.retain(|t| *t != "ping");
+        }
+        if expanded.is_empty() {
+            return Err("resource-document-only".to_owned());
+        }
+        expanded.sort_unstable();
+        expanded.dedup();
+        Ok(expanded)
+    } else {
+        Ok(DEFAULT_TYPES.to_vec())
+    }
+}
+
 fn parse_options(text: &str) -> Result<Options, String> {
     let mut third_party = false;
     let mut first_party = false;
@@ -464,51 +520,7 @@ fn parse_options(text: &str) -> Result<Options, String> {
         return Err("option:type-combination".to_owned());
     }
 
-    let types = if positive_count > 0 {
-        if positive.is_empty() {
-            return Err("resource-document-only".to_owned());
-        }
-        positive.sort_unstable();
-        positive.dedup();
-        if positive.contains(&"other") {
-            if positive.contains(&"ping") {
-                // WebKit "other" covers ping loads already: the list asked
-                // for both, so one entry expresses the union exactly.
-                positive.retain(|t| *t != "ping");
-            } else {
-                // ABP `other` without `ping` cannot be expressed in WebKit's
-                // lattice without also blocking pings. Never broaden: drop.
-                positive.retain(|t| *t != "other");
-                if positive.is_empty() {
-                    return Err("type-other-inexpressible".to_owned());
-                }
-            }
-        }
-        positive
-    } else if negative_count > 0 {
-        let ping_excluded = negative.contains(&"ping");
-        let mut expanded: Vec<&'static str> = PRECISE_TYPES
-            .iter()
-            .copied()
-            .filter(|t| !negative.contains(t))
-            // WebKit "other" covers ping loads, so a negated ping is only
-            // honored when "other" leaves the expansion too. Genuine-other
-            // coverage is lost with it: narrowing, exactness impossible.
-            .filter(|t| !(ping_excluded && *t == "other"))
-            .collect();
-        // Where "other" survives, a separate "ping" entry is redundant.
-        if expanded.contains(&"other") {
-            expanded.retain(|t| *t != "ping");
-        }
-        if expanded.is_empty() {
-            return Err("resource-document-only".to_owned());
-        }
-        expanded.sort_unstable();
-        expanded.dedup();
-        expanded
-    } else {
-        DEFAULT_TYPES.to_vec()
-    };
+    let types = resource_types(positive, positive_count, &negative, negative_count)?;
 
     Ok(Options {
         third_party: if third_party {
@@ -664,6 +676,30 @@ fn sorted_types(types: &[&'static str]) -> Vec<&'static str> {
     out
 }
 
+/// The rule list as JSON and the number of rules in it: `blocks` first,
+/// then `exceptions`, because ignore-previous-rules only sees the rules that
+/// precede it inside the same list. `block_rules` sizes the buffer.
+fn rules_json(
+    blocks: &[&Candidate],
+    exceptions: &[Candidate],
+    block_rules: usize,
+) -> (String, usize) {
+    let mut out = String::with_capacity(block_rules.saturating_mul(220) + 1024);
+    out.push('[');
+    let mut output_rules = 0usize;
+    for candidate in blocks.iter().copied().chain(exceptions) {
+        for regex in &candidate.regexes {
+            if output_rules > 0 {
+                out.push(',');
+            }
+            out.push_str(&candidate_rule_json(candidate, regex).to_string());
+            output_rules += 1;
+        }
+    }
+    out.push(']');
+    (out, output_rules)
+}
+
 /// Converts a whole filter list. Returns Err only for malformed input as a
 /// whole; individual unsupported lines are counted in `skipped`.
 pub(crate) fn convert_filter_list(source: &str) -> Result<Conversion, String> {
@@ -748,30 +784,7 @@ pub(crate) fn convert_filter_list(source: &str) -> Result<Conversion, String> {
         *skipped.entry("capped".to_owned()).or_insert(0) += capped;
     }
 
-    let mut out = String::with_capacity(used.saturating_mul(220) + 1024);
-    out.push('[');
-    let mut first = true;
-    let mut output_rules = 0usize;
-    let mut emit = |candidate: &Candidate, out: &mut String, first: &mut bool| {
-        for regex in &candidate.regexes {
-            let rule = candidate_rule_json(candidate, regex);
-            if !*first {
-                out.push(',');
-            }
-            *first = false;
-            out.push_str(&rule.to_string());
-            output_rules += 1;
-        }
-    };
-    for candidate in &selected {
-        emit(candidate, &mut out, &mut first);
-    }
-    // Exceptions after every block: ignore-previous-rules only sees rules
-    // preceding it inside the same list.
-    for candidate in &exceptions {
-        emit(candidate, &mut out, &mut first);
-    }
-    out.push(']');
+    let (out, output_rules) = rules_json(&selected, &exceptions, used);
 
     Ok(Conversion {
         json: out,

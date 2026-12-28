@@ -745,6 +745,125 @@ fn string_or_array(value: Option<&serde_json::Value>) -> Vec<&str> {
     }
 }
 
+fn rewrite_patterns(values: &mut Vec<String>, disclosures: &mut Vec<String>, where_: &str) {
+    let mut out = Vec::new();
+    let mut dropped_file = false;
+    let mut split_all = false;
+    for value in values.drain(..) {
+        if file_scheme(&value) {
+            dropped_file = true;
+            continue;
+        }
+        if value == "<all_urls>" {
+            split_all = true;
+            for expanded in ["http://*/*", "https://*/*"] {
+                if !out.iter().any(|v: &String| v == expanded) {
+                    out.push(expanded.to_owned());
+                }
+            }
+            continue;
+        }
+        if !out.contains(&value) {
+            out.push(value);
+        }
+    }
+    if dropped_file {
+        disclosures.push(format!("removed file-scheme access in {where_}"));
+    }
+    if split_all {
+        disclosures.push(format!(
+            "rewrote <all_urls> as http/https host access in {where_}"
+        ));
+    }
+    *values = out;
+}
+
+/// Rewrites the match patterns held in `items` and answers whether any is
+/// left. The array is only written back when a rewrite was disclosed, so a
+/// manifest nothing was removed from keeps its bytes.
+fn rewrite_pattern_items(
+    items: &mut Vec<serde_json::Value>,
+    disclosures: &mut Vec<String>,
+    where_: &str,
+) -> bool {
+    let mut patterns: Vec<String> = items
+        .iter()
+        .filter_map(|i| i.as_str().map(str::to_owned))
+        .collect();
+    let mut inner = Vec::new();
+    rewrite_patterns(&mut patterns, &mut inner, where_);
+    let any_left = !patterns.is_empty();
+    if !inner.is_empty() {
+        *items = patterns
+            .into_iter()
+            .map(serde_json::Value::String)
+            .collect();
+        disclosures.extend(inner);
+    }
+    any_left
+}
+
+/// Moves main-world content scripts to the isolated world, rewrites their
+/// match patterns and drops the scripts left with none.
+fn normalize_content_scripts(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    disclosures: &mut Vec<String>,
+) {
+    let Some(serde_json::Value::Array(scripts)) = object.get_mut("content_scripts") else {
+        return;
+    };
+    let before = scripts.len();
+    let mut main_world = 0usize;
+    scripts.retain_mut(|script| {
+        let Some(script) = script.as_object_mut() else {
+            return true;
+        };
+        if script
+            .get("world")
+            .and_then(|world| world.as_str())
+            .is_some_and(|world| world.eq_ignore_ascii_case("main"))
+        {
+            script.remove("world");
+            main_world += 1;
+        }
+        match script.get_mut("matches") {
+            Some(serde_json::Value::Array(items)) => {
+                rewrite_pattern_items(items, disclosures, "content scripts")
+            }
+            _ => true,
+        }
+    });
+    if main_world > 0 {
+        disclosures.push(format!(
+            "downgraded {main_world} content script(s) from the page's main world to the isolated world"
+        ));
+    }
+    let dropped = before - scripts.len();
+    if dropped > 0 {
+        disclosures.push(format!(
+            "dropped {dropped} content script(s) left without any usable match pattern"
+        ));
+    }
+}
+
+/// Rewrites the match patterns of every web-accessible resource entry.
+fn normalize_web_accessible_resources(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    disclosures: &mut Vec<String>,
+) {
+    let Some(serde_json::Value::Array(entries)) = object.get_mut("web_accessible_resources") else {
+        return;
+    };
+    for entry in entries.iter_mut() {
+        if let Some(serde_json::Value::Array(items)) = entry
+            .as_object_mut()
+            .and_then(|entry| entry.get_mut("matches"))
+        {
+            rewrite_pattern_items(items, disclosures, "web-accessible resources");
+        }
+    }
+}
+
 /// Rewrites a freshly extracted chrome-compat manifest in place, before
 /// hashing and validation. Every change is returned as a disclosure string;
 /// nothing is silent. The publisher-signed zip hash recorded at verification
@@ -764,38 +883,6 @@ fn string_or_array(value: Option<&serde_json::Value>) -> Vec<&str> {
 ///   and not yet implemented; silently carrying a store update endpoint is
 ///   worse than honestly dropping it.
 pub(crate) fn normalize_chrome_manifest(root: &Path) -> Result<Vec<String>> {
-    fn rewrite_patterns(values: &mut Vec<String>, disclosures: &mut Vec<String>, where_: &str) {
-        let mut out = Vec::new();
-        let mut dropped_file = false;
-        let mut split_all = false;
-        for value in values.drain(..) {
-            if file_scheme(&value) {
-                dropped_file = true;
-                continue;
-            }
-            if value == "<all_urls>" {
-                split_all = true;
-                for expanded in ["http://*/*", "https://*/*"] {
-                    if !out.iter().any(|v: &String| v == expanded) {
-                        out.push(expanded.to_owned());
-                    }
-                }
-                continue;
-            }
-            if !out.contains(&value) {
-                out.push(value);
-            }
-        }
-        if dropped_file {
-            disclosures.push(format!("removed file-scheme access in {where_}"));
-        }
-        if split_all {
-            disclosures.push(format!(
-                "rewrote <all_urls> as http/https host access in {where_}"
-            ));
-        }
-        *values = out;
-    }
     let path = root.join("manifest.json");
     let bytes = fs::read(&path).map_err(|e| e.to_string())?;
     let mut manifest: serde_json::Value =
@@ -811,99 +898,12 @@ pub(crate) fn normalize_chrome_manifest(root: &Path) -> Result<Vec<String>> {
         "host_permissions",
         "optional_host_permissions",
     ] {
-        let Some(value) = object.get_mut(key) else {
-            continue;
-        };
-        let Some(items) = value.as_array_mut() else {
-            continue;
-        };
-        let mut patterns: Vec<String> = items
-            .iter()
-            .filter_map(|i| i.as_str().map(str::to_owned))
-            .collect();
-        let mut inner = Vec::new();
-        rewrite_patterns(&mut patterns, &mut inner, key);
-        if !inner.is_empty() {
-            *items = patterns
-                .into_iter()
-                .map(serde_json::Value::String)
-                .collect();
-            disclosures.extend(inner);
+        if let Some(items) = object.get_mut(key).and_then(|value| value.as_array_mut()) {
+            rewrite_pattern_items(items, &mut disclosures, key);
         }
     }
-
-    if let Some(serde_json::Value::Array(scripts)) = object.get_mut("content_scripts") {
-        let before = scripts.len();
-        let mut main_world = 0usize;
-        scripts.retain_mut(|script| {
-            let Some(script) = script.as_object_mut() else {
-                return true;
-            };
-            if script
-                .get("world")
-                .and_then(|world| world.as_str())
-                .is_some_and(|world| world.eq_ignore_ascii_case("main"))
-            {
-                script.remove("world");
-                main_world += 1;
-            }
-            let mut keep = true;
-            if let Some(serde_json::Value::Array(items)) = script.get_mut("matches") {
-                let mut patterns: Vec<String> = items
-                    .iter()
-                    .filter_map(|i| i.as_str().map(str::to_owned))
-                    .collect();
-                let mut inner = Vec::new();
-                rewrite_patterns(&mut patterns, &mut inner, "content scripts");
-                if !inner.is_empty() {
-                    *items = patterns
-                        .iter()
-                        .cloned()
-                        .map(serde_json::Value::String)
-                        .collect();
-                    disclosures.extend(inner);
-                }
-                if patterns.is_empty() {
-                    keep = false;
-                }
-            }
-            keep
-        });
-        if main_world > 0 {
-            disclosures.push(format!(
-                "downgraded {main_world} content script(s) from the page's main world to the isolated world"
-            ));
-        }
-        let dropped = before - scripts.len();
-        if dropped > 0 {
-            disclosures.push(format!(
-                "dropped {dropped} content script(s) left without any usable match pattern"
-            ));
-        }
-    }
-
-    if let Some(serde_json::Value::Array(entries)) = object.get_mut("web_accessible_resources") {
-        for entry in entries.iter_mut() {
-            let Some(entry) = entry.as_object_mut() else {
-                continue;
-            };
-            if let Some(serde_json::Value::Array(items)) = entry.get_mut("matches") {
-                let mut patterns: Vec<String> = items
-                    .iter()
-                    .filter_map(|i| i.as_str().map(str::to_owned))
-                    .collect();
-                let mut inner = Vec::new();
-                rewrite_patterns(&mut patterns, &mut inner, "web-accessible resources");
-                if !inner.is_empty() {
-                    *items = patterns
-                        .into_iter()
-                        .map(serde_json::Value::String)
-                        .collect();
-                    disclosures.extend(inner);
-                }
-            }
-        }
-    }
+    normalize_content_scripts(object, &mut disclosures);
+    normalize_web_accessible_resources(object, &mut disclosures);
 
     if object.remove("update_url").is_some() {
         disclosures.push(
@@ -976,37 +976,18 @@ fn validate_war(
     Ok(out)
 }
 
-/// Validates the manifest of a chrome-compat tree after normalization.
-///
-/// Unlike the scoped route there is no permission allowlist: the consent
-/// screen discloses the full requested set and the browser-owned grant layer
-/// decides what is enforceable. What remains fail-closed here is structural:
-/// `externally_connectable` (a messaging surface mybro does not implement),
-/// document-form backgrounds, missing referenced files, malformed entries.
-///
-/// # Errors
-///
-/// Returns the refusal as the message the consent screen shows: an
-/// unreadable or malformed `manifest.json`, an unsupported manifest version,
-/// or one of the structural cases above.
-pub fn validate_tree_chrome(root: &Path) -> Result<ChromeManifestPolicy> {
-    // The chrome route classifies without an allowlist: anything hostlike is
-    // a host pattern, everything else an API permission, all disclosed.
-    fn classify_lenient(
-        values: &[String],
-        required: bool,
-        apis: &mut BTreeSet<String>,
-        hosts: &mut BTreeSet<String>,
-    ) {
-        for value in values {
-            if hostish(value) {
-                hosts.insert(value.clone());
-            } else {
-                apis.insert(value.clone());
-            }
-        }
-        let _ = required;
-    }
+/// A manifest that is a Manifest V3 JSON object of an acceptable size, with
+/// the name and version it states.
+struct ManifestHead {
+    manifest: serde_json::Value,
+    name: String,
+    version: String,
+}
+
+/// Reads `manifest.json` and checks what both routes check first, in the
+/// order their refusals are worded for: size, JSON, object, manifest
+/// version, name, version.
+fn read_manifest_head(root: &Path) -> Result<ManifestHead> {
     let manifest_path = root.join("manifest.json");
     let meta = fs::symlink_metadata(&manifest_path)
         .map_err(|_| "manifest.json is missing or too large".to_owned())?;
@@ -1041,6 +1022,96 @@ pub fn validate_tree_chrome(root: &Path) -> Result<ChromeManifestPolicy> {
         .filter(|version| valid_version(version))
         .ok_or_else(|| "manifest.json has a missing or invalid extension version".to_owned())?
         .to_owned();
+    Ok(ManifestHead {
+        manifest,
+        name,
+        version,
+    })
+}
+
+/// Refuses a document-form background and a service worker that is not a
+/// file of the package.
+fn validate_background(
+    root: &Path,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
+    if let Some(background) = object
+        .get("background")
+        .and_then(|background| background.as_object())
+    {
+        let document_form = background.contains_key("page")
+            || background.contains_key("scripts")
+            || background
+                .get("preferred_environment")
+                .and_then(preferred_background_environment)
+                == Some("document");
+        if document_form {
+            return refuse(
+                "document-form backgrounds are not supported; use background.service_worker",
+            );
+        }
+        if let Some(service_worker) = background.get("service_worker") {
+            let Some(service_worker) = service_worker.as_str() else {
+                return refuse("manifest.json background.service_worker must be a string");
+            };
+            require_file(root, service_worker)?;
+        }
+    }
+    Ok(())
+}
+
+/// How many files the tree holds, and their bytes.
+fn tree_totals(root: &Path) -> Result<(u64, u64)> {
+    let mut file_count = 0u64;
+    let mut byte_size = 0u64;
+    for rel in tree_paths(root).map_err(|e| e.to_string())? {
+        let meta = fs::symlink_metadata(root.join(&rel)).map_err(|e| e.to_string())?;
+        file_count += 1;
+        byte_size += meta.len();
+    }
+    Ok((file_count, byte_size))
+}
+
+// The chrome route classifies without an allowlist: anything hostlike is
+// a host pattern, everything else an API permission, all disclosed.
+fn classify_lenient(
+    values: &[String],
+    required: bool,
+    apis: &mut BTreeSet<String>,
+    hosts: &mut BTreeSet<String>,
+) {
+    for value in values {
+        if hostish(value) {
+            hosts.insert(value.clone());
+        } else {
+            apis.insert(value.clone());
+        }
+    }
+    let _ = required;
+}
+
+/// Validates the manifest of a chrome-compat tree after normalization.
+///
+/// Unlike the scoped route there is no permission allowlist: the consent
+/// screen discloses the full requested set and the browser-owned grant layer
+/// decides what is enforceable. What remains fail-closed here is structural:
+/// `externally_connectable` (a messaging surface mybro does not implement),
+/// document-form backgrounds, missing referenced files, malformed entries.
+///
+/// # Errors
+///
+/// Returns the refusal as the message the consent screen shows: an
+/// unreadable or malformed `manifest.json`, an unsupported manifest version,
+/// or one of the structural cases above.
+pub fn validate_tree_chrome(root: &Path) -> Result<ChromeManifestPolicy> {
+    let ManifestHead {
+        manifest,
+        name,
+        version,
+    } = read_manifest_head(root)?;
+    let Some(object) = manifest.as_object() else {
+        return refuse("manifest.json must contain a JSON object");
+    };
 
     if object.contains_key("externally_connectable") {
         return refuse("externally_connectable is not supported");
@@ -1077,28 +1148,7 @@ pub fn validate_tree_chrome(root: &Path) -> Result<ChromeManifestPolicy> {
     let content_matches = validate_content_scripts(root, &manifest)?;
     required_hosts.extend(content_matches);
 
-    if let Some(background) = object
-        .get("background")
-        .and_then(|background| background.as_object())
-    {
-        let document_form = background.contains_key("page")
-            || background.contains_key("scripts")
-            || background
-                .get("preferred_environment")
-                .and_then(preferred_background_environment)
-                == Some("document");
-        if document_form {
-            return refuse(
-                "document-form backgrounds are not supported; use background.service_worker",
-            );
-        }
-        if let Some(service_worker) = background.get("service_worker") {
-            let Some(service_worker) = service_worker.as_str() else {
-                return refuse("manifest.json background.service_worker must be a string");
-            };
-            require_file(root, service_worker)?;
-        }
-    }
+    validate_background(root, object)?;
 
     let war_entries = validate_war(root, object)?;
 
@@ -1132,13 +1182,7 @@ pub fn validate_tree_chrome(root: &Path) -> Result<ChromeManifestPolicy> {
         require_file(root, popup)?;
     }
 
-    let mut file_count = 0u64;
-    let mut byte_size = 0u64;
-    for rel in tree_paths(root).map_err(|e| e.to_string())? {
-        let meta = fs::symlink_metadata(root.join(&rel)).map_err(|e| e.to_string())?;
-        file_count += 1;
-        byte_size += meta.len();
-    }
+    let (file_count, byte_size) = tree_totals(root)?;
 
     Ok(ChromeManifestPolicy {
         base: ManifestPolicy {
@@ -1165,40 +1209,14 @@ pub fn validate_tree_chrome(root: &Path) -> Result<ChromeManifestPolicy> {
 /// Validates the manifest and v1 feature policy of an already unpacked tree,
 /// including every declared resource reference mybro promises to check.
 pub(crate) fn validate_tree(root: &Path) -> Result<ManifestPolicy> {
-    let manifest_path = root.join("manifest.json");
-    let meta = fs::symlink_metadata(&manifest_path)
-        .map_err(|_| "manifest.json is missing or too large".to_owned())?;
-    if !meta.is_file() || meta.len() > MAX_MANIFEST {
-        return refuse("manifest.json is missing or too large");
-    }
-    let bytes = fs::read(&manifest_path).map_err(|e| e.to_string())?;
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| "manifest.json is not valid JSON".to_owned())?;
-    let object = manifest
-        .as_object()
-        .ok_or_else(|| "manifest.json must contain a JSON object".to_owned())?;
-    match object
-        .get("manifest_version")
-        .and_then(nsh_core::JsonValue::as_u64)
-    {
-        Some(3) => {}
-        Some(2) => {
-            return refuse("Manifest V2 extensions are not supported; use a Manifest V3 package");
-        }
-        _ => return refuse("manifest.json states no supported manifest_version"),
-    }
-    let name = object
-        .get("name")
-        .and_then(|v| v.as_str())
-        .filter(|name| valid_name(name))
-        .ok_or_else(|| "manifest.json has a missing or invalid extension name".to_owned())?
-        .to_owned();
-    let version = object
-        .get("version")
-        .and_then(|v| v.as_str())
-        .filter(|version| valid_version(version))
-        .ok_or_else(|| "manifest.json has a missing or invalid extension version".to_owned())?
-        .to_owned();
+    let ManifestHead {
+        manifest,
+        name,
+        version,
+    } = read_manifest_head(root)?;
+    let Some(object) = manifest.as_object() else {
+        return refuse("manifest.json must contain a JSON object");
+    };
 
     if object.contains_key("externally_connectable") {
         return refuse("externally_connectable is not supported");
@@ -1238,28 +1256,7 @@ pub(crate) fn validate_tree(root: &Path) -> Result<ManifestPolicy> {
     let content_matches = validate_content_scripts(root, &manifest)?;
     required_hosts.extend(content_matches);
 
-    if let Some(background) = object
-        .get("background")
-        .and_then(|background| background.as_object())
-    {
-        let document_form = background.contains_key("page")
-            || background.contains_key("scripts")
-            || background
-                .get("preferred_environment")
-                .and_then(preferred_background_environment)
-                == Some("document");
-        if document_form {
-            return refuse(
-                "document-form backgrounds are not supported; use background.service_worker",
-            );
-        }
-        if let Some(service_worker) = background.get("service_worker") {
-            let Some(service_worker) = service_worker.as_str() else {
-                return refuse("manifest.json background.service_worker must be a string");
-            };
-            require_file(root, service_worker)?;
-        }
-    }
+    validate_background(root, object)?;
 
     let mut warnings = Vec::new();
     let mut unsupported = Vec::new();
@@ -1285,13 +1282,7 @@ pub(crate) fn validate_tree(root: &Path) -> Result<ManifestPolicy> {
         );
     }
 
-    let mut file_count = 0u64;
-    let mut byte_size = 0u64;
-    for rel in tree_paths(root).map_err(|e| e.to_string())? {
-        let meta = fs::symlink_metadata(root.join(&rel)).map_err(|e| e.to_string())?;
-        file_count += 1;
-        byte_size += meta.len();
-    }
+    let (file_count, byte_size) = tree_totals(root)?;
 
     Ok(ManifestPolicy {
         name,

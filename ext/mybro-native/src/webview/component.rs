@@ -151,122 +151,9 @@ impl NativeComponent for MyBroWebView {
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
         let mut state = self.state.borrow_mut();
-        match name {
-            "src" => {
-                state.props.src = prop_string(value);
-                if state.web.is_some() {
-                    state.load_prop_source();
-                }
-            }
-            "injectedJavaScript" => {
-                state.props.injected_java_script = prop_string(value);
-                if state.web.is_some() {
-                    state.install_user_scripts();
-                    state.load_prop_source();
-                }
-            }
-            "injectedJavaScriptBeforeContentLoaded" => {
-                state.props.injected_java_script_before = prop_string(value);
-                if state.web.is_some() {
-                    state.install_user_scripts();
-                    state.load_prop_source();
-                }
-            }
-            "userAgent" => {
-                state.props.user_agent = prop_string(value);
-                state.apply_user_agent();
-            }
-            "javaScriptEnabled" => {
-                state.props.java_script_enabled = prop_bool(value, true);
-                state.apply_java_script_enabled();
-            }
-            "allowsBackForwardNavigationGestures" => {
-                state.props.back_forward_gestures = prop_bool(value, false);
-                state.apply_back_forward_gestures();
-            }
-            "pageZoom" => {
-                state.props.page_zoom = prop_f64(value, 1.0).clamp(0.5, 2.0);
-                state.apply_page_zoom();
-            }
-            "incognito" => {
-                let incognito = prop_bool(value, false);
-                if state.init_started {
-                    if incognito != state.props.incognito {
-                        log::warn!(
-                            "mybro/webview: ignored incognito change after webview creation"
-                        );
-                    }
-                } else {
-                    state.props.incognito = incognito;
-                    state
-                        .handler
-                        .ivars()
-                        .site_permissions
-                        .set_incognito(incognito);
-                    state.handler.ivars().vault.set_incognito(incognito);
-                }
-            }
-            "sitePermissions" => {
-                state
-                    .handler
-                    .ivars()
-                    .site_permissions
-                    .replace_persistent(value);
-            }
-            "contentBlocking" => {
-                state.props.content_blocking = prop_bool(value, true);
-                state.apply_content_blocking();
-            }
-            "browserActive" => {
-                let active = prop_bool(value, false);
-                state.props.browser_active = active;
-                if let Some(tab) = state.extension_tab.clone() {
-                    extensions::set_tab_active(&tab, active);
-                }
-            }
-            "browserOrder" => {
-                let order = prop_f64(value, f64::INFINITY);
-                state.props.browser_order = order;
-                if let Some(tab) = state.extension_tab.clone() {
-                    extensions::set_tab_order(&tab, order);
-                }
-            }
-            "browserCreationToken" => {
-                // Creation-time correlation only: the value is read once when
-                // the deferred initialization registers the tab. Later writes
-                // are meaningless (a tab cannot be re-correlated) but harmless.
-                state.props.browser_creation_token = prop_string(value);
-            }
-            "interactionStateKey" => {
-                // Creation-time restore correlation only. The initial load
-                // consumes it exactly once, so a later src/html reload cannot
-                // apply the same session state twice.
-                state.props.interaction_state_key = prop_string(value);
-            }
-            "html" => {
-                state.props.html = prop_string(value);
-                // Setting HTML loads it immediately. Removing it intentionally
-                // does not navigate back to `src`: the TS owner controls that
-                // transition with an explicit load, otherwise an error page
-                // retry could race or reload a stale src prop.
-                if state.web.is_some() && state.props.html.is_some() {
-                    state.load_prop_source();
-                }
-            }
-            "baseUrl" => {
-                state.props.base_url = prop_string(value);
-                if state.web.is_some() && state.props.html.is_some() {
-                    state.load_prop_source();
-                }
-            }
-            "downloadDirectory" => {
-                state.props.download_directory = prop_string(value);
-                state
-                    .downloads
-                    .set_data_dir(state.props.download_directory.as_deref());
-            }
-            _ => {}
-        }
+        let _known = state.set_source_prop(name, value)
+            || state.set_setting_prop(name, value)
+            || state.set_shell_prop(name, value);
     }
 
     fn command(&mut self, name: &str, args: &JsonValue) {
@@ -317,5 +204,142 @@ impl NativeComponent for MyBroWebView {
             return;
         }
         state.run_command(name, args);
+    }
+}
+
+impl WebState {
+    /// The props that say what the view shows. Answers whether `name` is one.
+    fn set_source_prop(&mut self, name: &str, value: Option<&JsonValue>) -> bool {
+        match name {
+            "src" => {
+                self.props.src = prop_string(value);
+                if self.web.is_some() {
+                    self.load_prop_source();
+                }
+            }
+            "html" => {
+                self.props.html = prop_string(value);
+                // Setting HTML loads it immediately. Removing it intentionally
+                // does not navigate back to `src`: the TS owner controls that
+                // transition with an explicit load, otherwise an error page
+                // retry could race or reload a stale src prop.
+                if self.web.is_some() && self.props.html.is_some() {
+                    self.load_prop_source();
+                }
+            }
+            "baseUrl" => {
+                self.props.base_url = prop_string(value);
+                if self.web.is_some() && self.props.html.is_some() {
+                    self.load_prop_source();
+                }
+            }
+            "injectedJavaScript" => {
+                self.props.injected_java_script = prop_string(value);
+                if self.web.is_some() {
+                    self.install_user_scripts();
+                    self.load_prop_source();
+                }
+            }
+            "injectedJavaScriptBeforeContentLoaded" => {
+                self.props.injected_java_script_before = prop_string(value);
+                if self.web.is_some() {
+                    self.install_user_scripts();
+                    self.load_prop_source();
+                }
+            }
+            "interactionStateKey" => {
+                // Creation-time restore correlation only. The initial load
+                // consumes it exactly once, so a later src/html reload cannot
+                // apply the same session state twice.
+                self.props.interaction_state_key = prop_string(value);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The props that configure the view. Answers whether `name` is one.
+    fn set_setting_prop(&mut self, name: &str, value: Option<&JsonValue>) -> bool {
+        match name {
+            "userAgent" => {
+                self.props.user_agent = prop_string(value);
+                self.apply_user_agent();
+            }
+            "javaScriptEnabled" => {
+                self.props.java_script_enabled = prop_bool(value, true);
+                self.apply_java_script_enabled();
+            }
+            "allowsBackForwardNavigationGestures" => {
+                self.props.back_forward_gestures = prop_bool(value, false);
+                self.apply_back_forward_gestures();
+            }
+            "pageZoom" => {
+                self.props.page_zoom = prop_f64(value, 1.0).clamp(0.5, 2.0);
+                self.apply_page_zoom();
+            }
+            "contentBlocking" => {
+                self.props.content_blocking = prop_bool(value, true);
+                self.apply_content_blocking();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The props the browser shell keeps its tab bookkeeping with. Answers
+    /// whether `name` is one.
+    fn set_shell_prop(&mut self, name: &str, value: Option<&JsonValue>) -> bool {
+        match name {
+            "incognito" => {
+                let incognito = prop_bool(value, false);
+                if self.init_started {
+                    if incognito != self.props.incognito {
+                        log::warn!(
+                            "mybro/webview: ignored incognito change after webview creation"
+                        );
+                    }
+                } else {
+                    self.props.incognito = incognito;
+                    self.handler
+                        .ivars()
+                        .site_permissions
+                        .set_incognito(incognito);
+                    self.handler.ivars().vault.set_incognito(incognito);
+                }
+            }
+            "sitePermissions" => {
+                self.handler
+                    .ivars()
+                    .site_permissions
+                    .replace_persistent(value);
+            }
+            "browserActive" => {
+                let active = prop_bool(value, false);
+                self.props.browser_active = active;
+                if let Some(tab) = self.extension_tab.clone() {
+                    extensions::set_tab_active(&tab, active);
+                }
+            }
+            "browserOrder" => {
+                let order = prop_f64(value, f64::INFINITY);
+                self.props.browser_order = order;
+                if let Some(tab) = self.extension_tab.clone() {
+                    extensions::set_tab_order(&tab, order);
+                }
+            }
+            "browserCreationToken" => {
+                // Creation-time correlation only: the value is read once when
+                // the deferred initialization registers the tab. Later writes
+                // are meaningless (a tab cannot be re-correlated) but harmless.
+                self.props.browser_creation_token = prop_string(value);
+            }
+            "downloadDirectory" => {
+                self.props.download_directory = prop_string(value);
+                self.downloads
+                    .set_data_dir(self.props.download_directory.as_deref());
+            }
+            _ => return false,
+        }
+        true
     }
 }

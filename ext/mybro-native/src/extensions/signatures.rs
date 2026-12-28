@@ -96,11 +96,14 @@ fn signature_line(
 }
 
 pub(super) fn signature_report() -> Vec<String> {
+    let mut lines = tab_signatures();
+    lines.extend(window_signatures());
+    lines
+}
+
+fn tab_signatures() -> Vec<String> {
     let tab_protocol = AnyProtocol::get(c"WKWebExtensionTab");
-    let window_protocol = AnyProtocol::get(c"WKWebExtensionWindow");
     let tab = MyBroExtensionTab::class();
-    let window = MyBroExtensionWindow::class();
-    let delegate = MyBroExtensionControllerDelegate::class();
     vec![
         signature_line(
             "tab",
@@ -193,6 +196,16 @@ pub(super) fn signature_report() -> Vec<String> {
             tab_protocol,
             sel!(takeSnapshotUsingConfiguration:forWebExtensionContext:completionHandler:),
         ),
+    ]
+}
+
+/// The window's methods, then the two the controller delegate answers about
+/// windows.
+fn window_signatures() -> Vec<String> {
+    let window_protocol = AnyProtocol::get(c"WKWebExtensionWindow");
+    let window = MyBroExtensionWindow::class();
+    let delegate = MyBroExtensionControllerDelegate::class();
+    vec![
         signature_line(
             "window",
             "tabsForWebExtensionContext:",

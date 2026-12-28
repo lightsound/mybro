@@ -17,9 +17,9 @@ FORBIDDEN_MARKERS = [
     "#![allow(",
 ]
 
-# ext/mybro-native/Cargo.toml turns lints off only in its [lints] tables: six
-# for good, and one line per lint that is not clean yet. That list only shrinks.
-MAX_ALLOWED_LINTS = 10
+# ext/mybro-native/Cargo.toml turns lints off only in its [lints] tables: nine
+# for good, each with its reason. That list does not grow.
+MAX_ALLOWED_LINTS = 9
 
 violations = []
 
