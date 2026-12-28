@@ -22,7 +22,7 @@ use std::thread::LocalKey;
 use std::{
     cell::RefCell,
     pin::Pin,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     task::{Context, Poll, Waker},
 };
 
@@ -198,8 +198,10 @@ fn when_layer_ready(key: &'static LocalKey<RefCell<Layer>>, job: impl FnOnce() +
     let mut job = Some(job);
     key.with(|layer| {
         let mut layer = layer.borrow_mut();
-        if let Prepared::Waiting(jobs) = &mut layer.prepared {
-            jobs.push(Box::new(job.take().expect("job once")));
+        if let Prepared::Waiting(jobs) = &mut layer.prepared
+            && let Some(job) = job.take()
+        {
+            jobs.push(Box::new(job));
         }
     });
     // Not queued because the layer was idle or ready: already quiescent.
@@ -311,12 +313,13 @@ fn finish_layer_on_main(
     }
     let result = result.map(SendableContentRuleList::new);
     DispatchQueue::main().exec_async(move || {
-        let mtm = MainThreadMarker::new().expect("main queue");
-        finish_layer(
-            key,
-            generation,
-            result.map(|list| list.into_main_thread(mtm)),
-        );
+        dispatch2::run_on_main(move |mtm| {
+            finish_layer(
+                key,
+                generation,
+                result.map(|list| list.into_main_thread(mtm)),
+            );
+        });
     });
 }
 
@@ -411,7 +414,9 @@ pub(crate) struct Activation {
 impl Future for Activation {
     type Output = bool;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<bool> {
-        let mut shared = self.shared.lock().expect("activation lock");
+        // The pair of fields is written under one lock, so it is whole even
+        // when a panic poisoned it.
+        let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(result) = shared.result {
             return Poll::Ready(result);
         }
@@ -428,7 +433,9 @@ fn activation_pair() -> (Activation, Arc<dyn Fn(bool) + Send + Sync + 'static>) 
     let completer_shared = Arc::clone(&shared);
     let completer: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |result: bool| {
         let waker = {
-            let mut shared = completer_shared.lock().expect("activation lock");
+            let mut shared = completer_shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             if shared.result.is_some() {
                 return;
             }

@@ -50,9 +50,15 @@ pub(crate) fn unix_millis() -> u64 {
 fn components(components: &nsh_platform_macos::Components) {
     extensions::initialize_from_environment();
     webview::prewarm_later();
+    // The marker is captured by a factory that cannot leave this thread, so
+    // every web view is built where the marker was taken.
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        log::error!("mybro-native: components were registered off the main thread; no web view");
+        return;
+    };
     components.register(
         "mybro/webview",
-        std::rc::Rc::new(|cx| Box::new(webview::MyBroWebView::new(cx))),
+        std::rc::Rc::new(move |cx| Box::new(webview::MyBroWebView::new(cx, mtm))),
     );
 }
 

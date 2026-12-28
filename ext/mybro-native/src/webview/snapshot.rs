@@ -146,14 +146,15 @@ fn finish_or_dispatch(outcome: SnapshotOutcome, tab_id: String, data_dir: String
     }
     let outcome = SendableSnapshotOutcome { outcome };
     DispatchQueue::main().exec_async(move || {
-        let mtm = MainThreadMarker::new().expect("main queue");
-        finish_outcome(
-            outcome.into_main_thread(mtm),
-            &tab_id,
-            &data_dir,
-            generation,
-            mtm,
-        );
+        dispatch2::run_on_main(move |mtm| {
+            finish_outcome(
+                outcome.into_main_thread(mtm),
+                &tab_id,
+                &data_dir,
+                generation,
+                mtm,
+            );
+        });
     });
 }
 

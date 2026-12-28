@@ -39,9 +39,7 @@ impl Drop for MyBroWebView {
 }
 
 impl MyBroWebView {
-    pub(crate) fn new(cx: ComponentContext) -> Self {
-        let mtm =
-            MainThreadMarker::new().expect("native component factory runs on the main thread");
+    pub(crate) fn new(cx: ComponentContext, mtm: MainThreadMarker) -> Self {
         let container = NSView::new(mtm);
         let evaluations = evaluations_for(&cx);
         let downloads = Downloads::new(mtm, cx.clone());
@@ -104,32 +102,33 @@ fn schedule_initialize(state: &Rc<RefCell<WebState>>, mtm: MainThreadMarker) {
     let weak = Rc::downgrade(state);
     let pending = dispatch2::MainThreadBound::new(weak, mtm);
     dispatch2::DispatchQueue::main().exec_async(move || {
-        let mtm = MainThreadMarker::new().expect("main queue");
-        let weak = pending.into_inner(mtm);
-        let Some(state) = weak.upgrade() else { return };
-        if let Ok(mut borrowed) = state.try_borrow_mut() {
-            if content_blocking::resolved() {
-                borrowed.initialize();
-            } else {
-                // The first navigation must not race rule-list preparation.
-                // Preparation is local and tiny, but asynchronous because the
-                // documented store API is completion-block based; creation
-                // resumes whether compilation succeeds or degrades to None.
-                let waiting = weak;
-                drop(borrowed);
-                content_blocking::with_ready(move || {
-                    let Some(state) = waiting.upgrade() else {
-                        return;
-                    };
-                    if let Some(mtm) = MainThreadMarker::new() {
-                        // Preparation finishes on the main runloop. Requeue rather
-                        // than borrowing inline: a nested completion delivered while
-                        // this state is borrowed must not drop initialization.
-                        schedule_initialize(&state, mtm);
-                    }
-                });
+        dispatch2::run_on_main(move |mtm| {
+            let weak = pending.into_inner(mtm);
+            let Some(state) = weak.upgrade() else { return };
+            if let Ok(mut borrowed) = state.try_borrow_mut() {
+                if content_blocking::resolved() {
+                    borrowed.initialize();
+                } else {
+                    // The first navigation must not race rule-list preparation.
+                    // Preparation is local and tiny, but asynchronous because the
+                    // documented store API is completion-block based; creation
+                    // resumes whether compilation succeeds or degrades to None.
+                    let waiting = weak;
+                    drop(borrowed);
+                    content_blocking::with_ready(move || {
+                        let Some(state) = waiting.upgrade() else {
+                            return;
+                        };
+                        if let Some(mtm) = MainThreadMarker::new() {
+                            // Preparation finishes on the main runloop. Requeue rather
+                            // than borrowing inline: a nested completion delivered while
+                            // this state is borrowed must not drop initialization.
+                            schedule_initialize(&state, mtm);
+                        }
+                    });
+                }
             }
-        }
+        });
     });
 }
 

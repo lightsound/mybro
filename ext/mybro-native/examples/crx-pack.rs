@@ -26,7 +26,10 @@ fn main() {
         // exists for real-world packages like Bitwarden that exceed the
         // scoped route's 64 MB while staying well inside it.
         Some(mb) => {
-            let mb: u64 = mb.parse().expect("max-written-mb must be a number");
+            let Ok(mb) = mb.parse::<u64>() else {
+                let _ = writeln!(std::io::stderr(), "max-written-mb must be a number");
+                exit(2);
+            };
             mybro_native::zip_folder_capped_for_harness(source, mb << 20)
         }
         None => mybro_native::zip_folder_for_harness(source),
@@ -39,7 +42,13 @@ fn main() {
         }
     };
     let mut rng = rand::rng();
-    let key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("keygen");
+    let key = match rsa::RsaPrivateKey::new(&mut rng, 2048) {
+        Ok(key) => key,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "keygen failed: {error}");
+            exit(1);
+        }
+    };
     let bytes = match mybro_native::pack_crx(&zip, &key) {
         Ok(bytes) => bytes,
         Err(error) => {

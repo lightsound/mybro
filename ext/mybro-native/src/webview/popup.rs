@@ -376,7 +376,7 @@ define_class!(
                 complete.call(());
                 return;
             }
-            super::dialogs::java_script_alert(web, frame, &message.to_string(), complete);
+            super::dialogs::java_script_alert(self.mtm(), web, frame, &message.to_string(), complete);
         }
 
         /// `confirm()`: a sheet whose answer is true only for OK.
@@ -392,7 +392,7 @@ define_class!(
                 complete.call((Bool::NO,));
                 return;
             }
-            super::dialogs::java_script_confirm(web, frame, &message.to_string(), complete);
+            super::dialogs::java_script_confirm(self.mtm(), web, frame, &message.to_string(), complete);
         }
 
         /// `prompt()`: a sheet with a text field; cancel answers `nil`.
@@ -410,6 +410,7 @@ define_class!(
                 return;
             }
             super::dialogs::java_script_prompt(
+                self.mtm(),
                 web,
                 frame,
                 &prompt.to_string(),
@@ -1085,8 +1086,7 @@ fn approve_close(id: usize, token: u64) {
 /// Generic browser-owned confirmation. The page's `returnValue` text is never
 /// shown anywhere: it is legacy, untrusted and often blank or misleading.
 fn present_close_confirmation(id: usize, token: u64, web: &AnyObject, handler: &MyBroPopupHandler) {
-    let mtm = MainThreadMarker::new().expect("popup close confirmation runs on the main thread");
-    let alert = NSAlert::new(mtm);
+    let alert = NSAlert::new(handler.mtm());
     alert.setMessageText(&NSString::from_str("Leave this page?"));
     alert.setInformativeText(&NSString::from_str(
         "This page may have unsaved changes. If you leave now, those changes may be lost.",
@@ -1191,12 +1191,10 @@ fn teardown(id: usize, close_window: bool) {
 
     emit_popup_event(&events, id, "close", &url, None, None);
 
-    let mtm = MainThreadMarker::new().expect("popup teardown runs on the main thread");
+    let mtm = state.handler.mtm();
     let pending = dispatch2::MainThreadBound::new(state, mtm);
-    dispatch2::DispatchQueue::main().exec_async(move || {
-        let mtm = MainThreadMarker::new().expect("main queue");
-        drop(pending.into_inner(mtm));
-    });
+    // The bound value is released where it is dropped: on the main queue.
+    dispatch2::DispatchQueue::main().exec_async(move || drop(pending));
 }
 
 #[cfg(test)]

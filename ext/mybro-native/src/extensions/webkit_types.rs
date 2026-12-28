@@ -179,8 +179,12 @@ impl WKWebExtensionExt for WKWebExtension {
         url: &NSURL,
         completion: &DynBlock<dyn Fn(*mut AnyObject, *mut AnyObject)>,
     ) {
-        let extension_class =
-            class(c"WKWebExtension").expect("WKWebExtension class is unavailable");
+        let Some(extension_class) = class(c"WKWebExtension") else {
+            // No class, no parse: answer as WebKit would for a package it
+            // could not read, so the pending load ends with an error.
+            completion.call((std::ptr::null_mut(), std::ptr::null_mut()));
+            return;
+        };
         // SAFETY: `extension_class` is the live WKWebExtension class on the
         // main thread, `url` is a live file NSURL and
         // `extensionWithResourceBaseURL:completionHandler:` is the documented

@@ -46,10 +46,6 @@ const TIMEOUT: u32 = 3;
 
 static CORELOCATION_PATH: &CStr = c"/System/Library/Frameworks/CoreLocation.framework/CoreLocation";
 
-fn marker() -> MainThreadMarker {
-    MainThreadMarker::new().expect("geolocation runs on the main thread")
-}
-
 fn corelocation() -> bool {
     // SAFETY: loads the public system framework; the handle is never closed.
     !unsafe { libc::dlopen(CORELOCATION_PATH.as_ptr(), libc::RTLD_LAZY) }.is_null()
@@ -175,6 +171,9 @@ struct GeoInner {
     shutdown: Cell<bool>,
     site_permissions: SitePermissions,
     cx: ComponentContext,
+    /// Taken where the component was built: the proof this state lives on
+    /// the main thread.
+    mtm: MainThreadMarker,
 }
 
 impl GeoInner {
@@ -387,7 +386,11 @@ pub(super) struct Geolocation {
 }
 
 impl Geolocation {
-    pub(super) fn new(site_permissions: SitePermissions, cx: ComponentContext) -> Self {
+    pub(super) fn new(
+        site_permissions: SitePermissions,
+        cx: ComponentContext,
+        mtm: MainThreadMarker,
+    ) -> Self {
         Self {
             inner: Rc::new(GeoInner {
                 web: RefCell::new(None),
@@ -403,6 +406,7 @@ impl Geolocation {
                 shutdown: Cell::new(false),
                 site_permissions,
                 cx,
+                mtm,
             }),
         }
     }
@@ -567,7 +571,7 @@ impl Geolocation {
         }
         let inner = Rc::clone(&self.inner);
         let prompt_origin = origin.clone();
-        dialogs::geolocation_permission(web, &prompt_origin, move |granted| {
+        dialogs::geolocation_permission(self.inner.mtm, web, &prompt_origin, move |granted| {
             inner.site_prompting.borrow_mut().remove(&origin);
             inner
                 .site_permissions
@@ -634,7 +638,7 @@ fn ensure_manager(inner: &Rc<GeoInner>) -> Option<Retained<LocationManager>> {
         return Some(manager.clone());
     }
     let manager = LocationManager::new()?;
-    let delegate = MyBroLocationDelegate::new(marker(), inner);
+    let delegate = MyBroLocationDelegate::new(inner.mtm, inner);
     manager.set_delegate(Some(&delegate));
     *inner.delegate.borrow_mut() = Some(delegate);
     *inner.manager.borrow_mut() = Some(manager.clone());
@@ -1081,16 +1085,17 @@ fn did_fail_with_error(inner: &Rc<GeoInner>, error: &NSError) {
 
 fn schedule_timeout(inner: &Rc<GeoInner>, id: u32, timeout_ms: f64, generation: u64) {
     let weak = Rc::downgrade(inner);
-    let pending = dispatch2::MainThreadBound::new(weak, marker());
+    let pending = dispatch2::MainThreadBound::new(weak, inner.mtm);
     // A timeout too long for the clock (or infinite) waits as long as it can.
     let nanoseconds =
         num_traits::cast::<f64, i64>(timeout_ms.max(0.0) * 1_000_000.0).unwrap_or(i64::MAX);
     let when = dispatch2::DispatchTime::NOW.time(nanoseconds);
     if let Err(error) = dispatch2::DispatchQueue::main().after(when, move || {
-        let mtm = marker();
-        let weak = pending.into_inner(mtm);
-        let Some(inner) = weak.upgrade() else { return };
-        timeout_request(&inner, id, generation);
+        dispatch2::run_on_main(move |mtm| {
+            let weak = pending.into_inner(mtm);
+            let Some(inner) = weak.upgrade() else { return };
+            timeout_request(&inner, id, generation);
+        });
     }) {
         log::warn!("mybro/webview: geolocation timeout could not be scheduled: {error:?}");
     }

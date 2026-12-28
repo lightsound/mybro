@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 
 use dispatch2::{DispatchQueue, DispatchTime};
-use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
+use objc2::{MainThreadMarker, MainThreadOnly as _, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSModalResponseOK, NSOpenPanel,
     NSTextField, NSWindow,
@@ -17,10 +17,6 @@ use super::webkit_types::{WKFrameInfo, WKFrameInfoExt, WKSecurityOriginExt};
 fn window(web: &AnyObject) -> Option<Retained<NSWindow>> {
     // SAFETY: NSView's documented `window` property.
     unsafe { msg_send![web, window] }
-}
-
-fn marker() -> MainThreadMarker {
-    MainThreadMarker::new().expect("WebKit delegate callbacks run on the main thread")
 }
 
 thread_local! {
@@ -49,23 +45,23 @@ fn auto_dismiss_in_tests(alert: &Retained<NSAlert>, button_index: Option<usize>)
     if !cfg!(debug_assertions) || std::env::var_os("MYBRO_WEBVIEW_TEST_DIALOGS").is_none() {
         return;
     }
-    let mtm = marker();
-    let alert = dispatch2::MainThreadBound::new(alert.clone(), mtm);
+    let alert = dispatch2::MainThreadBound::new(alert.clone(), alert.mtm());
     let when = DispatchTime::NOW.time(250_000_000);
     if let Err(error) = DispatchQueue::main().after(when, move || {
-        let mtm = marker();
-        let alert = alert.get(mtm);
-        // SAFETY: `buttons` is the documented array of the alert's buttons,
-        // `objectAtIndex:` the documented NSArray accessor, and `performClick:`
-        // documented NSControl API. The closure is retained until it runs on
-        // the main queue, so the alert and its button tree are alive.
-        let buttons: *mut AnyObject = unsafe { msg_send![&**alert, buttons] };
-        // SAFETY: as above.
-        let button: *mut AnyObject = unsafe { msg_send![buttons, objectAtIndex: button_index] };
-        if !button.is_null() {
+        dispatch2::run_on_main(move |mtm| {
+            let alert = alert.get(mtm);
+            // SAFETY: `buttons` is the documented array of the alert's buttons,
+            // `objectAtIndex:` the documented NSArray accessor, and `performClick:`
+            // documented NSControl API. The closure is retained until it runs on
+            // the main queue, so the alert and its button tree are alive.
+            let buttons: *mut AnyObject = unsafe { msg_send![&**alert, buttons] };
             // SAFETY: as above.
-            let _: () = unsafe { msg_send![button, performClick: button] };
-        }
+            let button: *mut AnyObject = unsafe { msg_send![buttons, objectAtIndex: button_index] };
+            if !button.is_null() {
+                // SAFETY: as above.
+                let _: () = unsafe { msg_send![button, performClick: button] };
+            }
+        });
     }) {
         log::warn!("webview dialog test dismissal could not be scheduled: {error:?}");
     }
@@ -120,8 +116,8 @@ fn present_with_test_button(
     }
 }
 
-fn alert(message: &str, informative: &str) -> Retained<NSAlert> {
-    let alert = NSAlert::new(marker());
+fn alert(mtm: MainThreadMarker, message: &str, informative: &str) -> Retained<NSAlert> {
+    let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(message));
     alert.setInformativeText(&NSString::from_str(informative));
     alert
@@ -232,6 +228,7 @@ fn dialog_texts(frame: &AnyObject, page_text: &str) -> (String, String) {
 /// host identity owns the message line; page-controlled text is only the
 /// informative body.
 pub(super) fn java_script_alert(
+    mtm: MainThreadMarker,
     web: &AnyObject,
     frame: &AnyObject,
     message: &str,
@@ -239,7 +236,7 @@ pub(super) fn java_script_alert(
 ) {
     let completion = completion.copy();
     let (title, body) = dialog_texts(frame, message);
-    let view = alert(&title, &body);
+    let view = alert(mtm, &title, &body);
     view.addButtonWithTitle(&NSString::from_str("OK"));
     present(&view, web, move |_response| {
         completion.call(());
@@ -248,6 +245,7 @@ pub(super) fn java_script_alert(
 
 /// `confirm()`: true for OK, false for Cancel or any other dismissal.
 pub(super) fn java_script_confirm(
+    mtm: MainThreadMarker,
     web: &AnyObject,
     frame: &AnyObject,
     message: &str,
@@ -255,7 +253,7 @@ pub(super) fn java_script_confirm(
 ) {
     let completion = completion.copy();
     let (title, body) = dialog_texts(frame, message);
-    let view = alert(&title, &body);
+    let view = alert(mtm, &title, &body);
     view.addButtonWithTitle(&NSString::from_str("OK"));
     view.addButtonWithTitle(&NSString::from_str("Cancel"));
     present(&view, web, move |response| {
@@ -267,6 +265,7 @@ pub(super) fn java_script_confirm(
 
 /// `prompt()`: the field's string for OK, `nil` for Cancel or dismissal.
 pub(super) fn java_script_prompt(
+    mtm: MainThreadMarker,
     web: &AnyObject,
     frame: &AnyObject,
     prompt: &str,
@@ -275,10 +274,10 @@ pub(super) fn java_script_prompt(
 ) {
     let completion = completion.copy();
     let (title, body) = dialog_texts(frame, prompt);
-    let view = alert(&title, &body);
+    let view = alert(mtm, &title, &body);
     view.addButtonWithTitle(&NSString::from_str("OK"));
     view.addButtonWithTitle(&NSString::from_str("Cancel"));
-    let field = NSTextField::textFieldWithString(&NSString::from_str(default_text), marker());
+    let field = NSTextField::textFieldWithString(&NSString::from_str(default_text), mtm);
     field.setFrame(NSRect::new(
         NSPoint::new(0.0, 0.0),
         NSSize::new(280.0, 24.0),
@@ -298,12 +297,13 @@ pub(super) fn java_script_prompt(
 /// here and keeps WebKit's completion synchronous; a page file input is rare
 /// and the panel itself runs the user's session.
 pub(super) fn open_panel(
+    mtm: MainThreadMarker,
     multiple: bool,
     folders: bool,
     completion: &block2::Block<dyn Fn(*mut NSArray<NSURL>)>,
 ) {
     // NSOpenPanel's documented AppKit API.
-    let panel = NSOpenPanel::openPanel(marker());
+    let panel = NSOpenPanel::openPanel(mtm);
     panel.setAllowsMultipleSelection(multiple);
     panel.setCanChooseDirectories(folders);
     panel.setCanChooseFiles(true);
@@ -318,6 +318,7 @@ pub(super) fn open_panel(
 /// A getUserMedia permission prompt. The caller owns any memory and the
 /// WebKit decision callback; this function reports only the user's choice.
 pub(super) fn media_permission(
+    mtm: MainThreadMarker,
     web: &AnyObject,
     origin: &str,
     kind: isize,
@@ -334,6 +335,7 @@ pub(super) fn media_permission(
         origin
     };
     let view = alert(
+        mtm,
         &format!("“{name}” wants to use your {what}"),
         "Choose whether this page may use it.",
     );
@@ -348,6 +350,7 @@ pub(super) fn media_permission(
 /// A session-scoped permission prompt for a page capability whose completion
 /// is ordinary Rust code rather than a WebKit delegate callback.
 fn origin_permission(
+    mtm: MainThreadMarker,
     web: &AnyObject,
     origin: &str,
     capability: &str,
@@ -359,6 +362,7 @@ fn origin_permission(
         origin
     };
     let view = alert(
+        mtm,
         &format!("“{name}” wants to use your {capability}"),
         "Choose whether this page may use it.",
     );
@@ -380,22 +384,24 @@ fn origin_permission(
 /// A page geolocation permission prompt. The completion resumes or denies
 /// the queued CoreLocation requests.
 pub(super) fn geolocation_permission(
+    mtm: MainThreadMarker,
     web: &AnyObject,
     origin: &str,
     finish: impl Fn(bool) + 'static,
 ) {
-    origin_permission(web, origin, "location", finish);
+    origin_permission(mtm, web, origin, "location", finish);
 }
 
 /// A page notification permission prompt. The completion resolves the shim's
 /// permission promise and unblocks no platform API by itself: host posting is
 /// a separate browser-shell operation.
 pub(super) fn notification_permission(
+    mtm: MainThreadMarker,
     web: &AnyObject,
     origin: &str,
     finish: impl Fn(bool) + 'static,
 ) {
-    origin_permission(web, origin, "notifications", finish);
+    origin_permission(mtm, web, origin, "notifications", finish);
 }
 
 #[cfg(test)]

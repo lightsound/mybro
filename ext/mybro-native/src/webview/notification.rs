@@ -18,7 +18,7 @@ use std::{
 
 use nsh_core::JsonValue;
 use nsh_platform_macos::ComponentContext;
-use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, runtime::AnyObject};
 use serde_json::json;
 
 use super::permissions::{PermissionKind, SitePermissions};
@@ -49,6 +49,9 @@ struct NotificationInner {
     host_sequence: Cell<u64>,
     shutdown: Cell<bool>,
     site_permissions: SitePermissions,
+    /// Taken where the component was built: the proof this state lives on
+    /// the main thread.
+    mtm: MainThreadMarker,
 }
 
 /// One component instance's web-notification service. Persistent decisions
@@ -60,7 +63,7 @@ pub(super) struct WebNotifications {
 }
 
 impl WebNotifications {
-    pub(super) fn new(site_permissions: SitePermissions) -> Self {
+    pub(super) fn new(site_permissions: SitePermissions, mtm: MainThreadMarker) -> Self {
         Self {
             inner: Rc::new(NotificationInner {
                 component: COMPONENT_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1,
@@ -73,6 +76,7 @@ impl WebNotifications {
                 host_sequence: Cell::new(0),
                 shutdown: Cell::new(false),
                 site_permissions,
+                mtm,
             }),
         }
     }
@@ -218,7 +222,7 @@ impl WebNotifications {
         let inner = Rc::clone(&self.inner);
         let prompt_origin = origin.clone();
         let cx = cx.clone();
-        dialogs::notification_permission(web, &prompt_origin, move |granted| {
+        dialogs::notification_permission(self.inner.mtm, web, &prompt_origin, move |granted| {
             inner.permission_prompting.borrow_mut().remove(&origin);
             inner.site_permissions.remember_decision(
                 &origin,
