@@ -31,12 +31,10 @@ export function autoSleepDueIds(
   now: number,
   thresholdMs: number,
 ): string[] {
-  const due: string[] = [];
-  for (const t of rows) {
-    if (!sleepableRow(t)) continue;
-    if (!t.lastActiveAt) continue;
-    if (autoSleepExempt(t.id, activeIds, downloadingIds, mediaPlayingIds, mediaCaptureIds)) continue;
-    if (now - t.lastActiveAt > thresholdMs) due.push(t.id);
-  }
-  return due;
+  // a row that was never active has no idle time to measure
+  const idleTooLong = (t: AutoSleepRow) => !!t.lastActiveAt && now - t.lastActiveAt > thresholdMs;
+  return [...rows]
+    .filter((t) => sleepableRow(t) && idleTooLong(t))
+    .filter((t) => !autoSleepExempt(t.id, activeIds, downloadingIds, mediaPlayingIds, mediaCaptureIds))
+    .map((t) => t.id);
 }

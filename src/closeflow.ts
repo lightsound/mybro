@@ -231,15 +231,21 @@ function checkBatchDone(batch: Batch) {
   void confirmBatch(batch);
 }
 
+// a tab one batch deferred, now that the probe it waited on has ended: probe
+// it for this batch if its document is still live, wait again if another
+// probe got there first
+function probeDeferred(tabId: string, batch: Batch) {
+  const entity = tabs()[tabId];
+  const ref = webRefs.get(tabId) ?? null;
+  if (!entity || entity.sleeping || !ref) return;
+  if (pending.has(tabId)) batch.deferredIds.add(tabId);
+  else startProbe(tabId, ref, batch);
+}
+
 function resolveDeferredCloseTarget(tabId: string) {
   for (const batch of [...batches.values()]) {
     if (!batch.deferredIds.delete(tabId) || batch.settled) continue;
-    const entity = tabs()[tabId];
-    const ref = webRefs.get(tabId) ?? null;
-    if (entity && !entity.sleeping && ref) {
-      if (pending.has(tabId)) batch.deferredIds.add(tabId);
-      else startProbe(tabId, ref, batch);
-    }
+    probeDeferred(tabId, batch);
     checkBatchDone(batch);
   }
 }
@@ -318,23 +324,22 @@ function newBatch(kind: BatchKind, leave?: () => void, stay?: () => void, window
   return batch;
 }
 
+function probeTarget(tabId: string, batch: Batch) {
+  if (pending.has(tabId)) {
+    // repeated closes wait for the live probe; a mass close then measures
+    // any survivor for its own broader teardown decision
+    if (batch.kind !== "tabs") batch.deferredIds.add(tabId);
+    return;
+  }
+  const ref = webRefs.get(tabId) ?? null;
+  if (ref) startProbe(tabId, ref, batch);
+  else if (batch.kind === "tabs") commitClose(tabId);
+}
+
 // probe every live target of one batch; missing refs commit immediately for
 // tab batches. returns the batch so callers can finish empty batches.
 function probeTargets(ids: string[], batch: Batch): Batch {
-  for (const tabId of ids) {
-    if (pending.has(tabId)) {
-      // repeated closes wait for the live probe; a mass close then measures
-      // any survivor for its own broader teardown decision
-      if (batch.kind !== "tabs") batch.deferredIds.add(tabId);
-      continue;
-    }
-    const ref = webRefs.get(tabId) ?? null;
-    if (!ref) {
-      if (batch.kind === "tabs") commitClose(tabId);
-      continue;
-    }
-    startProbe(tabId, ref, batch);
-  }
+  for (const tabId of ids) probeTarget(tabId, batch);
   checkBatchDone(batch);
   return batch;
 }

@@ -184,13 +184,9 @@ export function forgetTabMru(tabId: string) {
 // still exist and belong to the space — favorites are global, everything else
 // is per-space. sleeping tabs qualify; activateTab wakes them.
 export function mruFocusCandidate(spaceId: string, excludeId?: string, eligible?: (id: string) => boolean): string | null {
-  for (const id of tabMru()) {
-    if (id === excludeId) continue;
+  const inSpace = (id: string) => {
     const t = tabs()[id];
-    if (!t) continue;
-    if (t.kind !== "favorite" && t.spaceId !== spaceId) continue;
-    if (eligible && !eligible(id)) continue;
-    return id;
-  }
-  return null;
+    return !!t && (t.kind === "favorite" || t.spaceId === spaceId);
+  };
+  return tabMru().find((id) => id !== excludeId && inSpace(id) && (!eligible || eligible(id))) ?? null;
 }

@@ -39,16 +39,30 @@ export function allGroupsInCenter(l: DockAreaLayout | null): TabsTree[] {
   return out;
 }
 
-function withPanelInGroup(l: DockAreaLayout, groupId: number, key: string, activate: boolean): DockAreaLayout {
+// a copy of the layout after `change` ran on the center group with this id
+function withGroupChanged(l: DockAreaLayout, groupId: number, change: (group: TabsNode) => void): DockAreaLayout {
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
   walkNodes(copy.center, (n) => {
-    if (n.type === "tabs" && n.id === groupId) {
-      n.panels = (n.panels ?? []).filter((p: string) => p !== key);
-      n.panels.push(key);
-      if (activate) n.activeIndex = n.panels.length - 1;
-    }
+    if (n.type === "tabs" && n.id === groupId) change(n);
   });
   return copy;
+}
+
+// point a group's active panel at `key`, when the group holds it. panels may
+// mix tab and tool keys, so the index is resolved in the group's own list
+export function withPanelActivated(l: DockAreaLayout, groupId: number, key: string): DockAreaLayout {
+  return withGroupChanged(l, groupId, (group) => {
+    const i = (group.panels ?? []).indexOf(key);
+    if (i >= 0) group.activeIndex = i;
+  });
+}
+
+function withPanelInGroup(l: DockAreaLayout, groupId: number, key: string, activate: boolean): DockAreaLayout {
+  return withGroupChanged(l, groupId, (group) => {
+    group.panels = (group.panels ?? []).filter((p: string) => p !== key);
+    group.panels.push(key);
+    if (activate) group.activeIndex = group.panels.length - 1;
+  });
 }
 
 // insert panel key into group (by group id), activating it. Returns new layout (immutable copy).
@@ -62,24 +76,22 @@ export function withPanelAppended(l: DockAreaLayout, groupId: number, key: strin
   return withPanelInGroup(l, groupId, key, false);
 }
 
+// takes the key out of one group and keeps the active index on a panel
+// that is still there
+function removeFromGroup(group: TabsNode, key: string) {
+  const i = (group.panels ?? []).indexOf(key);
+  if (!group.panels || i < 0) return;
+  group.panels.splice(i, 1);
+  if ((group.activeIndex ?? 0) >= group.panels.length) group.activeIndex = Math.max(0, group.panels.length - 1);
+}
+
 export function withPanelRemoved(l: DockAreaLayout, key: string): DockAreaLayout {
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-  const strip = (node: Tree) => {
-    if (!node) return;
-    if (node.type === "tabs" && node.panels) {
-      const i = node.panels.indexOf(key);
-      if (i >= 0) {
-        node.panels.splice(i, 1);
-        if ((node.activeIndex ?? 0) >= node.panels.length) node.activeIndex = Math.max(0, node.panels.length - 1);
-      }
-    }
-    if (node.type === "split") for (const c of node.children ?? []) strip(c);
-  };
+  const strip = (root: Tree | null | undefined) => walkNodes(root, (node) => {
+    if (node.type === "tabs") removeFromGroup(node, key);
+  });
   strip(copy.center);
-  for (const edge of ["left", "right", "bottom"] as const) {
-    const dock = copy[edge];
-    if (dock?.layout) strip(dock.layout);
-  }
+  for (const edge of ["left", "right", "bottom"] as const) strip(copy[edge]?.layout);
   return copy;
 }
 

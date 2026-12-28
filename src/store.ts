@@ -2,7 +2,7 @@
 // the entities and root signals live in ./state (a leaf), pure tree
 // operations in ./tree, save/load in ./persist — this module is the verbs.
 import { batch } from "nsh";
-import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, isTabsTree, type SplitNode, type Tree, type TabsTree } from "./tree";
+import { walkNodes, centerOf, findGroupOfPanel, allGroupsInCenter, withPanelActivated, withPanelInserted, withPanelAppended, withPanelRemoved, extractArrangement, isTabsTree, type SplitNode, type Tree, type TabsTree } from "./tree";
 import {
   TabEntity, Space, TabKind, TabLoadError, tabs, tabLoadErrors, spaces, booted,
   isIncognitoTab, panelKey, tabIdOf, newId, newOrder, newNodeId, panelVisibleInSpace, panelsOptionsForSpace, awakeKeysOfSpace, TOOL_PANELS, newTabLoadErrorNonce,
@@ -274,14 +274,9 @@ export function targetGroupId(windowId: WindowId): number | null {
   const groups = allGroupsInCenter(l);
   const usable = (g: TabsTree) => (g.panels ?? []).some((k) => panelVisibleInWindow(k, win));
   const fg = win.focusedGroupId();
-  if (fg != null) {
-    const g = groups.find((x) => x.id === fg);
-    if (g && usable(g)) return fg;
-  }
-  for (const g of groups) {
-    if (usable(g)) return g.id;
-  }
-  return null; // caller creates a fresh group
+  const tracked = fg == null ? undefined : groups.find((x) => x.id === fg);
+  const target = tracked && usable(tracked) ? tracked : groups.find(usable);
+  return target ? target.id : null; // null: the caller creates a fresh group
 }
 
 // active browser tab id of the focused viewport group, shared by keyboard
@@ -309,26 +304,22 @@ function activateTabAfterLayoutChange(win: BrowserWindowModel, id: string, next:
   });
 }
 
+// no usable group: a new one in the center, keeping a center that already
+// holds groups as its sibling
+function withNewCenterGroup(l: DockAreaLayout, key: string): DockAreaLayout {
+  const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
+  const g: TabsTree = { type: "tabs", id: newNodeId(), panels: [key], activeIndex: 0 };
+  const kept = copy.center && allGroupsInCenter(copy).length > 0 ? [copy.center] : [];
+  copy.center = { type: "split", id: newNodeId(), axis: "horizontal", children: [g, ...kept], sizes: [null, ...kept.map(() => null)] };
+  return copy;
+}
+
 function openTabInGroup(tabId: string, windowId: WindowId, groupId: number | null) {
   const win = operationWindow(windowId);
   const l = win?.layout();
   if (!win || !l || !canHostTabInWindow(tabId, windowId)) return;
   const key = panelKey(tabId);
-  let next: DockAreaLayout;
-  if (groupId != null) {
-    next = withPanelInserted(l, groupId, key);
-  } else {
-    // no usable group: create one in the center, preserving any existing center as a sibling
-    const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-    const g: TabsTree = { type: "tabs", id: newNodeId(), panels: [key], activeIndex: 0 };
-    const cur = copy.center;
-    if (cur && allGroupsInCenter(copy).length > 0) {
-      copy.center = { type: "split", id: newNodeId(), axis: "horizontal", children: [g, cur], sizes: [null, null] };
-    } else {
-      copy.center = { type: "split", id: newNodeId(), axis: "horizontal", children: [g], sizes: [null] };
-    }
-    next = copy;
-  }
+  const next = groupId != null ? withPanelInserted(l, groupId, key) : withNewCenterGroup(l, key);
   batch(() => {
     if (!claimTabInWindow(tabId, windowId)) return;
     activateTabAfterLayoutChange(win, tabId, next, groupId);
@@ -740,14 +731,16 @@ export function convertToNormal(id: string, insertIndex: number, windowId: Windo
 function pruneTree(node: Tree | null | undefined): Tree | null {
   if (!node) return null;
   if (node.type === "tabs") return (node.panels ?? []).length ? node : null;
-  if (node.type === "split") {
-    const kids = (node.children ?? []).map(pruneTree).filter((kid): kid is Tree => kid !== null);
-    if (!kids.length) return null;
-    if (kids.length === 1) return kids[0];
-    node.children = kids;
-    node.sizes = kids.map((_, i) => node.sizes?.[i] ?? null);
-    return node;
-  }
+  return node.type === "split" ? pruneSplit(node) : node;
+}
+
+// a split keeps the children that survive pruning; left with one, that child
+// takes its place
+function pruneSplit(node: SplitNode): Tree | null {
+  const kids = (node.children ?? []).map(pruneTree).filter((kid): kid is Tree => kid !== null);
+  if (kids.length <= 1) return kids[0] ?? null;
+  node.children = kids;
+  node.sizes = kids.map((_, i) => node.sizes?.[i] ?? null);
   return node;
 }
 
@@ -808,16 +801,17 @@ function movableTabPlacement(id: string, windowId: WindowId): MovableTabPlacemen
 function tabMovePlacement(id: string, windowId: WindowId, groupId: number, currentTargetBehavior: "activate" | "split"): MovableTabPlacement | null {
   const placement = movableTabPlacement(id, windowId);
   if (!placement) return null;
-  if (placement.cur && placement.cur.id === groupId) {
+  const cur = placement.cur;
+  if (cur?.id === groupId) {
     // already active in that group: nothing to do
     if (currentTargetBehavior === "activate") {
       activateTab(id, windowId);
       return null;
     }
     // meaningless when the tab is alone in the target group already
-    if ((placement.cur.panels ?? []).filter((p: string) => p !== placement.key).length === 0) return null;
+    if ((cur.panels ?? []).every((p) => p === placement.key)) return null;
   }
-  if (placement.cur) placement.l = withPanelRemoved(placement.l, placement.key);
+  if (cur) placement.l = withPanelRemoved(placement.l, placement.key);
   return placement;
 }
 
@@ -866,14 +860,7 @@ function activatePlacedTabInWindow(id: string, win: BrowserWindowModel, groupId:
   if (!l) return false;
   return batch(() => {
     if (!claimTabInWindow(id, win.id)) return false;
-    const copy: DockAreaLayout = JSON.parse(JSON.stringify(l));
-    walkNodes(copy.center, (n) => {
-      if (n.type === "tabs" && n.id === groupId) {
-        const idx = (n.panels ?? []).indexOf(key);
-        if (idx >= 0) n.activeIndex = idx;
-      }
-    });
-    win.layout.set(copy);
+    win.layout.set(withPanelActivated(l, groupId, key));
     win.focusedGroupId.set(groupId);
     touchTabMru(id);
     updateTab(id, { lastActiveAt: Date.now() });
