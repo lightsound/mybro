@@ -342,7 +342,7 @@ define_class!(
                 action,
                 features,
                 self.ivars().events.clone(),
-                self.ivars().window_creations.clone(),
+                Rc::clone(&self.ivars().window_creations),
                 unsafe { as_view(web).window() },
             ) {
                 return Retained::autorelease_return(popup);
@@ -984,7 +984,10 @@ fn close_probe_resolved(id: usize, token: u64, verdict: close_probe::ProbeVerdic
         close_probe::ProbeVerdict::Result { cancel: true, .. } => {
             present_close_confirmation(id, token, &web, &handler);
         }
-        _ => approve_close(id, token),
+        close_probe::ProbeVerdict::Result { cancel: false, .. }
+        | close_probe::ProbeVerdict::Unsupported
+        | close_probe::ProbeVerdict::Invalid
+        | close_probe::ProbeVerdict::Native => approve_close(id, token),
     }
 }
 

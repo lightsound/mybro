@@ -734,7 +734,7 @@ fn present_fill_confirmation(inner: &Rc<VaultInner>, id: u64) {
             "usernames": display_accounts,
         }),
     );
-    let completion_inner = inner.clone();
+    let completion_inner = Rc::clone(inner);
     dialogs::present_without_test_dismissal(&alert, &web, move |response| {
         let selected = popup
             .as_ref()
@@ -827,7 +827,7 @@ fn start_owner_auth(inner: &Rc<VaultInner>, id: u64, origin: VaultOrigin, userna
     );
     if test_accept {
         let mtm = MainThreadMarker::new().expect("test owner-auth scheduling runs on main");
-        let completion_inner = MainThreadBound::new(inner.clone(), mtm);
+        let completion_inner = MainThreadBound::new(Rc::clone(inner), mtm);
         let when = DispatchTime::NOW.time(60_000_000);
         let error_origin = origin.clone();
         if let Err(error) = DispatchQueue::main().after(when, move || {
@@ -906,7 +906,7 @@ fn evaluate_real_owner_auth(
     }
     let keep_alive = OwnerAuthKeepAlive::new(context.clone());
     let mtm = MainThreadMarker::new().expect("owner authentication starts on the main thread");
-    let inner_bound = Arc::new(MainThreadBound::new(inner.clone(), mtm));
+    let inner_bound = Arc::new(MainThreadBound::new(Rc::clone(inner), mtm));
     let reply_origin = origin.clone();
     let reply_username = username;
     let reply = RcBlock::new(move |success: Bool, error: *mut NSError| {
@@ -923,12 +923,12 @@ fn evaluate_real_owner_auth(
         // the whole evaluation. The keep-alive reclaims that one strong
         // reference even if a malformed host ever invoked the reply twice.
         keep_alive.finish();
-        let inner_bound = inner_bound.clone();
+        let inner_bound = Arc::clone(&inner_bound);
         let outcome_origin = reply_origin.clone();
         let outcome_username = reply_username.clone();
         DispatchQueue::main().exec_async(move || {
             let mtm = MainThreadMarker::new().expect("main queue");
-            let inner = inner_bound.get(mtm).clone();
+            let inner = Rc::clone(inner_bound.get(mtm));
             owner_auth_finished(&inner, id, outcome, outcome_origin, outcome_username);
         });
     });
@@ -1283,7 +1283,7 @@ fn present_prompt(inner: &Rc<VaultInner>, id: u64) {
             "update": update,
         }),
     );
-    let completion_inner = inner.clone();
+    let completion_inner = Rc::clone(inner);
     dialogs::present_without_test_dismissal(&alert, &web, move |response| {
         prompt_answered(&completion_inner, id, response);
     });
@@ -1373,7 +1373,7 @@ where
     Done: Send + FnOnce(&Rc<VaultInner>, T) + 'static,
 {
     let mtm = MainThreadMarker::new().expect("vault keychain jobs start on the main thread");
-    let inner_bound = MainThreadBound::new(inner.clone(), mtm);
+    let inner_bound = MainThreadBound::new(Rc::clone(inner), mtm);
     let queue = DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(
         dispatch2::DispatchQoS::Default,
     ));

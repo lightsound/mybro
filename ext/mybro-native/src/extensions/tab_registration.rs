@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use objc2::{
     DefinedClass as _, MainThreadMarker,
     rc::{Retained, Weak},
@@ -48,7 +50,7 @@ pub(crate) fn register_tab(
             mtm,
             web,
             &runtime.window,
-            runtime.registry.clone(),
+            Rc::clone(&runtime.registry),
             &runtime.controller,
             order_key,
             browser_active,

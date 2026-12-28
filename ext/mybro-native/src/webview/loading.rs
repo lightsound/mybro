@@ -33,7 +33,7 @@ pub(super) fn start_download(web: &AnyObject, downloads: &Rc<Downloads>, args: &
     // SAFETY: WebKit's documented startDownloadUsingRequest:completionHandler:
     // (macOS 11.3+).
     unsafe {
-        let downloads = downloads.clone();
+        let downloads = Rc::clone(downloads);
         let done = block2::RcBlock::new(move |download: *mut AnyObject| {
             if !download.is_null() {
                 // SAFETY: WebKit's completion supplies a live WKDownload.

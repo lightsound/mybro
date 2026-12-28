@@ -231,7 +231,7 @@ fn start_layer(
                 waiting.extend(jobs);
                 return Begin::Nothing;
             }
-            _ => {}
+            Prepared::Idle | Prepared::Waiting(_) | Prepared::Ready(_) => {}
         }
         layer.generation += 1;
         let generation = layer.generation;
@@ -424,7 +424,7 @@ fn activation_pair() -> (Activation, Arc<dyn Fn(bool) + Send + Sync + 'static>) 
         result: None,
         waker: None,
     }));
-    let completer_shared = shared.clone();
+    let completer_shared = Arc::clone(&shared);
     let completer = Arc::new(move |result: bool| {
         let waker = {
             let mut shared = completer_shared.lock().expect("activation lock");
@@ -472,7 +472,7 @@ pub(crate) fn activate_downloaded(json: String, fingerprint: String) -> Activati
             match &layer.prepared {
                 Prepared::Ready(Some(_)) if same => State::Active,
                 Prepared::Waiting(_) if same => State::Waiting,
-                _ => State::Fresh,
+                Prepared::Idle | Prepared::Waiting(_) | Prepared::Ready(_) => State::Fresh,
             }
         });
         match state {

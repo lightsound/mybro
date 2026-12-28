@@ -31,15 +31,10 @@ fn parse(input: &JsonValue) -> Option<WebInput> {
             .and_then(|text| text.as_str())
             .map(|text| WebInput::Text(text.to_owned())),
         Some("key") => match input.get("key").and_then(|key| key.as_str()) {
-            Some(key @ ("Enter" | "Tab" | "Escape" | "Backspace")) => {
-                Some(WebInput::Key(match key {
-                    "Enter" => "Enter",
-                    "Tab" => "Tab",
-                    "Escape" => "Escape",
-                    "Backspace" => "Backspace",
-                    _ => unreachable!(),
-                }))
-            }
+            Some("Enter") => Some(WebInput::Key("Enter")),
+            Some("Tab") => Some(WebInput::Key("Tab")),
+            Some("Escape") => Some(WebInput::Key("Escape")),
+            Some("Backspace") => Some(WebInput::Key("Backspace")),
             _ => None,
         },
         _ => None,

@@ -562,7 +562,7 @@ impl Geolocation {
         {
             return;
         }
-        let inner = self.inner.clone();
+        let inner = Rc::clone(&self.inner);
         let prompt_origin = origin.clone();
         dialogs::geolocation_permission(web, &prompt_origin, move |granted| {
             inner.site_prompting.borrow_mut().remove(&origin);

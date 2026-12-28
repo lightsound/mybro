@@ -205,7 +205,8 @@ pub(crate) fn verify(bytes: &[u8]) -> Result<VerifiedCrx> {
     let get32 = |at: usize| -> Result<u32> {
         bytes
             .get(at..at + 4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .map(u32::from_le_bytes)
             .ok_or_else(|| "the CRX header is truncated".to_owned())
     };
     if get32(4)? != 3 {

@@ -613,7 +613,7 @@ define_class!(
                 action,
                 features,
                 self.ivars().cx.clone(),
-                self.ivars().window_creations.clone(),
+                Rc::clone(&self.ivars().window_creations),
                 unsafe { as_view(web).window() },
             ) {
                 return Retained::autorelease_return(popup);
