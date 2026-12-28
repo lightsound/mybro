@@ -18,22 +18,19 @@ FORBIDDEN_MARKERS = [
 ]
 
 # An explicit `any`, wherever a type can stand: after a colon, in type
-# arguments, unions and arrays, and after `as`. src has none. The tests and
-# harnesses at the root still do, on this many lines: the number only goes down.
+# arguments, unions and arrays, and after `as`. No TypeScript here has one,
+# tests and harnesses included.
 EXPLICIT_ANY = re.compile(
     r":\s*any\b(?!\s*[(.])|(?:[<|&(,=\[]|\bas|\bis|\bextends|\bkeyof|=>)\s*any\b(?!\s*[:(.=?])"
 )
 COMMENT_OR_STRING = re.compile(
     r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`", re.S
 )
-MAX_TEST_ANY_LINES = 336
-
 # ext/mybro-native/Cargo.toml turns lints off only in its [lints] tables: nine
 # for good, each with its reason. That list does not grow.
 MAX_ALLOWED_LINTS = 9
 
 violations = []
-test_any_lines = 0
 
 
 def explicit_any_lines(text):
@@ -59,12 +56,11 @@ for path in source_files():
             if marker in line:
                 violations.append(f"{rel}:{line_number}: forbidden suppression marker {marker!r}")
 
-    if path.suffix in {".ts", ".tsx"} and rel.parts[0] != "src":
-        test_any_lines += len(explicit_any_lines(text))
+    if path.suffix in {".ts", ".tsx"}:
+        for line_number in explicit_any_lines(text):
+            violations.append(f"{rel}:{line_number}: TypeScript must not use `any`; type the value instead")
 
     if rel.parts[0] == "src" and path.suffix in {".ts", ".tsx"}:
-        for line_number in explicit_any_lines(text):
-            violations.append(f"{rel}:{line_number}: production app code must not use `any`; type the boundary instead")
         if "fs/promises" in text and re.search(
             r"\b(writeFile|appendFile|mkdir|rename|rm|unlink)\s*\(", text
         ):
@@ -84,12 +80,6 @@ if len(allowed_lints) > MAX_ALLOWED_LINTS:
     violations.append(
         f"{manifest.relative_to(ROOT)}: {len(allowed_lints)} lints are allowed, the ceiling is {MAX_ALLOWED_LINTS}; "
         "fix the code instead of allowing a lint, and lower the ceiling when a line goes"
-    )
-
-if test_any_lines > MAX_TEST_ANY_LINES:
-    violations.append(
-        f"tests and harnesses use `any` on {test_any_lines} lines, the ceiling is {MAX_TEST_ANY_LINES}; "
-        "type the value instead, and lower the ceiling when a line goes"
     )
 
 if violations:
