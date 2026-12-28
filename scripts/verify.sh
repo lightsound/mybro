@@ -17,7 +17,7 @@ commands:
   rust-fmt            cargo fmt --check for the native module
   rust-clippy         cargo clippy -D warnings for the native module
   rust-shear          cargo shear: unused or misplaced dependencies, unlinked files
-  rust-dupes          cargo dupes: duplicated Rust beyond .dupes-ignore.toml
+  rust-dupes          cargo dupes: duplicated Rust beyond the ceilings in dupes.toml
   rust-test           cargo test for the native module
   test                headless NSH suite with JUnit evidence
   coverage            headless NSH suite with coverage evidence
