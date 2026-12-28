@@ -343,6 +343,7 @@ define_class!(
                 features,
                 self.ivars().events.clone(),
                 Rc::clone(&self.ivars().window_creations),
+                // SAFETY: `web` is the WKWebView this delegate serves, an NSView.
                 unsafe { as_view(web).window() },
             ) {
                 return Retained::autorelease_return(popup);
@@ -836,8 +837,9 @@ pub(super) fn create(
             false,
         )
     };
-    // The registry controls the lifetime. AppKit's releasedWhenClose behavior
-    // must not race Rust's ownership.
+    // SAFETY: `window` is the live window created above. The registry
+    // controls the lifetime, and with the flag off AppKit's release-on-close
+    // cannot race Rust's ownership.
     unsafe { window.setReleasedWhenClosed(false) };
     window.setContentView(Some(&container));
     window.setTitle(&NSString::from_str("Popup"));

@@ -44,11 +44,13 @@ fn make_context(
 /// Reads the live URL of a tab adapter's webview; dead or unreadable views
 /// contribute nothing, matching the registry's own liveness discipline.
 fn tab_url(tab: &super::MyBroExtensionTab) -> Option<String> {
-    // SAFETY: the adapter's webview accessor is mybro's own weak-backed
-    // lookup; URL is the documented nullable WKWebView property.
     let web = tab.webview()?;
+    // SAFETY: the adapter's webview accessor is mybro's own weak-backed
+    // lookup, so `web` is live; URL is the documented nullable WKWebView
+    // property.
     let url: Option<objc2::rc::Retained<AnyObject>> = unsafe { msg_send![&*web, URL] };
     let url = url?;
+    // SAFETY: absoluteString is NSURL's documented nullable property.
     let absolute: Option<objc2::rc::Retained<NSString>> =
         unsafe { msg_send![&*url, absoluteString] };
     absolute.map(|value| value.to_string())

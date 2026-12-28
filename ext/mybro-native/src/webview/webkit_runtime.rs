@@ -126,6 +126,8 @@ pub(super) unsafe fn forwarded_object(receiver: &AnyObject, selector: Sel) -> *m
     // SAFETY: the caller guarantees this exact message signature.
     let send: unsafe extern "C-unwind" fn(&AnyObject, Sel) -> *mut AnyObject =
         unsafe { std::mem::transmute(MSG_SEND) };
+    // SAFETY: the caller guarantees `receiver` answers `selector` with this
+    // signature.
     unsafe { send(receiver, selector) }
 }
 
@@ -138,6 +140,8 @@ pub(super) unsafe fn forwarded_isize(receiver: &AnyObject, selector: Sel) -> isi
     // SAFETY: the caller guarantees this exact message signature.
     let send: unsafe extern "C-unwind" fn(&AnyObject, Sel) -> isize =
         unsafe { std::mem::transmute(MSG_SEND) };
+    // SAFETY: the caller guarantees `receiver` answers `selector` with this
+    // signature.
     unsafe { send(receiver, selector) }
 }
 
@@ -155,5 +159,7 @@ pub(super) unsafe fn forwarded_class_object(
     // SAFETY: the caller guarantees this exact message signature.
     let send: unsafe extern "C-unwind" fn(&AnyClass, Sel, *mut c_void) -> *mut AnyObject =
         unsafe { std::mem::transmute(MSG_SEND) };
+    // SAFETY: the caller guarantees `receiver` answers `selector` with this
+    // signature.
     unsafe { send(receiver, selector, argument) }
 }

@@ -140,6 +140,8 @@ fn finish_save(cx: &ComponentContext, target: &Target, data: *mut NSData, error:
     // The documented API promises a valid PDF document. Check its magic before
     // creating the destination so a violating implementation never leaves a
     // mislabeled file behind.
+    // SAFETY: `data` is immutable NSData, live for the callback as above, so
+    // nothing changes its bytes while the slice is read.
     if !unsafe { data.as_bytes_unchecked() }.starts_with(b"%PDF-") {
         emit_failed(cx, target, "WebKit returned data that is not a PDF");
         return;

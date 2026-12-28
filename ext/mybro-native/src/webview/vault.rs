@@ -549,9 +549,10 @@ fn clear_fill_flow(inner: &Rc<VaultInner>) {
     // late sheet or owner-auth completion can never turn into a keychain read.
     let flow = inner.fill.borrow_mut().take();
     if let Some(context) = flow.and_then(|flow| flow.owner_auth_context) {
-        // Cancellation/navigation tears down browser-owned authentication UI
-        // with the flow. Invalidating an already finished context is a
-        // documented no-op.
+        // SAFETY: `context` is the live LAContext the flow owned until the
+        // take above. Cancellation/navigation tears down browser-owned
+        // authentication UI with the flow, and invalidating an already
+        // finished context is a documented no-op.
         unsafe { context.invalidate() };
     }
     let alert = inner.fill_alert.borrow().clone();
@@ -797,7 +798,9 @@ fn owner_auth_test_accept() -> bool {
 }
 
 fn start_owner_auth(inner: &Rc<VaultInner>, id: u64, origin: VaultOrigin, username: String) {
+    // SAFETY: allocates and initializes a fresh LAContext.
     let context = unsafe { LAContext::new() };
+    // SAFETY: `context` is live and the policy is a documented LAPolicy.
     if unsafe { context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthentication) }.is_err() {
         clear_fill_flow(inner);
         emit_fill_failed(inner, Some(&origin), "owner-auth-unavailable");
@@ -867,11 +870,11 @@ impl OwnerAuthKeepAlive {
     /// Reclaims the owned strong reference at most once; a second or
     /// malformed duplicate reply sees the null left by the first swap.
     fn finish(&self) {
-        // SAFETY: the pointer came from one Retained::into_raw above, the
-        // atomic swap leaves only this call as reclaimer, and null means the
-        // reference was already reclaimed.
         let context = self.context.swap(std::ptr::null_mut(), Ordering::SeqCst);
         if !context.is_null()
+            // SAFETY: the pointer came from one Retained::into_raw above, the
+            // atomic swap leaves only this call as reclaimer, and null means
+            // the reference was already reclaimed.
             && let Some(context) = unsafe { Retained::from_raw(context) }
         {
             drop(context);

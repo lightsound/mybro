@@ -17,8 +17,6 @@ use objc2_foundation::{NSError, NSString};
 /// handler answers with this error, the extension API promise rejects and the
 /// browser is never touched.
 fn mutation_denied_error() -> Retained<NSError> {
-    // SAFETY: documented public NSError construction; the domain is a static
-    // string and NSError copies it.
     NSError::new(1, &NSString::from_str("MyBroWebExtensionMutationDenied"))
 }
 

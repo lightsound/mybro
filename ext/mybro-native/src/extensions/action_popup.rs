@@ -276,6 +276,8 @@ pub(super) fn open_popup_urls(extension_id: &str) -> Vec<String> {
                 // action; URL is its documented nullable property.
                 let url: Option<Retained<AnyObject>> = unsafe { msg_send![&*web_view, URL] };
                 let url = url?;
+                // SAFETY: absoluteString is NSURL's documented nullable
+                // property.
                 let absolute: Option<Retained<NSString>> =
                     unsafe { msg_send![&*url, absoluteString] };
                 absolute.map(|value| value.to_string())
@@ -299,18 +301,21 @@ pub(super) fn action_state_json(action: &AnyObject) -> serde_json::Value {
     // SAFETY: `action` is a live WKWebExtensionAction; every property read
     // here is documented on WKWebExtensionAction.
     let label: Option<Retained<NSString>> = unsafe { msg_send![action, label] };
+    // SAFETY: as for label; badgeText is documented on WKWebExtensionAction.
     let badge: Option<Retained<NSString>> = unsafe { msg_send![action, badgeText] };
+    // SAFETY: as for label; isEnabled is documented on WKWebExtensionAction.
     let enabled: objc2::runtime::Bool = unsafe { msg_send![action, isEnabled] };
     let popover = popup_popover(action);
-    // SAFETY: the popover is a live NSPopover owned by the action; isShown
-    // is its documented BOOL property.
     let shown = popover.as_ref().map(|popover| {
+        // SAFETY: the popover is a live NSPopover owned by the action;
+        // isShown is its documented BOOL property.
         let shown: objc2::runtime::Bool = unsafe { msg_send![&**popover, isShown] };
         shown.as_bool()
     });
-    // SAFETY: contentSize is the documented NSSize property of the popover;
-    // it is the auto-sizing measurement: what the popup content negotiated.
     let content_size = popover.as_ref().map(|popover| {
+        // SAFETY: contentSize is the documented NSSize property of the
+        // popover; it is the auto-sizing measurement: what the popup content
+        // negotiated.
         let size: NSSize = unsafe { msg_send![&**popover, contentSize] };
         (size.width, size.height)
     });

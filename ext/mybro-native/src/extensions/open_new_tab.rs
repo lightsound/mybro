@@ -208,8 +208,6 @@ pub(crate) fn complete_registration(token: &str, tab: &Retained<MyBroExtensionTa
 }
 
 fn open_new_tab_error() -> Retained<NSError> {
-    // SAFETY: documented public NSError construction; the domain is a static
-    // string and NSError copies it.
     NSError::new(1, &NSString::from_str("MyBroWebExtensionOpenNewTabFailed"))
 }
 

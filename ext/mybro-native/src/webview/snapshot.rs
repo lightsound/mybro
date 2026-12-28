@@ -197,6 +197,7 @@ pub(super) fn capture_thumbnail(web: &AnyObject, tab_id: &str, data_dir: Option<
         // for the main thread inside the outcome transport.
         let outcome = match unsafe { Retained::retain(image) } {
             Some(image) => SnapshotOutcome::Image(image),
+            // SAFETY: as for `image` above.
             None => SnapshotOutcome::Failed(unsafe { Retained::retain(error) }),
         };
         finish_or_dispatch(outcome, tab_id.clone(), data_dir.clone(), generation);
