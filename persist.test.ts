@@ -227,6 +227,27 @@ test("a valid one-window v5 snapshot round-trips byte-for-byte through normaliza
   expect(JSON.stringify(normalized)).toBe(JSON.stringify(snapshot));
 });
 
+test("v5 normalization keeps the settings it can read and drops the ones it cannot", () => {
+  // the fixture of the round-trip test above
+  const snapshot = sessionSnapshot(
+    { t1: ent("t1", { order: 1 }), t2: ent("t2", { order: 2 }) },
+    [space("s1"), space("s2")],
+    [{ id: "main", activeSpaceId: "s1", layout: layoutWith([group(2, ["tab:t1"], 0), group(3, ["tab:t2"], 0)]), arrangementsBySpace: { s1: [["tab:t1"], ["tab:t2"]] } }],
+    { t1: "main", t2: "main" },
+    "duckduckgo",
+    false,
+  );
+
+  const readable = normalizePersistedV5(snapshot);
+  expect(readable?.searchEngine).toBe("duckduckgo");
+  expect(readable?.contentBlocking).toBe(false);
+
+  const unreadable = normalizePersistedV5({ ...snapshot, searchEngine: "not-an-engine", contentBlocking: "no" });
+  expect(unreadable === null).toBe(false);
+  expect(Object.keys(unreadable ?? {}).includes("searchEngine")).toBe(false);
+  expect(Object.keys(unreadable ?? {}).includes("contentBlocking")).toBe(false);
+});
+
 test("a saved valid one-window v5 session round-trips exactly apart from the activation tick", async () => {
   const entries = [
     ent("t1", { title: "Round Alpha", order: 1, lastActiveAt: 10 }),

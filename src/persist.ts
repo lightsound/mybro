@@ -7,7 +7,7 @@ import {
   TabEntity, Space, ClosedTab, tabs, spaces, booted, closedStack,
   newId, newOrder, seedOrderSeq, ensureNodeIds, tabIdOf, tabOwners, CLOSED_TAB_CAP,
 } from "./state";
-import { walkNodes } from "./tree";
+import { walkNodes, type Tree } from "./tree";
 import {
   createBrowserWindowModel, normalizeOwnershipState,
   orderedWindowModels, registerBrowserWindow, suppressImplicitMainBrowserWindow, unregisterBrowserWindow, windowModels,
@@ -15,7 +15,7 @@ import {
 } from "./windows";
 import { loadHistory } from "./history";
 import { loadDownloadRecords } from "./downloads";
-import { searchEngine, searchEngineIdFrom, type SearchEngineId } from "./searchengine";
+import { isSearchEngineId, searchEngine, searchEngineIdFrom, type SearchEngineId } from "./searchengine";
 import { contentBlockingEnabled, contentBlockingEnabledFrom } from "./contentblocking";
 import { loadSiteSettings } from "./sitesettings";
 import { activateCachedContentBlockingRules } from "./contentblocking-update";
@@ -46,7 +46,7 @@ export interface PersistedV5 {
   contentBlocking?: boolean;
 }
 
-function isRecord(value: unknown): value is Record<string, any> {
+function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
@@ -66,16 +66,9 @@ function panelKeyIsPrivate(key: string, privateIds: ReadonlySet<string>): boolea
   return !!id && privateIds.has(id);
 }
 
-function tabPanelsOf(node: any): string[] | null {
-  if (node.type !== "tabs") return null;
-  if (!Array.isArray(node.panels)) return null;
-  return node.panels;
-}
-
-function scrubTabPanels(node: any, privateIds: ReadonlySet<string>) {
-  const panels = tabPanelsOf(node);
-  if (!panels) return;
-  node.panels = panels.filter((key) => !panelKeyIsPrivate(key, privateIds));
+function scrubTabPanels(node: Tree, privateIds: ReadonlySet<string>) {
+  if (node.type !== "tabs" || !Array.isArray(node.panels)) return;
+  node.panels = node.panels.filter((key) => !panelKeyIsPrivate(key, privateIds));
   node.activeIndex = Math.max(0, Math.min(node.panels.length - 1, node.activeIndex ?? 0));
 }
 
@@ -90,7 +83,7 @@ function scrubLayoutPrivateTabs(current: DockAreaLayout | null, privateIds: Read
   if (!current) return current;
   if (!privateIds.size) return current;
   const copy: DockAreaLayout = JSON.parse(JSON.stringify(current));
-  const scrub = (node: any) => scrubTabPanels(node, privateIds);
+  const scrub = (node: Tree) => scrubTabPanels(node, privateIds);
   walkNodes(copy.center, scrub);
   (["left", "right", "bottom"] as const).forEach((edge) => walkNodes(edgeLayout(copy, edge), scrub));
   return copy;
@@ -182,7 +175,7 @@ function currentSessionSnapshot(): PersistedV5 {
   );
 }
 
-let saveTimer: any = null;
+let saveTimer: number | null = null;
 
 // Closed entries persist only the user-visible reopen metadata. The
 // interactionStateKey correlation is session-only native-registry metadata
@@ -238,7 +231,7 @@ async function loadClosedStack(): Promise<ClosedTab[]> {
     if (!Array.isArray(parsed)) return [];
     return persistentClosedTabs(
       parsed
-        .filter((c: any) => c && typeof c.url === "string")
+        .filter((c: unknown) => isRecord(c) && typeof c.url === "string")
         .slice(-CLOSED_TAB_CAP) as ClosedTab[],
     );
   } catch {
@@ -246,7 +239,7 @@ async function loadClosedStack(): Promise<ClosedTab[]> {
   }
 }
 
-function recordOrEmpty(value: unknown): Record<string, any> | null {
+function recordOrEmpty(value: unknown): Record<string, unknown> | null {
   if (value == null) return {};
   return isRecord(value) ? value : null;
 }
@@ -277,10 +270,10 @@ function arrangementsRecordOf(value: unknown): Record<string, string[][]> | null
   return out;
 }
 
-function optionalSettingsOf(input: Record<string, any>): Pick<PersistedV5, "searchEngine" | "contentBlocking"> {
+function optionalSettingsOf(input: Record<string, unknown>): Pick<PersistedV5, "searchEngine" | "contentBlocking"> {
   const out: Pick<PersistedV5, "searchEngine" | "contentBlocking"> = {};
-  if ("searchEngine" in input) out.searchEngine = input.searchEngine;
-  if ("contentBlocking" in input) out.contentBlocking = input.contentBlocking;
+  if (isSearchEngineId(input.searchEngine)) out.searchEngine = input.searchEngine;
+  if (typeof input.contentBlocking === "boolean") out.contentBlocking = input.contentBlocking;
   return out;
 }
 
@@ -301,8 +294,10 @@ function persistedSpacesOf(value: unknown): PersistedSpace[] | null {
   return out;
 }
 
+// any saved object is taken as a layout: the app wrote it, and
+// normalizeOwnershipState repairs the tree of a damaged one
 function layoutOf(value: unknown): DockAreaLayout | null {
-  return isRecord(value) ? value as DockAreaLayout : null;
+  return value && typeof value === "object" && !Array.isArray(value) ? value as DockAreaLayout : null;
 }
 
 function persistedWindowOf(value: unknown): PersistedWindow | null {
@@ -339,7 +334,9 @@ function v5ShapeOf(input: unknown): PersistedV5 | null {
   const windows = persistedWindowsOf(input.windows);
   if (!tabRecord || !spaceRows || !ownerRecord || !windows) return null;
   return {
-    tabs: tabRecord,
+    // the entities are taken as the app saved them: a tab's own fields are
+    // not validated here
+    tabs: tabRecord as Record<string, TabEntity>,
     spaces: spaceRows,
     windows,
     tabOwners: ownerRecord,

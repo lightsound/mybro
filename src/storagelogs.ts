@@ -5,7 +5,7 @@ import { Storage } from "nsh";
 import { booted } from "./state";
 
 export function debouncedStorageWriter(key: string, serialize: () => string, delay = 400) {
-  let timer: any = null;
+  let timer: number | null = null;
   return () => {
     if (!booted()) return;
     if (timer) clearTimeout(timer);
