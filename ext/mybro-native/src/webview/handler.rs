@@ -50,25 +50,30 @@ use crate::extensions;
 fn error_failing_url(error: &AnyObject) -> Option<String> {
     // SAFETY: NSError/NSDictionary/NSURL getters, sent dynamically because the
     // error arrives as the delegate method's object type.
-    unsafe {
-        let info: Option<Retained<AnyObject>> = msg_send![error, userInfo];
-        let value: Option<Retained<AnyObject>> = msg_send![
+    let info: Option<Retained<AnyObject>> = unsafe { msg_send![error, userInfo] };
+    // SAFETY: as above.
+    let value: Option<Retained<AnyObject>> = unsafe {
+        msg_send![
             &*info?,
             objectForKey: NSURLErrorFailingURLErrorKey
-        ];
-        let value = value?;
-        if let Some(url_class) = class(c"NSURL") {
-            let is_url: Bool = msg_send![&*value, isKindOfClass: url_class];
-            if is_url.as_bool() {
-                let absolute: Option<Retained<NSString>> = msg_send![&*value, absoluteString];
-                if let Some(absolute) = absolute {
-                    return Some(absolute.to_string());
-                }
+        ]
+    };
+    let value = value?;
+    if let Some(url_class) = class(c"NSURL") {
+        // SAFETY: `value` was just checked to be an NSURL; absoluteString is its
+        // documented nullable property.
+        let is_url: Bool = unsafe { msg_send![&*value, isKindOfClass: url_class] };
+        if is_url.as_bool() {
+            // SAFETY: as above.
+            let absolute: Option<Retained<NSString>> =
+                unsafe { msg_send![&*value, absoluteString] };
+            if let Some(absolute) = absolute {
+                return Some(absolute.to_string());
             }
         }
-        let text = describe(&value);
-        (!text.is_empty()).then_some(text)
     }
+    let text = describe(&value);
+    (!text.is_empty()).then_some(text)
 }
 
 /// The identity of a native object (a navigation) in a map.

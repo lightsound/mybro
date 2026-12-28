@@ -62,16 +62,18 @@ fn accuracy_constant(name: &CStr) -> Option<f64> {
     if !corelocation() {
         return None;
     }
-    // SAFETY: the framework is loaded above; the symbol names public constant
-    // doubles and the process never unloads the framework handle.
-    unsafe {
-        let handle = libc::dlopen(CORELOCATION_PATH.as_ptr(), libc::RTLD_LAZY);
-        if handle.is_null() {
-            return None;
-        }
-        let symbol = libc::dlsym(handle, name.as_ptr());
-        (!symbol.is_null()).then(|| *(symbol as *const f64))
+    // SAFETY: the path is a NUL-terminated constant. The framework is loaded
+    // above, so this only takes another handle to it, never unloaded.
+    let handle = unsafe { libc::dlopen(CORELOCATION_PATH.as_ptr(), libc::RTLD_LAZY) };
+    if handle.is_null() {
+        return None;
     }
+    // SAFETY: `handle` is the live handle from above and `name` a
+    // NUL-terminated symbol name.
+    let symbol = unsafe { libc::dlsym(handle, name.as_ptr()) };
+    // SAFETY: a non-null symbol is the address of one of the framework's
+    // public constant doubles, mapped for the life of the process.
+    (!symbol.is_null()).then(|| unsafe { *(symbol as *const f64) })
 }
 
 fn desired_accuracy(high_accuracy: bool) -> f64 {
@@ -265,13 +267,14 @@ impl LocationManager {
 
     /// The documented `delegate` setter; `None` detaches the delegate.
     fn set_delegate(&self, delegate: Option<&MyBroLocationDelegate>) {
-        // SAFETY: `self` is a checked CLLocationManager, `setDelegate:` is
-        // its documented delegate property, and the argument is this
-        // service's live main-thread delegate object or nil.
-        let _: () = unsafe {
+        let _: () = {
             match delegate {
-                Some(delegate) => msg_send![self, setDelegate: delegate],
-                None => msg_send![self, setDelegate: std::ptr::null::<AnyObject>()],
+                // SAFETY: `self` is a checked CLLocationManager, `setDelegate:` is
+                // its documented delegate property, and the argument is this
+                // service's live main-thread delegate object or nil.
+                Some(delegate) => unsafe { msg_send![self, setDelegate: delegate] },
+                // SAFETY: as above, with nil to clear the delegate.
+                None => unsafe { msg_send![self, setDelegate: std::ptr::null::<AnyObject>()] },
             }
         };
     }

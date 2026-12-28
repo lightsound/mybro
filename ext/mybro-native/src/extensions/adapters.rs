@@ -516,18 +516,23 @@ impl WKWebExtensionControllerAdapterExt for WKWebExtensionController {
     }
 
     fn did_activate_tab(&self, tab: &MyBroExtensionTab, previous: Option<&MyBroExtensionTab>) {
-        // SAFETY: `self` is a checked WKWebExtensionController, `tab` and
-        // `previous` are live main-thread mybro adapter objects and
-        // `didActivateTab:previousActiveTab:` is the documented lifecycle
-        // method with a nullable previous tab.
-        let _: () = unsafe {
+        let _: () = {
             match previous {
-                Some(previous) => msg_send![self, didActivateTab: tab, previousActiveTab: previous],
-                None => msg_send![
-                    self,
-                    didActivateTab: tab,
-                    previousActiveTab: std::ptr::null::<AnyObject>()
-                ],
+                // SAFETY: `self` is a checked WKWebExtensionController, `tab` and
+                // `previous` are live main-thread mybro adapter objects and
+                // `didActivateTab:previousActiveTab:` is the documented lifecycle
+                // method with a nullable previous tab.
+                Some(previous) => unsafe {
+                    msg_send![self, didActivateTab: tab, previousActiveTab: previous]
+                },
+                // SAFETY: as above, with nil for the absent previous tab.
+                None => unsafe {
+                    msg_send![
+                        self,
+                        didActivateTab: tab,
+                        previousActiveTab: std::ptr::null::<AnyObject>()
+                    ]
+                },
             }
         };
     }
@@ -609,18 +614,23 @@ impl WKWebExtensionContextAdapterExt for WKWebExtensionContext {
     }
 
     fn did_activate_tab(&self, tab: &MyBroExtensionTab, previous: Option<&MyBroExtensionTab>) {
-        // SAFETY: `self` is a checked WKWebExtensionContext, `tab` and
-        // `previous` are live main-thread mybro adapter objects and
-        // `didActivateTab:previousActiveTab:` is the documented lifecycle
-        // method with a nullable previous tab.
-        let _: () = unsafe {
+        let _: () = {
             match previous {
-                Some(previous) => msg_send![self, didActivateTab: tab, previousActiveTab: previous],
-                None => msg_send![
-                    self,
-                    didActivateTab: tab,
-                    previousActiveTab: std::ptr::null::<AnyObject>()
-                ],
+                // SAFETY: `self` is a checked WKWebExtensionContext, `tab` and
+                // `previous` are live main-thread mybro adapter objects and
+                // `didActivateTab:previousActiveTab:` is the documented lifecycle
+                // method with a nullable previous tab.
+                Some(previous) => unsafe {
+                    msg_send![self, didActivateTab: tab, previousActiveTab: previous]
+                },
+                // SAFETY: as above, with nil for the absent previous tab.
+                None => unsafe {
+                    msg_send![
+                        self,
+                        didActivateTab: tab,
+                        previousActiveTab: std::ptr::null::<AnyObject>()
+                    ]
+                },
             }
         };
     }

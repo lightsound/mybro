@@ -11,7 +11,11 @@
 
 use std::ffi::c_void;
 
-use objc2::{rc::Retained, runtime::AnyObject, sel};
+use objc2::{
+    rc::Retained,
+    runtime::{AnyObject, Sel},
+    sel,
+};
 use objc2_foundation::NSString;
 
 use super::webkit_runtime::{class, forwarded_class_object, forwarded_isize, forwarded_object};
@@ -34,11 +38,11 @@ impl<'a> AuthenticationChallenge<'a> {
         // SAFETY: `protectionSpace` is NSURLAuthenticationChallenge's
         // documented no-argument object-returning selector, sent through the
         // raw runtime because this forwarding object's class does not
-        // implement the method directly (see module docs). The delegate
-        // contract lends a live object or nil, so the retain claims a strong
-        // reference on it.
-        unsafe { Retained::retain(forwarded_object(self.object, sel!(protectionSpace))) }
-            .map(ProtectionSpace)
+        // implement the method directly (see module docs).
+        let space = unsafe { forwarded_object(self.object, sel!(protectionSpace)) };
+        // SAFETY: the delegate contract lends a live object or nil, so the
+        // retain claims a strong reference on it.
+        unsafe { Retained::retain(space) }.map(ProtectionSpace)
     }
 }
 
@@ -46,23 +50,33 @@ impl<'a> AuthenticationChallenge<'a> {
 pub(super) struct ProtectionSpace(Retained<AnyObject>);
 
 impl ProtectionSpace {
+    /// The retained answer to a selector that returns an `NSString` or nil.
+    ///
+    /// # Safety
+    ///
+    /// `selector` must be a no-argument selector of `NSURLProtectionSpace`
+    /// that returns an `NSString` or nil.
+    unsafe fn string(&self, selector: Sel) -> Option<Retained<NSString>> {
+        // SAFETY: the caller's guarantee, sent through the same forwarding
+        // object as the challenge's own messages.
+        let raw = unsafe { forwarded_object(&self.0, selector) };
+        // SAFETY: the selector returns a live NSString or nil, retained here
+        // before return.
+        unsafe { Retained::retain(raw.cast::<NSString>()) }
+    }
+
     /// The documented `authenticationMethod` property.
     pub(super) fn authentication_method(&self) -> Option<Retained<NSString>> {
         // SAFETY: `authenticationMethod` is NSURLProtectionSpace's documented
-        // no-argument NSString-returning selector through the same
-        // forwarding-object rationale; the result is retained before return.
-        unsafe {
-            Retained::retain(
-                forwarded_object(&self.0, sel!(authenticationMethod)).cast::<NSString>(),
-            )
-        }
+        // no-argument NSString-returning selector.
+        unsafe { self.string(sel!(authenticationMethod)) }
     }
 
     /// The documented `host` property.
     pub(super) fn host(&self) -> Option<Retained<NSString>> {
         // SAFETY: `host` is NSURLProtectionSpace's documented no-argument
-        // NSString-returning selector through the same forwarding object.
-        unsafe { Retained::retain(forwarded_object(&self.0, sel!(host)).cast::<NSString>()) }
+        // NSString-returning selector.
+        unsafe { self.string(sel!(host)) }
     }
 
     /// The documented `port` property.
@@ -91,12 +105,9 @@ impl ProtectionSpace {
         // class selector taking a SecTrustRef and returning a credential or
         // nil. The trust stays borrowed: it is owned by the retained
         // protection space and this call is synchronous.
-        unsafe {
-            Retained::retain(forwarded_class_object(
-                cls,
-                sel!(credentialForTrust:),
-                trust,
-            ))
-        }
+        let credential = unsafe { forwarded_class_object(cls, sel!(credentialForTrust:), trust) };
+        // SAFETY: the selector returns a live credential or nil, retained
+        // here before return.
+        unsafe { Retained::retain(credential) }
     }
 }

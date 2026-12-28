@@ -72,13 +72,15 @@ pub(super) fn close_for_extension(extension_id: &str) {
 fn close_document(extension_id: &str) {
     let removed = DOCUMENTS.with(|slot| slot.borrow_mut().remove(extension_id));
     if let Some(document) = removed {
-        unsafe {
+        {
+            let nil = std::ptr::null::<AnyObject>();
             // SAFETY: the webview is a live WKWebView owned by the document;
             // clearing delegates and stopping the load is documented teardown.
-            let nil = std::ptr::null::<AnyObject>();
-            let _: () = msg_send![&*document.web_view, setNavigationDelegate: nil];
-            let _: () = msg_send![&*document.web_view, setUIDelegate: nil];
-            let _: () = msg_send![&*document.web_view, stopLoading];
+            let _: () = unsafe { msg_send![&*document.web_view, setNavigationDelegate: nil] };
+            // SAFETY: as above.
+            let _: () = unsafe { msg_send![&*document.web_view, setUIDelegate: nil] };
+            // SAFETY: as above.
+            let _: () = unsafe { msg_send![&*document.web_view, stopLoading] };
         }
         finish_load(
             &document.web_view,
@@ -164,30 +166,36 @@ fn error_description(error: &AnyObject) -> String {
 /// the manifest representation keeps them, and the browser-owned clipboard
 /// gate needs the declaration rather than the enforceable subset.
 pub(super) fn manifest_has_permission(extension: &AnyObject, permission: &str) -> bool {
-    unsafe {
-        // SAFETY: extension is a live WKWebExtension; manifest is its
-        // documented NSDictionary representation.
-        let manifest: Option<Retained<AnyObject>> = msg_send![extension, manifest];
-        let Some(manifest) = manifest else {
-            return false;
-        };
-        let key = NSString::from_str("permissions");
-        let permissions: Option<Retained<AnyObject>> = msg_send![&*manifest, objectForKey: &*key];
-        let Some(permissions) = permissions else {
-            return false;
-        };
-        let count: usize = msg_send![&*permissions, count];
-        for index in 0..count {
-            let entry: Option<Retained<AnyObject>> = msg_send![&*permissions, objectAtIndex: index];
-            if let Some(entry) = entry {
-                let text: Option<Retained<NSString>> = msg_send![&*entry, description];
-                if text.is_some_and(|value| value.to_string() == permission) {
-                    return true;
-                }
+    // SAFETY: extension is a live WKWebExtension; manifest is its
+    // documented NSDictionary representation.
+    let manifest: Option<Retained<AnyObject>> = unsafe { msg_send![extension, manifest] };
+    let Some(manifest) = manifest else {
+        return false;
+    };
+    let key = NSString::from_str("permissions");
+    // SAFETY: as above.
+    let permissions: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*manifest, objectForKey: &*key] };
+    let Some(permissions) = permissions else {
+        return false;
+    };
+    // SAFETY: as above.
+    let count: usize = unsafe { msg_send![&*permissions, count] };
+    for index in 0..count {
+        // SAFETY: `permissions` is the live array read above and `index` is below
+        // its count.
+        let entry: Option<Retained<AnyObject>> =
+            unsafe { msg_send![&*permissions, objectAtIndex: index] };
+        if let Some(entry) = entry {
+            // SAFETY: `entry` is a live element of that array; description exists on
+            // every NSObject.
+            let text: Option<Retained<NSString>> = unsafe { msg_send![&*entry, description] };
+            if text.is_some_and(|value| value.to_string() == permission) {
+                return true;
             }
         }
-        false
     }
+    false
 }
 
 /// Applies one boolean preference key behind its setter's respondsToSelector
@@ -195,22 +203,24 @@ pub(super) fn manifest_has_permission(extension: &AnyObject, permission: &str) -
 /// rule for every private surface), and KVC is never attempted unguarded
 /// because an unknown key throws.
 fn apply_bool_key(preferences: &AnyObject, key: &str, setter: objc2::runtime::Sel, value: bool) {
-    unsafe {
-        // SAFETY: preferences is a live WKPreferences; the selector probes
-        // and the KVC write target exactly the key the setter names.
-        let responds: bool = msg_send![preferences, respondsToSelector: setter];
-        if !responds {
-            super::trace(&format!("offscreen: no setter for {key}"));
-            return;
-        }
-        let Some(number_class) = crate::webview::class(c"NSNumber") else {
-            return;
-        };
-        let number: Option<Retained<AnyObject>> = msg_send![number_class, numberWithBool: value];
-        if let Some(number) = number {
-            let key_string = NSString::from_str(key);
-            let _: () = msg_send![preferences, setValue: &*number, forKey: &*key_string];
-        }
+    // SAFETY: preferences is a live WKPreferences; the selector probes
+    // and the KVC write target exactly the key the setter names.
+    let responds: bool = unsafe { msg_send![preferences, respondsToSelector: setter] };
+    if !responds {
+        super::trace(&format!("offscreen: no setter for {key}"));
+        return;
+    }
+    let Some(number_class) = crate::webview::class(c"NSNumber") else {
+        return;
+    };
+    // SAFETY: as above.
+    let number: Option<Retained<AnyObject>> =
+        unsafe { msg_send![number_class, numberWithBool: value] };
+    if let Some(number) = number {
+        let key_string = NSString::from_str(key);
+        // SAFETY: the respondsToSelector: check above proved the key exists, so
+        // the KVC write cannot throw; `number` and `key_string` are live.
+        let _: () = unsafe { msg_send![preferences, setValue: &*number, forKey: &*key_string] };
     }
 }
 
@@ -220,83 +230,95 @@ fn apply_bool_key(preferences: &AnyObject, key: &str, setter: objc2::runtime::Se
 /// the controller's views — writes to the shared one would leak into every
 /// extension view of the profile (Lilo's measured warning).
 fn prepare_preferences(configuration: &AnyObject, clipboard: bool) {
-    unsafe {
-        // SAFETY: configuration is a live WKWebViewConfiguration; preferences
-        // is its documented property and copy the documented NSCopying method.
-        let preferences: Option<Retained<AnyObject>> = msg_send![configuration, preferences];
-        let Some(preferences) = preferences else {
-            return;
-        };
-        let copied: Option<Retained<AnyObject>> = msg_send![&*preferences, copy];
-        let Some(copied) = copied else {
-            return;
-        };
-        // The view is never in a window, so its page counts as hidden: it
-        // runs at full speed, as WebKit's own background and offscreen pages
-        // do — Lilo's measured note. Public since macOS 14 (None = 2 in the
-        // documented enum order Suspend/Throttle/None), still responds-guarded
-        // because nothing older knows the selector.
-        let scheduling_selector = sel!(setInactiveSchedulingPolicy:);
-        let scheduling_responds: bool =
-            msg_send![&*copied, respondsToSelector: scheduling_selector];
-        if scheduling_responds {
-            let _: () = msg_send![&*copied, setInactiveSchedulingPolicy: 2usize];
-        } else {
-            super::trace("offscreen: no inactiveSchedulingPolicy setter");
-        }
-        apply_bool_key(
-            &copied,
-            "hiddenPageDOMTimerThrottlingEnabled",
-            sel!(_setHiddenPageDOMTimerThrottlingEnabled:),
-            false,
-        );
-        apply_bool_key(
-            &copied,
-            "pageVisibilityBasedProcessSuppressionEnabled",
-            sel!(_setPageVisibilityBasedProcessSuppressionEnabled:),
-            false,
-        );
-        if clipboard {
-            apply_bool_key(&copied, "DOMPasteAllowed", sel!(_setDOMPasteAllowed:), true);
-            apply_bool_key(
-                &copied,
-                "javaScriptCanAccessClipboard",
-                sel!(_setJavaScriptCanAccessClipboard:),
-                true,
-            );
-        }
-        let _: () = msg_send![configuration, setPreferences: &*copied];
+    // SAFETY: configuration is a live WKWebViewConfiguration; preferences
+    // is its documented property and copy the documented NSCopying method.
+    let preferences: Option<Retained<AnyObject>> = unsafe { msg_send![configuration, preferences] };
+    let Some(preferences) = preferences else {
+        return;
+    };
+    // SAFETY: as above.
+    let copied: Option<Retained<AnyObject>> = unsafe { msg_send![&*preferences, copy] };
+    let Some(copied) = copied else {
+        return;
+    };
+    // The view is never in a window, so its page counts as hidden: it
+    // runs at full speed, as WebKit's own background and offscreen pages
+    // do — Lilo's measured note. Public since macOS 14 (None = 2 in the
+    // documented enum order Suspend/Throttle/None), still responds-guarded
+    // because nothing older knows the selector.
+    let scheduling_selector = sel!(setInactiveSchedulingPolicy:);
+    // SAFETY: `copied` is the live copy made above; respondsToSelector: is
+    // NSObject's.
+    let scheduling_responds: bool =
+        unsafe { msg_send![&*copied, respondsToSelector: scheduling_selector] };
+    if scheduling_responds {
+        // SAFETY: guarded by the respondsToSelector: check just above; 2 is the
+        // documented None policy.
+        let _: () = unsafe { msg_send![&*copied, setInactiveSchedulingPolicy: 2usize] };
+    } else {
+        super::trace("offscreen: no inactiveSchedulingPolicy setter");
     }
+    apply_bool_key(
+        &copied,
+        "hiddenPageDOMTimerThrottlingEnabled",
+        sel!(_setHiddenPageDOMTimerThrottlingEnabled:),
+        false,
+    );
+    apply_bool_key(
+        &copied,
+        "pageVisibilityBasedProcessSuppressionEnabled",
+        sel!(_setPageVisibilityBasedProcessSuppressionEnabled:),
+        false,
+    );
+    if clipboard {
+        apply_bool_key(&copied, "DOMPasteAllowed", sel!(_setDOMPasteAllowed:), true);
+        apply_bool_key(
+            &copied,
+            "javaScriptCanAccessClipboard",
+            sel!(_setJavaScriptCanAccessClipboard:),
+            true,
+        );
+    }
+    // SAFETY: setPreferences: is the documented setter of the live
+    // configuration, given the live copy.
+    let _: () = unsafe { msg_send![configuration, setPreferences: &*copied] };
 }
 
 /// Resolves the document url against the extension's base url with Lilo's
 /// validation: scheme and host must stay inside the extension, so no
 /// extension page reaches the web through the offscreen surface.
 fn resolve_document_url(context: &AnyObject, path: &str) -> Option<Retained<AnyObject>> {
-    unsafe {
-        // SAFETY: context is a live WKWebExtensionContext; baseURL is its
-        // documented NSURL property, and the NSURL relative-resolution
-        // initializers are documented Foundation API.
-        let base: Option<Retained<AnyObject>> = msg_send![context, baseURL];
-        let base = base?;
-        let url_class = crate::webview::class(c"NSURL")?;
-        let path_string = NSString::from_str(path);
-        let resolved: Option<Retained<AnyObject>> =
-            msg_send![url_class, URLWithString: &*path_string, relativeToURL: &*base];
-        let resolved = resolved?;
-        let resolved_scheme: Option<Retained<NSString>> = msg_send![&*resolved, scheme];
-        let base_scheme: Option<Retained<NSString>> = msg_send![&*base, scheme];
-        let resolved_host: Option<Retained<NSString>> = msg_send![&*resolved, host];
-        let base_host: Option<Retained<NSString>> = msg_send![&*base, host];
-        match (resolved_scheme, base_scheme, resolved_host, base_host) {
-            (Some(rs), Some(bs), Some(rh), Some(bh))
-                if rs.to_string() == bs.to_string() && rh.to_string() == bh.to_string() =>
-            {
-                let absolute: Option<Retained<AnyObject>> = msg_send![&*resolved, absoluteURL];
-                absolute
-            }
-            _ => None,
+    // SAFETY: context is a live WKWebExtensionContext; baseURL is its
+    // documented NSURL property, and the NSURL relative-resolution
+    // initializers are documented Foundation API.
+    let base: Option<Retained<AnyObject>> = unsafe { msg_send![context, baseURL] };
+    let base = base?;
+    let url_class = crate::webview::class(c"NSURL")?;
+    let path_string = NSString::from_str(path);
+    // SAFETY: as above.
+    let resolved: Option<Retained<AnyObject>> =
+        unsafe { msg_send![url_class, URLWithString: &*path_string, relativeToURL: &*base] };
+    let resolved = resolved?;
+    // SAFETY: as above.
+    let resolved_scheme: Option<Retained<NSString>> = unsafe { msg_send![&*resolved, scheme] };
+    // SAFETY: `resolved` is the live NSURL built above; host is its documented
+    // nullable property.
+    let base_scheme: Option<Retained<NSString>> = unsafe { msg_send![&*base, scheme] };
+    // SAFETY: `base` is the live base URL read above; host is its documented
+    // nullable property.
+    let resolved_host: Option<Retained<NSString>> = unsafe { msg_send![&*resolved, host] };
+    // SAFETY: as above.
+    let base_host: Option<Retained<NSString>> = unsafe { msg_send![&*base, host] };
+    match (resolved_scheme, base_scheme, resolved_host, base_host) {
+        (Some(rs), Some(bs), Some(rh), Some(bh))
+            if rs.to_string() == bs.to_string() && rh.to_string() == bh.to_string() =>
+        {
+            // SAFETY: absoluteURL is the live NSURL's documented property.
+            let absolute: Option<Retained<AnyObject>> =
+                unsafe { msg_send![&*resolved, absoluteURL] };
+            absolute
         }
+        _ => None,
     }
 }
 
@@ -340,89 +362,104 @@ fn create_document(channel: usize, id: f64, extension_id: &str, params: &serde_j
         );
         return;
     };
-    unsafe {
-        // SAFETY: every object touched here is a live documented-property
-        // product of the context; the selectors used beyond documentation are
-        // each behind respondsToSelector guards in their own helpers.
-        let configuration: Option<Retained<AnyObject>> = msg_send![&*context, webViewConfiguration];
-        let Some(configuration) = configuration else {
-            answer(
-                channel,
-                id,
-                Err("the context exposes no webViewConfiguration".to_owned()),
-            );
-            return;
+    // SAFETY: every object touched here is a live documented-property
+    // product of the context; the selectors used beyond documentation are
+    // each behind respondsToSelector guards in their own helpers.
+    let configuration: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*context, webViewConfiguration] };
+    let Some(configuration) = configuration else {
+        answer(
+            channel,
+            id,
+            Err("the context exposes no webViewConfiguration".to_owned()),
+        );
+        return;
+    };
+    // Lilo's CSP-mode reset: WebKit's extension CSP mode filters every
+    // frame's policy in the view, diverging from Chrome, which refuses
+    // those policies at the manifest instead. Guarded, optional.
+    let csp_selector = sel!(_setContentSecurityPolicyModeForExtension:);
+    // SAFETY: `configuration` is the live configuration vended above;
+    // respondsToSelector: is NSObject's.
+    let responds: bool = unsafe { msg_send![&*configuration, respondsToSelector: csp_selector] };
+    if responds {
+        // SAFETY: guarded by the respondsToSelector: check just above.
+        let _: () = unsafe {
+            msg_send![&*configuration, _setContentSecurityPolicyModeForExtension: 0usize]
         };
-        // Lilo's CSP-mode reset: WebKit's extension CSP mode filters every
-        // frame's policy in the view, diverging from Chrome, which refuses
-        // those policies at the manifest instead. Guarded, optional.
-        let csp_selector = sel!(_setContentSecurityPolicyModeForExtension:);
-        let responds: bool = msg_send![&*configuration, respondsToSelector: csp_selector];
-        if responds {
-            let _: () =
-                msg_send![&*configuration, _setContentSecurityPolicyModeForExtension: 0usize];
-        }
-        let clipboard = manifest_has_permission(&extension, "clipboardRead")
-            || manifest_has_permission(&extension, "clipboardWrite");
-        prepare_preferences(&configuration, clipboard);
-
-        let Some(url) = resolve_document_url(&context, path) else {
-            answer(
-                channel,
-                id,
-                Err("Invalid offscreen document url".to_owned()),
-            );
-            return;
-        };
-        let Some(web_view_class) = crate::webview::class(c"WKWebView") else {
-            answer(channel, id, Err("WKWebView is unavailable".to_owned()));
-            return;
-        };
-        let zero_frame = NSRect::ZERO;
-        let web_view: Retained<AnyObject> = {
-            let alloc: objc2::rc::Allocated<AnyObject> = msg_send![web_view_class, alloc];
-            msg_send![alloc, initWithFrame: zero_frame, configuration: &*configuration]
-        };
-        let delegate = MyBroOffscreenDelegate::new(mtm);
-        let _: () = msg_send![&*web_view, setNavigationDelegate: &*delegate];
-        let _: () = msg_send![&*web_view, setUIDelegate: &*delegate];
-
-        let url_string: Option<Retained<NSString>> = msg_send![&*url, absoluteString];
-        let url_text = url_string.map_or_default(|value| value.to_string());
-        DOCUMENTS.with(|slot| {
-            slot.borrow_mut().insert(
-                extension_id.to_owned(),
-                OffscreenDocument {
-                    web_view: web_view.clone(),
-                    delegate,
-                    context,
-                    url: url_text,
-                },
-            );
-        });
-        PENDING_LOADS.with(|slot| {
-            slot.borrow_mut()
-                .insert(web_view_key(&web_view), (channel, id));
-        });
-
-        let Some(request_class) = crate::webview::class(c"NSURLRequest") else {
-            answer(channel, id, Err("NSURLRequest is unavailable".to_owned()));
-            return;
-        };
-        let request: Option<Retained<AnyObject>> = msg_send![request_class, requestWithURL: &*url];
-        let Some(request) = request else {
-            answer(
-                channel,
-                id,
-                Err("the document request could not be built".to_owned()),
-            );
-            return;
-        };
-        let _: Option<Retained<AnyObject>> = msg_send![&*web_view, loadRequest: &*request];
-        super::trace(&format!(
-            "offscreen: createDocument loading ext={extension_id}"
-        ));
     }
+    let clipboard = manifest_has_permission(&extension, "clipboardRead")
+        || manifest_has_permission(&extension, "clipboardWrite");
+    prepare_preferences(&configuration, clipboard);
+
+    let Some(url) = resolve_document_url(&context, path) else {
+        answer(
+            channel,
+            id,
+            Err("Invalid offscreen document url".to_owned()),
+        );
+        return;
+    };
+    let Some(web_view_class) = crate::webview::class(c"WKWebView") else {
+        answer(channel, id, Err("WKWebView is unavailable".to_owned()));
+        return;
+    };
+    let zero_frame = NSRect::ZERO;
+    let web_view: Retained<AnyObject> = {
+        // SAFETY: `web_view_class` is the WKWebView class looked up above.
+        let alloc: objc2::rc::Allocated<AnyObject> = unsafe { msg_send![web_view_class, alloc] };
+        // SAFETY: WKWebView's documented initializer, consuming the allocation
+        // above with the live configuration.
+        unsafe { msg_send![alloc, initWithFrame: zero_frame, configuration: &*configuration] }
+    };
+    let delegate = MyBroOffscreenDelegate::new(mtm);
+    // SAFETY: `web_view` is the view just created and `delegate` is live; the
+    // documented setter holds it weakly.
+    let _: () = unsafe { msg_send![&*web_view, setNavigationDelegate: &*delegate] };
+    // SAFETY: as for the navigation delegate.
+    let _: () = unsafe { msg_send![&*web_view, setUIDelegate: &*delegate] };
+
+    // SAFETY: `url` is the live NSURL resolved above; absoluteString is its
+    // documented nullable property.
+    let url_string: Option<Retained<NSString>> = unsafe { msg_send![&*url, absoluteString] };
+    let url_text = url_string.map_or_default(|value| value.to_string());
+    DOCUMENTS.with(|slot| {
+        slot.borrow_mut().insert(
+            extension_id.to_owned(),
+            OffscreenDocument {
+                web_view: web_view.clone(),
+                delegate,
+                context,
+                url: url_text,
+            },
+        );
+    });
+    PENDING_LOADS.with(|slot| {
+        slot.borrow_mut()
+            .insert(web_view_key(&web_view), (channel, id));
+    });
+
+    let Some(request_class) = crate::webview::class(c"NSURLRequest") else {
+        answer(channel, id, Err("NSURLRequest is unavailable".to_owned()));
+        return;
+    };
+    // SAFETY: NSURLRequest's documented class constructor, given a live NSURL.
+    let request: Option<Retained<AnyObject>> =
+        unsafe { msg_send![request_class, requestWithURL: &*url] };
+    let Some(request) = request else {
+        answer(
+            channel,
+            id,
+            Err("the document request could not be built".to_owned()),
+        );
+        return;
+    };
+    // SAFETY: loadRequest: is WKWebView's documented method; the view and the
+    // request are live.
+    let _: Option<Retained<AnyObject>> = unsafe { msg_send![&*web_view, loadRequest: &*request] };
+    super::trace(&format!(
+        "offscreen: createDocument loading ext={extension_id}"
+    ));
 }
 
 /// The dispatcher's offscreen branch. Replies — even the synchronous ones —

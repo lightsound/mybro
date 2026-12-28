@@ -99,15 +99,16 @@ pub(crate) fn set_draws_background_transparent(web: &AnyObject) {
     }
     // SAFETY: NSObject's documented KVC entry point, used with the deliberate
     // private-key exception documented above. The value is an NSNumber bool.
-    unsafe {
-        let no: Retained<AnyObject> =
-            msg_send![class(c"NSNumber").expect("Foundation"), numberWithBool: false];
-        let _: () = msg_send![
+    let no: Retained<AnyObject> =
+        unsafe { msg_send![class(c"NSNumber").expect("Foundation"), numberWithBool: false] };
+    // SAFETY: as above.
+    let _: () = unsafe {
+        msg_send![
             web,
             setValue: &*no,
             forKey: &*NSString::from_str("drawsBackground")
-        ];
-    }
+        ]
+    };
 }
 
 /// Send a no-argument object-returning message without objc2's debug method

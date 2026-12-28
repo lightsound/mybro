@@ -40,19 +40,18 @@ pub(super) fn parse_extension_for_inspection(
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
         let completion = RcBlock::new(
             move |extension_ptr: *mut AnyObject, error_ptr: *mut AnyObject| {
-                // SAFETY: WebKit hands this callback live object pointers on
-                // the main thread for its duration; `retain` claims a strong
-                // reference on the completion-owned extension object.
-                let result = unsafe {
-                    if let Some(error) = error_ptr.as_ref() {
-                        Err(object_description(error))
-                    } else if let Some(extension) =
-                        Retained::retain(extension_ptr).and_then(WKWebExtension::downcast)
-                    {
-                        Ok(parse_extension(&extension))
-                    } else {
-                        Err("WKWebExtension loading returned no extension".to_owned())
-                    }
+                // SAFETY: WebKit hands this callback live object pointers, or
+                // nil, on the main thread for its duration.
+                let result = if let Some(error) = unsafe { error_ptr.as_ref() } {
+                    Err(object_description(error))
+                } else {
+                    // SAFETY: as for the error; `retain` claims a strong
+                    // reference on the completion-owned extension object.
+                    let extension = unsafe { Retained::retain(extension_ptr) };
+                    extension.and_then(WKWebExtension::downcast).map_or_else(
+                        || Err("WKWebExtension loading returned no extension".to_owned()),
+                        |extension| Ok(parse_extension(&extension)),
+                    )
                 };
                 let _ = sender.send(result);
             },

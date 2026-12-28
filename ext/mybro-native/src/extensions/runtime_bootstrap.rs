@@ -61,31 +61,33 @@ fn controller_identifier_for_runtime() -> Result<String, String> {
 /// flip in production; it remains respondsToSelector-guarded because it is
 /// private SPI rather than a documented contract.
 fn prepare_controller_webview_configuration(configuration: &WKWebExtensionControllerConfiguration) {
-    unsafe {
-        // SAFETY: `configuration` is a checked live controller configuration
-        // on the main thread. `webViewConfiguration` is documented; the
-        // deferred-launch setter is private and therefore both probed for
-        // presence and invoked only on the object the documented getter
-        // vended, before the controller copies the configuration.
-        let webview_configuration: Option<Retained<AnyObject>> =
-            msg_send![configuration, webViewConfiguration];
-        let Some(webview_configuration) = webview_configuration else {
-            DEFERRED_LAUNCH_PREPARE
-                .store(DEFERRED_LAUNCH_PREPARE_NO_CONFIGURATION, Ordering::SeqCst);
-            return;
-        };
-        let setter = sel!(_setDelaysWebProcessLaunchUntilFirstLoad:);
-        let responds: bool = msg_send![&*webview_configuration, respondsToSelector: setter];
-        if responds {
-            let _: () = msg_send![
+    // SAFETY: `configuration` is a checked live controller configuration
+    // on the main thread. `webViewConfiguration` is documented; the
+    // deferred-launch setter is private and therefore both probed for
+    // presence and invoked only on the object the documented getter
+    // vended, before the controller copies the configuration.
+    let webview_configuration: Option<Retained<AnyObject>> =
+        unsafe { msg_send![configuration, webViewConfiguration] };
+    let Some(webview_configuration) = webview_configuration else {
+        DEFERRED_LAUNCH_PREPARE.store(DEFERRED_LAUNCH_PREPARE_NO_CONFIGURATION, Ordering::SeqCst);
+        return;
+    };
+    let setter = sel!(_setDelaysWebProcessLaunchUntilFirstLoad:);
+    // SAFETY: `webview_configuration` is the live object the documented
+    // getter vended; respondsToSelector: is NSObject's.
+    let responds: bool = unsafe { msg_send![&*webview_configuration, respondsToSelector: setter] };
+    if responds {
+        // SAFETY: guarded by the respondsToSelector: check just above, and sent
+        // only to the object the documented getter vended.
+        let _: () = unsafe {
+            msg_send![
                 &*webview_configuration,
                 _setDelaysWebProcessLaunchUntilFirstLoad: false
-            ];
-            DEFERRED_LAUNCH_PREPARE.store(DEFERRED_LAUNCH_PREPARE_APPLIED, Ordering::SeqCst);
-        } else {
-            DEFERRED_LAUNCH_PREPARE
-                .store(DEFERRED_LAUNCH_PREPARE_SELECTOR_ABSENT, Ordering::SeqCst);
-        }
+            ]
+        };
+        DEFERRED_LAUNCH_PREPARE.store(DEFERRED_LAUNCH_PREPARE_APPLIED, Ordering::SeqCst);
+    } else {
+        DEFERRED_LAUNCH_PREPARE.store(DEFERRED_LAUNCH_PREPARE_SELECTOR_ABSENT, Ordering::SeqCst);
     }
 }
 

@@ -30,22 +30,23 @@ pub(super) fn start_download(web: &AnyObject, downloads: &Rc<Downloads>, args: &
     }
     // Foundation's documented NSMutableURLRequest API.
     let request = NSMutableURLRequest::requestWithURL(&url);
-    // SAFETY: WebKit's documented startDownloadUsingRequest:completionHandler:
-    // (macOS 11.3+).
-    unsafe {
-        let downloads = Rc::clone(downloads);
-        let done = block2::RcBlock::new(move |download: *mut AnyObject| {
-            if !download.is_null() {
-                // SAFETY: WebKit's completion supplies a live WKDownload.
-                downloads.adopt(&*download);
-            }
-        });
-        let _: () = msg_send![
+    let downloads = Rc::clone(downloads);
+    let done = block2::RcBlock::new(move |download: *mut AnyObject| {
+        if !download.is_null() {
+            // SAFETY: WebKit's completion supplies a live WKDownload.
+            // SAFETY: WebKit's documented startDownloadUsingRequest:completionHandler:
+            // (macOS 11.3+).
+            downloads.adopt(unsafe { &*download });
+        }
+    });
+    // SAFETY: as above.
+    let _: () = unsafe {
+        msg_send![
             web,
             startDownloadUsingRequest: &*request,
             completionHandler: &*done
-        ];
-    }
+        ]
+    };
 }
 
 pub(super) fn evaluate_javascript(web: &AnyObject, script: &str) {
@@ -66,18 +67,19 @@ pub(super) fn load_url(web: &AnyObject, src: &str) {
     let dir = file_read_scope(src);
     let scope =
         dir.and_then(|dir| NSURL::URLWithString(&NSString::from_str(&format!("file://{dir}"))));
-    // SAFETY: Foundation's and WebKit's documented API.
-    unsafe {
-        if let (Some(url), Some(scope), Some(_)) = (&url, scope, dir) {
-            let _: Option<Retained<AnyObject>> = msg_send![
+    if let (Some(url), Some(scope), Some(_)) = (&url, scope, dir) {
+        // SAFETY: Foundation's and WebKit's documented API.
+        let _: Option<Retained<AnyObject>> = unsafe {
+            msg_send![
                 web,
                 loadFileURL: &**url,
                 allowingReadAccessToURL: &*scope
-            ];
-        } else if let Some(url) = url {
-            let request = NSURLRequest::requestWithURL(&url);
-            let _: Option<Retained<AnyObject>> = msg_send![web, loadRequest: &*request];
-        }
+            ]
+        };
+    } else if let Some(url) = url {
+        let request = NSURLRequest::requestWithURL(&url);
+        // SAFETY: as above.
+        let _: Option<Retained<AnyObject>> = unsafe { msg_send![web, loadRequest: &*request] };
     }
 }
 

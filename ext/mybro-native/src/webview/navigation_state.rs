@@ -30,22 +30,24 @@ pub(super) fn web_loading(web: &AnyObject) -> bool {
 fn data_store_persistent(web: &AnyObject) -> bool {
     // SAFETY: WKWebView.configuration, WKWebViewConfiguration.websiteDataStore
     // and WKWebsiteDataStore.isPersistent are documented public API.
-    unsafe {
-        let config: Retained<AnyObject> = msg_send![web, configuration];
-        let store: Option<Retained<AnyObject>> = msg_send![&config, websiteDataStore];
-        let Some(store) = store else { return true };
-        let persistent: Bool = msg_send![&store, isPersistent];
-        persistent.as_bool()
-    }
+    let config: Retained<AnyObject> = unsafe { msg_send![web, configuration] };
+    // SAFETY: as above.
+    let store: Option<Retained<AnyObject>> = unsafe { msg_send![&config, websiteDataStore] };
+    let Some(store) = store else { return true };
+    // SAFETY: as above.
+    let persistent: Bool = unsafe { msg_send![&store, isPersistent] };
+    persistent.as_bool()
 }
 
 /// Navigation state of a `WKWebView` plus mybro-only creation diagnostics.
 pub(super) fn navigation_state(web: &AnyObject, loading: bool, prewarm_adopted: bool) -> JsonValue {
-    // SAFETY: WKWebView getters.
-    let (title, back, forward) = unsafe {
-        let title: Option<Retained<NSString>> = msg_send![web, title];
-        let back: Bool = msg_send![web, canGoBack];
-        let forward: Bool = msg_send![web, canGoForward];
+    let (title, back, forward) = {
+        // SAFETY: WKWebView getters.
+        let title: Option<Retained<NSString>> = unsafe { msg_send![web, title] };
+        // SAFETY: as above.
+        let back: Bool = unsafe { msg_send![web, canGoBack] };
+        // SAFETY: as above.
+        let forward: Bool = unsafe { msg_send![web, canGoForward] };
         (title, back.as_bool(), forward.as_bool())
     };
     json!({

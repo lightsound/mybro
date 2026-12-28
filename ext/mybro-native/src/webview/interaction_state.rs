@@ -175,22 +175,21 @@ pub(super) fn capture_web_state(web: &AnyObject, key: &str) {
     // SAFETY: WKWebView.interactionState is documented public API on macOS
     // 12+. The selector guard covers older runtimes; the object is documented
     // as NSData-compatible but is still type-checked defensively.
-    unsafe {
-        let responds: bool = msg_send![web, respondsToSelector: sel!(interactionState)];
-        if !responds {
-            return;
-        }
-        let state: Option<Retained<AnyObject>> = msg_send![web, interactionState];
-        let Some(data) = state
-            .as_ref()
-            .and_then(|state| state.downcast_ref::<NSData>())
-        else {
-            return;
-        };
-        let bytes = data.to_vec();
-        if !insert_state(key, bytes) {
-            log::warn!("mybro/webview: dropped an empty or oversized interaction state");
-        }
+    let responds: bool = unsafe { msg_send![web, respondsToSelector: sel!(interactionState)] };
+    if !responds {
+        return;
+    }
+    // SAFETY: as above.
+    let state: Option<Retained<AnyObject>> = unsafe { msg_send![web, interactionState] };
+    let Some(data) = state
+        .as_ref()
+        .and_then(|state| state.downcast_ref::<NSData>())
+    else {
+        return;
+    };
+    let bytes = data.to_vec();
+    if !insert_state(key, bytes) {
+        log::warn!("mybro/webview: dropped an empty or oversized interaction state");
     }
 }
 
@@ -208,18 +207,19 @@ pub(super) fn restore_web_state(web: &AnyObject, key: &str) -> bool {
     // SAFETY: WKWebView.setInteractionState: and backForwardList.currentItem
     // are documented public API. Runtime selector guards keep older macOS on
     // the ordinary URL-loading path.
-    unsafe {
-        let setter: bool = msg_send![web, respondsToSelector: sel!(setInteractionState:)];
-        if !setter {
-            return false;
-        }
-        let data = NSData::with_bytes(&bytes);
-        let _: () = msg_send![web, setInteractionState: &*data];
-        let list: Option<Retained<AnyObject>> = msg_send![web, backForwardList];
-        let Some(list) = list else { return false };
-        let current: Option<Retained<AnyObject>> = msg_send![&*list, currentItem];
-        current.is_some()
+    let setter: bool = unsafe { msg_send![web, respondsToSelector: sel!(setInteractionState:)] };
+    if !setter {
+        return false;
     }
+    let data = NSData::with_bytes(&bytes);
+    // SAFETY: as above.
+    let _: () = unsafe { msg_send![web, setInteractionState: &*data] };
+    // SAFETY: as above.
+    let list: Option<Retained<AnyObject>> = unsafe { msg_send![web, backForwardList] };
+    let Some(list) = list else { return false };
+    // SAFETY: as above.
+    let current: Option<Retained<AnyObject>> = unsafe { msg_send![&*list, currentItem] };
+    current.is_some()
 }
 
 /// Discards keys whose source is not restorable. This is used when the shell

@@ -135,18 +135,21 @@ fn make_spare_web() {
     if WEB_SPARE.with(|spare| spare.borrow().is_some()) {
         return;
     }
-    // SAFETY: WebKit's documented WKWebView initializer. Nothing is loaded;
-    // the point is to pay framework/configuration/view creation before the
-    // first real component asks for one.
-    let spare = unsafe {
+    let spare = {
         (|| {
             let config = make_configuration()?;
-            let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView")?, alloc];
-            let web: Retained<AnyObject> = msg_send![
-                alloc,
-                initWithFrame: NSRect::ZERO,
-                configuration: &*config
-            ];
+            // SAFETY: WebKit's documented WKWebView initializer. Nothing is loaded;
+            // the point is to pay framework/configuration/view creation before the
+            // first real component asks for one.
+            let alloc: Allocated<AnyObject> = unsafe { msg_send![class(c"WKWebView")?, alloc] };
+            // SAFETY: as above.
+            let web: Retained<AnyObject> = unsafe {
+                msg_send![
+                    alloc,
+                    initWithFrame: NSRect::ZERO,
+                    configuration: &*config
+                ]
+            };
             // Same deliberate drawsBackground KVC exception as component
             // creation, shared so warmed and unwarmed webviews behave alike
             // and so both use the private-implementation availability guard.

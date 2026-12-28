@@ -408,3 +408,10 @@ fallow は TS/JS しか見ないため、コードの半分以上を占める `e
 - **39 箇所は「直すべきでない」と判断して分類し直した**。恒久的にオフ(3 lint、5箇所): `struct_excessive_bools`(`Props` は JS 側の boolean props の写し)、`non_send_fields_in_send_ty`(SAFETY コメントつきの Send ラッパーそのものを指摘する)、`future_not_send`(NSH のファイルダイアログの future は Send ではなく、engine thread で動くので不要)。採用をやめた restriction lint(5 lint、30箇所): `map_err_ignore`(拒否メッセージは固定の利用者向け文言で、原因を意図的に出していない)、`filetype_is_file`、`if_then_some_else_none`、`multiple_inherent_impl`、`use_debug`。rustc の `ffi_unwind_calls`(4箇所)は、Objective-C のメッセージ送信がすべて該当するので外した。理由は `Cargo.toml` に書いてある。
 - **`create_dir` は `create_dir_all` に置き換えなかった箇所が1つある**: 展開先フォルダの作成は「既に存在したら失敗する」ことが要件なので、`DirBuilder::new().recursive(false)` で意図を明示した。lint の提案どおりにすると既存フォルダへ書き込めてしまう。
 - **cargo-dupes も fingerprint の ignore リストをやめた**: 上の修正で、テスト関数2つと FFI の転送関数2つを編集しただけで fingerprint が変わり、重複は減ったのにゲートが落ちた。fallow と同じ問題なので、グループ数と行の割合の上限(完全一致 82 グループ 5.2%、類似 14 グループ 1.0%)に置き換えた。当初は「編集したら重複を解消させる」意図だったが、名前を分けておくべきテストや署名の違う FFI 関数まで統合を強いるのは害が大きい。
+
+### 追記 (同日): unsafe を 1 操作 1 ブロックに
+
+- `undocumented_unsafe_blocks`・`unnecessary_safety_comment`・`multiple_unsafe_ops_per_block` を有効化した。すべての `unsafe` ブロックは操作を 1 つだけ含み、直前に自分の SAFETY コメントを持つ。62 ブロック (操作 197 個) を分割した。
+- **元のブロックの波括弧は、中で名前つきの束縛を作っていて後ろに文が続く場合は残した** (`unsafe {` を `{` にしただけ)。外すと束縛のスコープが関数末尾まで延び、`Retained` の解放や `RefCell` の借用が遅れるため。挙動を変えないことを優先した結果で、素の `{ }` が 7 箇所残っている。
+- **SAFETY コメントは操作ごとに書き分けた**。直前の操作と同じ根拠がそのまま当てはまる連続した呼び出しだけ `as above` とし、離れた箇所 (15 行以上) と、メッセージ送信以外の操作 (ポインタの参照外し、Core Foundation や IOKit の呼び出し) には個別の根拠を書いた。
+- 分割で `ProtectionSpace` の `authentication_method` と `host` が同じ形の 2 文になり、類似重複が 1 件増えたため、共通部分を `unsafe fn string(&self, selector)` にまとめた。重複の上限は据え置き (完全一致 82 グループ 5.2%、類似 14 グループ 1.0%)。

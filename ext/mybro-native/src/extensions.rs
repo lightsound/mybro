@@ -219,16 +219,17 @@ pub(super) fn load_background_content(extension_id: &str) -> bool {
         let borrowed = slot.borrow();
         let runtime = borrowed.as_ref()?;
         let loaded = runtime.loaded.get(extension_id)?;
-        // SAFETY: the context is a live WKWebExtensionContext owned by the
-        // runtime; loadBackgroundContent is its documented explicitly-start
-        // the background worker method, completion-handler nullable per the
-        // header contract. respondsToSelector guards the private surface —
-        // a WebKit without it degrades rather than crashing.
-        unsafe {
-            let responds: bool = msg_send![&*loaded.context, respondsToSelector: sel!(loadBackgroundContentWithCompletionHandler:)];
+        {
+            // SAFETY: the context is a live WKWebExtensionContext owned by the
+            // runtime; loadBackgroundContent is its documented explicitly-start
+            // the background worker method, completion-handler nullable per the
+            // header contract. respondsToSelector guards the private surface —
+            // a WebKit without it degrades rather than crashing.
+            let responds: bool = unsafe { msg_send![&*loaded.context, respondsToSelector: sel!(loadBackgroundContentWithCompletionHandler:)] };
             if !responds {
                 // Try the shorter documented selector shape before giving up.
-                let responds_short: bool = msg_send![&*loaded.context, respondsToSelector: sel!(loadBackgroundContent:)];
+                // SAFETY: as above.
+                let responds_short: bool = unsafe { msg_send![&*loaded.context, respondsToSelector: sel!(loadBackgroundContent:)] };
                 if !responds_short {
                     return Some(false);
                 }
@@ -294,23 +295,22 @@ pub(super) fn background_webview(extension_id: &str) -> Option<Retained<AnyObjec
         let borrowed = slot.borrow();
         let runtime = borrowed.as_ref()?;
         let loaded = runtime.loaded.get(extension_id)?;
-        unsafe {
-            // SAFETY: the context is live; _backgroundWebView is Lilo's
-            // production-measured private accessor, responds-guarded here.
-            // Unlike the copy-rule webViewConfiguration this is a plain
-            // accessor — the webview arrives +0, so it is retained first and
-            // only then wrapped, keeping the Retained drop balanced.
-            let responds: bool =
-                msg_send![&*loaded.context, respondsToSelector: sel!(_backgroundWebView)];
-            if !responds {
-                return None;
-            }
-            let raw: *mut AnyObject = msg_send![&*loaded.context, _backgroundWebView];
-            // SAFETY: the pointer is the live autoreleased webview or null;
-            // retain_autoreleased balances exactly the ownership the
-            // accessor declines to hand over.
-            Retained::retain_autoreleased(raw)
+        // SAFETY: the context is live; _backgroundWebView is Lilo's
+        // production-measured private accessor, responds-guarded here.
+        // Unlike the copy-rule webViewConfiguration this is a plain
+        // accessor — the webview arrives +0, so it is retained first and
+        // only then wrapped, keeping the Retained drop balanced.
+        let responds: bool =
+            unsafe { msg_send![&*loaded.context, respondsToSelector: sel!(_backgroundWebView)] };
+        if !responds {
+            return None;
         }
+        // SAFETY: as above.
+        let raw: *mut AnyObject = unsafe { msg_send![&*loaded.context, _backgroundWebView] };
+        // SAFETY: the pointer is the live autoreleased webview or null;
+        // retain_autoreleased balances exactly the ownership the
+        // accessor declines to hand over.
+        unsafe { Retained::retain_autoreleased(raw) }
     })
 }
 
@@ -351,16 +351,18 @@ pub(super) fn kill_background_process(extension_id: &str) -> bool {
     let Some(view) = background_webview(extension_id) else {
         return false;
     };
-    unsafe {
+    {
         // SAFETY: _killWebContentProcessAndResetState is Lilo's
         // production-measured WKWebView SPI for exactly this recovery,
         // responds-guarded here.
-        let responds: bool =
-            msg_send![&*view, respondsToSelector: sel!(_killWebContentProcessAndResetState)];
+        let responds: bool = unsafe {
+            msg_send![&*view, respondsToSelector: sel!(_killWebContentProcessAndResetState)]
+        };
         if !responds {
             return false;
         }
-        let _: () = msg_send![&*view, _killWebContentProcessAndResetState];
+        // SAFETY: as above.
+        let _: () = unsafe { msg_send![&*view, _killWebContentProcessAndResetState] };
     }
     trace(&format!("kill_background_process {extension_id}"));
     true
@@ -588,33 +590,35 @@ fn loaded_error_census() -> serde_json::Value {
         let mut out = serde_json::Map::new();
         if let Some(runtime) = borrowed.as_ref() {
             for (id, loaded) in &runtime.loaded {
-                unsafe {
-                    // SAFETY: the context is live; errors is its documented
-                    // readonly NSArray property. The census reads the array's
-                    // own description rather than messaging each element:
-                    // description exists on every NSObject (a verified send
-                    // that cannot trap on an unexpected element class), and
-                    // the string carries each element's own description —
-                    // everything a diagnostic needs in two sends total.
-                    let errors: Option<Retained<AnyObject>> = msg_send![&*loaded.context, errors];
-                    let mut entry = serde_json::Map::new();
-                    if let Some(errors) = errors {
-                        let count: usize = msg_send![&*errors, count];
-                        entry.insert("count".to_owned(), serde_json::Value::from(count));
-                        if count > 0 {
-                            let description: Option<Retained<NSString>> =
-                                msg_send![&*errors, description];
-                            if let Some(description) = description {
-                                let text = description.to_string();
-                                entry.insert(
-                                    "descriptions".to_owned(),
-                                    serde_json::Value::String(text.chars().take(2000).collect()),
-                                );
-                            }
+                // SAFETY: the context is live; errors is its documented
+                // readonly NSArray property. The census reads the array's
+                // own description rather than messaging each element:
+                // description exists on every NSObject (a verified send
+                // that cannot trap on an unexpected element class), and
+                // the string carries each element's own description —
+                // everything a diagnostic needs in two sends total.
+                let errors: Option<Retained<AnyObject>> =
+                    unsafe { msg_send![&*loaded.context, errors] };
+                let mut entry = serde_json::Map::new();
+                if let Some(errors) = errors {
+                    // SAFETY: as above.
+                    let count: usize = unsafe { msg_send![&*errors, count] };
+                    entry.insert("count".to_owned(), serde_json::Value::from(count));
+                    if count > 0 {
+                        // SAFETY: `errors` is the live array read above; description exists on
+                        // every NSObject.
+                        let description: Option<Retained<NSString>> =
+                            unsafe { msg_send![&*errors, description] };
+                        if let Some(description) = description {
+                            let text = description.to_string();
+                            entry.insert(
+                                "descriptions".to_owned(),
+                                serde_json::Value::String(text.chars().take(2000).collect()),
+                            );
                         }
                     }
-                    out.insert(id.clone(), serde_json::Value::Object(entry));
                 }
+                out.insert(id.clone(), serde_json::Value::Object(entry));
             }
         }
         serde_json::Value::Object(out)
