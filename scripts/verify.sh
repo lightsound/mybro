@@ -201,10 +201,14 @@ coverage_test() {
 
 fallow_project() {
   # The whole project against the committed baselines. A baseline entry that
-  # no longer matches a finding fails too, so the baselines can only shrink.
-  run_step fallow-dead-code bunx fallow dead-code --fail-on-stale-baseline --format compact --quiet
-  run_step fallow-duplication bunx fallow duplication --fail-on-stale-baseline --format compact --quiet
-  run_step fallow-health bunx fallow health --complexity --coverage-gaps --fail-on-stale-baseline --format compact --quiet
+  # no longer matches a finding fails, and so does one the base ref does not
+  # have, so the baselines can only shrink.
+  fallow_base=${FALLOW_BASE:-HEAD}
+  run_step fallow-dead-code bunx fallow dead-code --fail-on-stale-baseline --fail-on-baseline-growth --baseline-base "$fallow_base" --format compact --quiet
+  run_step fallow-health bunx fallow health --complexity --coverage-gaps --fail-on-stale-baseline --fail-on-baseline-growth --baseline-base "$fallow_base" --format compact --quiet
+  # Duplication is held to duplication.threshold, the share of duplicated
+  # lines, rather than to a baseline; fallow audit gates the clones a change adds.
+  run_step fallow-duplication bunx fallow duplication --no-findings-gate --format compact --quiet
 }
 
 fallow_audit() {

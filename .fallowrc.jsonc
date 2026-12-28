@@ -52,11 +52,15 @@
   "includeEntryExports": true,
   "failOnParseError": true,
   // What existed when a rule was turned on. Each file only shrinks: fix a
-  // finding and re-save, never re-save to admit a new one.
+  // finding and prune its entry, never re-save to admit a new one.
+  // Duplication has no baseline file. fallow keys a clone group by its
+  // contents and instance count, so an edit inside one copy regroups its
+  // neighbours under new keys without adding any duplication. The share of
+  // duplicated lines below is the ceiling instead, and fallow audit fails a
+  // change that adds a clone.
   "baselines": {
     "deadCode": ".fallow-dead-code-baseline.json",
-    "health": ".fallow-health-baseline.json",
-    "duplication": ".fallow-dupes-baseline.json"
+    "health": ".fallow-health-baseline.json"
   },
   // loose is the widest mode: names and literal values do not have to match.
   // (fallow 3 called the narrowest mode "strict"; fallow 4 renamed it "exact".)
@@ -64,6 +68,9 @@
   "duplication": {
     "enabled": true,
     "mode": "loose",
+    // Percent of lines in a clone group; 31.9 on 2026-12-28. Lower it as
+    // duplication falls, never raise it.
+    "threshold": 32,
     "near": true,
     "minTokens": 30,
     "minLines": 4,
@@ -82,20 +89,19 @@
     "failOnStaleThresholdOverride": true
   },
   // fallow audit judges a change: anything it adds or makes worse fails, in
-  // test files too.
+  // test files too, and so does a change that loosens this file.
   "audit": {
     "gate": "new-only",
     "worsened": "error",
     "failOnFindings": true,
+    "failOnWeakening": true,
     "gateTestFiles": true
   },
   "testOnlyExports": {
     "includeTypes": true
   },
   // Every rule fallow 4.1 has, as an error. fallow 4 lowered many defaults to
-  // warn or off, so nothing here is left to a default. The one exception is
-  // weakened-test, at warn until the change that adds the ext/ entries above
-  // has landed: that change is itself what the rule reports.
+  // warn or off, so nothing here is left to a default.
   "rules": {
     "unused-file": "error",
     "unused-export": "error",
@@ -176,7 +182,7 @@
     "misplaced-directive": "error",
     "route-collision": "error",
     "dynamic-segment-name-conflict": "error",
-    "weakened-test": "warn",
+    "weakened-test": "error",
     "added-suppression": "error",
     "test-only-branch": "error",
     "diverged-clone-sibling": "error",

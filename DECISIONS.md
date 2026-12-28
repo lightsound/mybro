@@ -395,3 +395,9 @@ fallow は TS/JS しか見ないため、コードの半分以上を占める `e
 - **全体ゲートを追加**: これまでは `fallow audit` による差分だけだった。`dead-code`・`duplication`・`health` をプロジェクト全体に対して回し、baseline にない指摘と、指摘が消えたのに残っている baseline の両方で落とす(`--fail-on-stale-baseline`)。baseline は減る一方になる。
 - **security は差分ゲート**: `fallow security` には baseline がないため、変更行が新しい候補を足したときだけ落とす(`--gate new`)。現時点の候補5件はすべてテスト用 fixture と harness の中(`Math.random` と `postMessage(..., "*")`)。
 - **2段階で入れる**: この変更自身が「設定を緩めた」「baseline を増やした」と判定されるため、`weakened-test` は一旦 `warn` とし、`audit.failOnWeakening` と `--fail-on-baseline-growth` は次の変更で有効にする。
+
+### 追記 (同日): 残りのゲートを有効化、重複は baseline をやめて上限に
+
+- `weakened-test` を `error` に、`audit.failOnWeakening` と `--fail-on-baseline-growth` を有効にした。設定を緩める変更と、baseline に行を足す変更は CI で落ちる。
+- **重複の baseline ファイルは廃止した**: fallow は重複グループを「正規化した中身 + 出現数」の fingerprint で識別する。重複している5箇所のうち1箇所に1行足すだけで、残りが別の fingerprint で組み直され、重複は増えていないのに「baseline にない指摘 3 件、古い baseline 3 件」で落ちた。行の 31.9% が重複グループに入っている現状では、普通の編集のたびにこれが起きる。代わりに `duplication.threshold`(重複行の割合、32%)を全体の上限とし、変更が足した重複は `fallow audit` が落とす(コピーした関数を足すと両方落ち、上の組み直しではどちらも落ちないことを確認済み)。上限は重複が減るたびに下げる。
+- dead-code と health の baseline は、ファイルと名前で識別され行の移動や関数内の編集では動かないので、そのまま使う。
