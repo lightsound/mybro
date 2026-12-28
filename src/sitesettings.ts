@@ -40,7 +40,7 @@ export const siteSettings = signal<SiteSettingsData>(emptySettings());
 export const sitePermissionSnapshot = signal<SitePermissionSnapshot>({});
 
 let loaded = false;
-let saveTimer: any = null;
+let saveTimer: number | null = null;
 
 // Full origins are the boundary: scheme, normalized host and non-default port.
 // Subdomains never share merely because they have the same registrable domain.

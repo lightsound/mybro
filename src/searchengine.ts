@@ -19,7 +19,7 @@ export const SEARCH_ENGINES: SearchEngine[] = [
 
 export const searchEngine = signal<SearchEngineId>("google");
 
-function isSearchEngineId(value: unknown): value is SearchEngineId {
+export function isSearchEngineId(value: unknown): value is SearchEngineId {
   return SEARCH_ENGINES.some((engine) => engine.id === value);
 }
 
