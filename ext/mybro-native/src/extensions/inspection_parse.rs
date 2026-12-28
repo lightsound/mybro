@@ -8,8 +8,8 @@ use super::{
     objc_collections::{match_pattern_strings, object_description, permission_strings},
     run_on_main, web_extension_available,
     webkit_types::{
-        WKWebExtension, WKWebExtensionExt, WKWebExtensionMatchPattern,
-        WKWebExtensionMatchPatternExt,
+        WKWebExtension, WKWebExtensionExt as _, WKWebExtensionMatchPattern,
+        WKWebExtensionMatchPatternExt as _,
     },
 };
 

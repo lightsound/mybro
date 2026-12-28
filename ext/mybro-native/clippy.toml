@@ -1,0 +1,12 @@
+# Product names that appear in prose throughout the docs; `..` keeps clippy's
+# own defaults.
+doc-valid-idents = ["WebKit", "AppKit", "CoreLocation", "IOKit", "MyBro", ".."]
+
+# The restriction lints below guard production code. Tests assert by
+# unwrapping, indexing, and printing on purpose.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true

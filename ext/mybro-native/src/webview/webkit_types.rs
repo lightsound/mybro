@@ -39,7 +39,7 @@ impl WKDownloadExt for WKDownload {
 }
 
 extern_class!(
-    /// The dynamically loaded CLLocationManager class, declared locally so
+    /// The dynamically loaded `CLLocationManager` class, declared locally so
     /// its runtime class lookup introduces no CoreLocation linkage.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -48,7 +48,7 @@ extern_class!(
 );
 
 extern_class!(
-    /// The dynamically loaded CLLocation class, declared locally so its
+    /// The dynamically loaded `CLLocation` class, declared locally so its
     /// runtime class lookup introduces no CoreLocation linkage.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -95,7 +95,8 @@ impl WKContentRuleListStoreExt for WKContentRuleListStore {
         // the documented class, so a missing, null or wrong-class result
         // yields `None`.
         let store: Option<Retained<AnyObject>> = unsafe { msg_send![cls, defaultStore] };
-        store.and_then(|store| store.downcast::<Self>().ok())
+        let store = store?;
+        store.downcast::<Self>().ok()
     }
 
     fn lookup_list(
@@ -181,14 +182,14 @@ impl WKWebViewConfigurationExt for WKWebViewConfiguration {
         // SAFETY: the dynamic lookup above established the class's
         // availability, `+new` is NSObject's documented construction API for
         // this MainThreadOnly type, and `mtm` proves the main thread.
-        Some(unsafe { WKWebViewConfiguration::new(mtm) })
+        Some(unsafe { Self::new(mtm) })
     }
 
     fn preferences(&self) -> Retained<WKPreferences> {
         // SAFETY: `self` is a checked WKWebViewConfiguration, `preferences`
         // is its documented nonnull WKPreferences property, and mybro uses
         // it only on the main thread.
-        unsafe { WKWebViewConfiguration::preferences(self) }
+        unsafe { Self::preferences(self) }
     }
 
     fn user_content_controller(&self) -> Retained<WKUserContentController> {
@@ -285,7 +286,8 @@ impl WKWebsiteDataStoreExt for WKWebsiteDataStore {
         // main thread. The result is read as a nullable AnyObject and
         // checked-downcast rather than trusted to be the documented class.
         let store: Option<Retained<AnyObject>> = unsafe { msg_send![cls, defaultDataStore] };
-        store.and_then(|store| store.downcast::<Self>().ok())
+        let store = store?;
+        store.downcast::<Self>().ok()
     }
 
     fn non_persistent_store() -> Option<Retained<Self>> {
@@ -297,7 +299,8 @@ impl WKWebsiteDataStoreExt for WKWebsiteDataStore {
         // deliberately preserves nil as `None`; the object is also
         // checked-downcast rather than reinterpreted.
         let store: Option<Retained<AnyObject>> = unsafe { msg_send![cls, nonPersistentDataStore] };
-        store.and_then(|store| store.downcast::<Self>().ok())
+        let store = store?;
+        store.downcast::<Self>().ok()
     }
 }
 
@@ -342,7 +345,7 @@ impl WKSecurityOriginExt for WKSecurityOrigin {
         // SAFETY: `self` is a checked WKSecurityOrigin, `port` is its
         // documented NSInteger property, and mybro uses it only on the main
         // thread.
-        unsafe { WKSecurityOrigin::port(self) }
+        unsafe { Self::port(self) }
     }
 }
 
@@ -448,7 +451,7 @@ pub(crate) trait WKNavigationActionExt {
     /// The documented `sourceFrame` property (nullable).
     fn source_frame(&self) -> Option<Retained<WKFrameInfo>>;
 
-    /// The documented `navigationType` property as its NSInteger value.
+    /// The documented `navigationType` property as its `NSInteger` value.
     fn navigation_type(&self) -> isize;
 
     /// The documented `modifierFlags` property.
@@ -472,7 +475,7 @@ impl WKNavigationActionExt for WKNavigationAction {
         // SAFETY: `self` is a checked WKNavigationAction, `request` is its
         // documented nonnull NSURLRequest property, and mybro uses it only on
         // the main thread.
-        unsafe { WKNavigationAction::request(self) }
+        unsafe { Self::request(self) }
     }
 
     fn source_frame(&self) -> Option<Retained<WKFrameInfo>> {
@@ -569,7 +572,7 @@ pub(crate) trait WKWindowFeaturesExt {
     fn cast(object: &AnyObject) -> Option<&Self>;
 
     /// The documented `width` property. Deliberately `AnyObject`, not
-    /// NSNumber: the defensive downstream type check is product behavior.
+    /// `NSNumber`: the defensive downstream type check is product behavior.
     fn width(&self) -> Option<Retained<AnyObject>>;
 
     /// The documented `height` property, kept `AnyObject` like `width`.

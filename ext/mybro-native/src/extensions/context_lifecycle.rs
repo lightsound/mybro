@@ -8,9 +8,9 @@ use super::{
     run_on_main, sync_context_tab_state,
     unsupported_apis::apply_unsupported_apis,
     webkit_types::{
-        WKWebExtension, WKWebExtensionContext, WKWebExtensionContextExt, WKWebExtensionController,
-        WKWebExtensionControllerExt, WKWebExtensionExt, WKWebExtensionMatchPattern,
-        WKWebExtensionMatchPatternExt,
+        WKWebExtension, WKWebExtensionContext, WKWebExtensionContextExt as _,
+        WKWebExtensionController, WKWebExtensionControllerExt as _, WKWebExtensionExt as _,
+        WKWebExtensionMatchPattern, WKWebExtensionMatchPatternExt as _,
     },
 };
 use crate::extension_store::ExtensionRecord;

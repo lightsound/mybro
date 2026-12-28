@@ -65,15 +65,11 @@ unsafe impl Send for SendableSnapshotOutcome {}
 fn snapshot_width(web: &AnyObject) -> Option<f64> {
     // SAFETY: a WKWebView is an NSView, as creation established.
     let width = unsafe { as_view(web) }.bounds().size.width;
-    if width >= 2.0 {
-        Some(width.min(MAX_SNAPSHOT_WIDTH))
-    } else {
-        None
-    }
+    (width >= 2.0).then(|| width.min(MAX_SNAPSHOT_WIDTH))
 }
 
 /// JPEG bytes of one captured image through AppKit's documented conversion
-/// chain: NSImage's TIFF representation decoded as a bitmap rep, then
+/// chain: `NSImage`'s TIFF representation decoded as a bitmap rep, then
 /// encoded as JPEG at the fixed compression factor. Every step can fail for
 /// exotic images; failure means no thumbnail, never a panic or a partial
 /// write.
@@ -121,9 +117,10 @@ fn finish_thumbnail(
 /// The log is unconditional on generation: a snapshot failure is WebKit
 /// implementation evidence even for a capture nobody waits for any more.
 fn log_snapshot_failure(error: Option<Retained<NSError>>) {
-    let description = error
-        .map(|e| e.localizedDescription().to_string())
-        .unwrap_or_else(|| "no error object".to_owned());
+    let description = error.map_or_else(
+        || "no error object".to_owned(),
+        |e| e.localizedDescription().to_string(),
+    );
     log::warn!("mybro/webview: thumbnail snapshot failed: {description}");
 }
 
@@ -164,7 +161,7 @@ fn finish_or_dispatch(outcome: SnapshotOutcome, tab_id: String, data_dir: String
 /// completion applies only while its generation is still the tab's current
 /// one. The completion reports at most once even if a WebKit regression ever
 /// invoked the block again.
-pub fn capture_thumbnail(web: &AnyObject, tab_id: &str, data_dir: Option<&str>) {
+pub(super) fn capture_thumbnail(web: &AnyObject, tab_id: &str, data_dir: Option<&str>) {
     if thumbnails::validate_tab_id(tab_id).is_err() {
         log::warn!("mybro/webview: ignored captureThumbnail with invalid tab id");
         return;

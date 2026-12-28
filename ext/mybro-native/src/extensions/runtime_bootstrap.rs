@@ -11,14 +11,14 @@ use objc2_foundation::{NSString, NSUUID};
 use super::{
     EXTENSION_RUNTIME, ExtensionRuntime, FixtureState, MyBroExtensionControllerDelegate,
     MyBroExtensionWindow, TEST_CONTROLLER_IDENTIFIER, TabRegistry,
-    WKWebExtensionControllerAdapterExt,
+    WKWebExtensionControllerAdapterExt as _,
     random_uuid::random_uuid,
     services::services_result,
     signatures::adopt_webextension_protocols,
     test_fixture_configured, web_extension_available,
     webkit_types::{
         WKWebExtensionController, WKWebExtensionControllerConfiguration,
-        WKWebExtensionControllerConfigurationExt, WKWebExtensionControllerExt,
+        WKWebExtensionControllerConfigurationExt as _, WKWebExtensionControllerExt as _,
     },
 };
 use crate::extension_store;

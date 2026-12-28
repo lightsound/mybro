@@ -7,7 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 use nsh_core::{EventPayload, JsonValue, PayloadValue};
 use nsh_platform_apple::web_evaluation::Evaluations;
 use nsh_platform_macos::{ComponentContext, NativeComponent};
-use objc2::{DefinedClass, MainThreadMarker, rc::Retained};
+use objc2::{DefinedClass as _, MainThreadMarker, rc::Retained};
 use objc2_app_kit::NSView;
 use serde_json::json;
 
@@ -18,7 +18,7 @@ use super::{
 use crate::extensions;
 
 /// The component object nsh hosts for one `mybro/webview` element.
-pub struct MyBroWebView {
+pub(crate) struct MyBroWebView {
     container: Retained<NSView>,
     state: Rc<RefCell<WebState>>,
 }
@@ -39,7 +39,7 @@ impl Drop for MyBroWebView {
 }
 
 impl MyBroWebView {
-    pub fn new(cx: ComponentContext) -> Self {
+    pub(crate) fn new(cx: ComponentContext) -> Self {
         let mtm =
             MainThreadMarker::new().expect("native component factory runs on the main thread");
         let container = NSView::new(mtm);
@@ -110,7 +110,7 @@ fn schedule_initialize(state: &Rc<RefCell<WebState>>, mtm: MainThreadMarker) {
                 // Preparation is local and tiny, but asynchronous because the
                 // documented store API is completion-block based; creation
                 // resumes whether compilation succeeds or degrades to None.
-                let waiting = weak.clone();
+                let waiting = weak;
                 drop(borrowed);
                 content_blocking::with_ready(move || {
                     let Some(state) = waiting.upgrade() else {
@@ -133,11 +133,11 @@ fn prop_string(value: Option<&JsonValue>) -> Option<String> {
 }
 
 fn prop_bool(value: Option<&JsonValue>, default: bool) -> bool {
-    value.and_then(|value| value.as_bool()).unwrap_or(default)
+    value.and_then(JsonValue::as_bool).unwrap_or(default)
 }
 
 fn prop_f64(value: Option<&JsonValue>, default: f64) -> f64 {
-    value.and_then(|value| value.as_f64()).unwrap_or(default)
+    value.and_then(JsonValue::as_f64).unwrap_or(default)
 }
 
 impl NativeComponent for MyBroWebView {

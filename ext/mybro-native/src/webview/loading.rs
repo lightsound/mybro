@@ -24,7 +24,7 @@ pub(super) fn start_download(web: &AnyObject, downloads: &Rc<Downloads>, args: &
         return;
     };
     let scheme = url.scheme().map(|scheme| scheme.to_string().to_lowercase());
-    if !matches!(scheme.as_deref(), Some("http") | Some("https")) {
+    if !matches!(scheme.as_deref(), Some("http" | "https")) {
         log::warn!("mybro/webview: ignored startDownload for a non-web URL");
         return;
     }

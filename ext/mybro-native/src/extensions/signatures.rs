@@ -1,7 +1,7 @@
 use std::ffi::{CStr, c_char};
 
 use objc2::{
-    ClassType, ffi,
+    ClassType as _, ffi,
     runtime::{AnyClass, AnyProtocol, Bool, Sel},
     sel,
 };
@@ -19,7 +19,7 @@ fn adopt_protocol(cls: &'static AnyClass, protocol_name: &'static CStr) -> bool 
     // live runtime object, and this happens once on the main thread before
     // instances are created. The const cast is required by the runtime C API.
     let added =
-        unsafe { ffi::class_addProtocol(cls as *const AnyClass as *mut AnyClass, protocol) };
+        unsafe { ffi::class_addProtocol(std::ptr::from_ref::<AnyClass>(cls).cast_mut(), protocol) };
     added.as_bool() || cls.conforms_to(protocol)
 }
 
@@ -79,15 +79,18 @@ fn signature_line(
     selector: Sel,
 ) -> String {
     let actual = class_method_encoding(cls, selector);
-    let expected = protocol.map_or("protocol-unavailable".to_owned(), |protocol| {
-        protocol_method_encoding(protocol, selector)
-    });
-    let conforms = protocol.map_or("duck-typed".to_owned(), |protocol| {
-        cls.conforms_to(protocol).to_string()
-    });
-    let matches = protocol.map_or("duck-typed".to_owned(), |_| {
-        (normalized_encoding(&actual) == normalized_encoding(&expected)).to_string()
-    });
+    let expected = protocol.map_or_else(
+        || "protocol-unavailable".to_owned(),
+        |protocol| protocol_method_encoding(protocol, selector),
+    );
+    let conforms = protocol.map_or_else(
+        || "duck-typed".to_owned(),
+        |protocol| cls.conforms_to(protocol).to_string(),
+    );
+    let matches = protocol.map_or_else(
+        || "duck-typed".to_owned(),
+        |_| (normalized_encoding(&actual) == normalized_encoding(&expected)).to_string(),
+    );
     format!(
         "{owner}.{name}: actual={actual} protocol={expected} match={matches} conforms={conforms}"
     )

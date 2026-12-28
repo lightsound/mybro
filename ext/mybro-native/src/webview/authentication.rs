@@ -25,7 +25,7 @@ pub(super) struct AuthenticationChallenge<'a> {
 
 impl<'a> AuthenticationChallenge<'a> {
     /// Wraps the challenge object WebKit handed the delegate.
-    pub(super) fn new(object: &'a AnyObject) -> Self {
+    pub(super) const fn new(object: &'a AnyObject) -> Self {
         Self { object }
     }
 
@@ -52,7 +52,9 @@ impl ProtectionSpace {
         // no-argument NSString-returning selector through the same
         // forwarding-object rationale; the result is retained before return.
         unsafe {
-            Retained::retain(forwarded_object(&self.0, sel!(authenticationMethod)) as *mut NSString)
+            Retained::retain(
+                forwarded_object(&self.0, sel!(authenticationMethod)).cast::<NSString>(),
+            )
         }
     }
 
@@ -60,7 +62,7 @@ impl ProtectionSpace {
     pub(super) fn host(&self) -> Option<Retained<NSString>> {
         // SAFETY: `host` is NSURLProtectionSpace's documented no-argument
         // NSString-returning selector through the same forwarding object.
-        unsafe { Retained::retain(forwarded_object(&self.0, sel!(host)) as *mut NSString) }
+        unsafe { Retained::retain(forwarded_object(&self.0, sel!(host)).cast::<NSString>()) }
     }
 
     /// The documented `port` property.
@@ -71,7 +73,7 @@ impl ProtectionSpace {
     }
 
     /// A server-trust credential for this protection space, or `None` when
-    /// the trust or the NSURLCredential class is missing.
+    /// the trust or the `NSURLCredential` class is missing.
     ///
     /// The trust itself is never retained or exposed: it is owned by the
     /// protection space, which is retained here for the duration, and the
@@ -80,7 +82,7 @@ impl ProtectionSpace {
         // SAFETY: `serverTrust` is NSURLProtectionSpace's documented
         // no-argument selector returning a SecTrustRef (a CFType pointer)
         // through the same forwarding object.
-        let trust = unsafe { forwarded_object(&self.0, sel!(serverTrust)) as *mut c_void };
+        let trust = unsafe { forwarded_object(&self.0, sel!(serverTrust)).cast::<c_void>() };
         if trust.is_null() {
             return None;
         }

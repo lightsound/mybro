@@ -8,27 +8,27 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read as _, Write as _};
 #[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use sha2::{Digest, Sha256};
-use unicode_normalization::UnicodeNormalization;
+use sha2::{Digest as _, Sha256};
+use unicode_normalization::UnicodeNormalization as _;
 use zip::write::{SimpleFileOptions, ZipWriter};
 use zip::{CompressionMethod, ZipArchive};
 
-pub const MAX_ARCHIVE_BYTES: u64 = 64 << 20;
-pub const MAX_ENTRIES: usize = 4_000;
-pub const MAX_DEPTH: usize = 16;
-pub const MAX_WRITTEN: u64 = 64 << 20;
+pub(crate) const MAX_ARCHIVE_BYTES: u64 = 64 << 20;
+pub(crate) const MAX_ENTRIES: usize = 4_000;
+pub(crate) const MAX_DEPTH: usize = 16;
+pub(crate) const MAX_WRITTEN: u64 = 64 << 20;
 const MAX_MANIFEST: u64 = 1 << 20;
 const MAX_COMPONENT: usize = 255;
-pub const TEMP_PREFIX: &str = ".tmp-";
+pub(crate) const TEMP_PREFIX: &str = ".tmp-";
 const SUPPORTED_API_PERMISSIONS: [&str; 3] = ["alarms", "storage", "tabs"];
 
-pub type Result<T> = std::result::Result<T, String>;
+pub(crate) type Result<T> = std::result::Result<T, String>;
 
 fn refuse<T>(why: impl Into<String>) -> Result<T> {
     Err(why.into())
@@ -141,7 +141,7 @@ pub(crate) fn temporary_name() -> String {
 /// Unpacks already size-capped zip `bytes` into `dest`, which must not exist
 /// yet. CRX/XPI packaging is policy-rejected by the caller and CRX magic is
 /// rejected here too, even when its payload is zip-like.
-pub fn unpack(bytes: &[u8], dest: &Path) -> Result<()> {
+pub(crate) fn unpack(bytes: &[u8], dest: &Path) -> Result<()> {
     if bytes.starts_with(b"Cr24") {
         return refuse(
             "CRX extension packages are not supported; choose an unpacked folder or a .zip file",
@@ -157,7 +157,7 @@ pub fn unpack(bytes: &[u8], dest: &Path) -> Result<()> {
         .and_then(|()| check_manifest(&temp))
         .and_then(|()| seal_and_place(&temp, dest));
     if done.is_err() {
-        remove_tree(&temp).ok();
+        let _ = remove_tree(&temp);
     }
     done
 }
@@ -172,7 +172,7 @@ pub(crate) fn seal_and_place(temp: &Path, dest: &Path) -> Result<()> {
         .map_err(|e| e.to_string())?;
     fs::rename(temp, dest).map_err(|e| e.to_string())?;
     set_mode(dest, 0o555).map_err(|e| {
-        remove_tree(dest).ok();
+        let _ = remove_tree(dest);
         e.to_string()
     })
 }
@@ -201,7 +201,7 @@ fn read_plain_file(path: &Path, before: &fs::Metadata, limit: u64, root: &Path) 
     let held = file.metadata().map_err(|e| e.to_string())?;
     #[cfg(unix)]
     let (same, linked) = {
-        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::fs::MetadataExt as _;
         (
             (held.dev(), held.ino()) == (before.dev(), before.ino()),
             held.nlink() > 1,
@@ -446,7 +446,7 @@ pub(crate) fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
 }
 
 /// Deletes a tree whose directories may be read-only.
-pub fn remove_tree(path: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_tree(path: &Path) -> std::io::Result<()> {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return Ok(());
     };
@@ -492,7 +492,7 @@ fn tree_paths(dir: &Path) -> std::io::Result<Vec<String>> {
 
 /// sha256 over `len(path) ‖ path ‖ len(data) ‖ data` for every file, by
 /// sorted relative path.
-pub fn tree_sha256(dir: &Path) -> std::io::Result<String> {
+pub(crate) fn tree_sha256(dir: &Path) -> std::io::Result<String> {
     let mut hash = Sha256::new();
     for rel in tree_paths(dir)? {
         let data = fs::read(dir.join(&rel))?;
@@ -740,7 +740,7 @@ fn string_or_array(value: Option<&serde_json::Value>) -> Vec<&str> {
 /// - `update_url` is removed: extension update semantics are browser-owned
 ///   and not yet implemented; silently carrying a store update endpoint is
 ///   worse than honestly dropping it.
-pub fn normalize_chrome_manifest(root: &Path) -> Result<Vec<String>> {
+pub(crate) fn normalize_chrome_manifest(root: &Path) -> Result<Vec<String>> {
     let path = root.join("manifest.json");
     let bytes = fs::read(&path).map_err(|e| e.to_string())?;
     let mut manifest: serde_json::Value =
@@ -947,7 +947,7 @@ fn validate_war(
             matches,
             use_dynamic_url: entry
                 .get("use_dynamic_url")
-                .and_then(|v| v.as_bool())
+                .and_then(nsh_core::JsonValue::as_bool)
                 .unwrap_or(false),
         });
     }
@@ -955,10 +955,11 @@ fn validate_war(
 }
 
 /// Validates the manifest of a chrome-compat tree after normalization.
+///
 /// Unlike the scoped route there is no permission allowlist: the consent
 /// screen discloses the full requested set and the browser-owned grant layer
 /// decides what is enforceable. What remains fail-closed here is structural:
-/// externally_connectable (a messaging surface mybro does not implement),
+/// `externally_connectable` (a messaging surface mybro does not implement),
 /// document-form backgrounds, missing referenced files, malformed entries.
 pub fn validate_tree_chrome(root: &Path) -> Result<ChromeManifestPolicy> {
     let manifest_path = root.join("manifest.json");
@@ -973,7 +974,10 @@ pub fn validate_tree_chrome(root: &Path) -> Result<ChromeManifestPolicy> {
     let object = manifest
         .as_object()
         .ok_or_else(|| "manifest.json must contain a JSON object".to_owned())?;
-    match object.get("manifest_version").and_then(|v| v.as_u64()) {
+    match object
+        .get("manifest_version")
+        .and_then(nsh_core::JsonValue::as_u64)
+    {
         Some(3) => {}
         Some(2) => {
             return refuse("Manifest V2 extensions are not supported; use a Manifest V3 package");
@@ -1132,7 +1136,7 @@ pub fn validate_tree_chrome(root: &Path) -> Result<ChromeManifestPolicy> {
 
 /// Validates the manifest and v1 feature policy of an already unpacked tree,
 /// including every declared resource reference mybro promises to check.
-pub fn validate_tree(root: &Path) -> Result<ManifestPolicy> {
+pub(crate) fn validate_tree(root: &Path) -> Result<ManifestPolicy> {
     let manifest_path = root.join("manifest.json");
     let meta = fs::symlink_metadata(&manifest_path)
         .map_err(|_| "manifest.json is missing or too large".to_owned())?;
@@ -1145,7 +1149,10 @@ pub fn validate_tree(root: &Path) -> Result<ManifestPolicy> {
     let object = manifest
         .as_object()
         .ok_or_else(|| "manifest.json must contain a JSON object".to_owned())?;
-    match object.get("manifest_version").and_then(|v| v.as_u64()) {
+    match object
+        .get("manifest_version")
+        .and_then(nsh_core::JsonValue::as_u64)
+    {
         Some(3) => {}
         Some(2) => {
             return refuse("Manifest V2 extensions are not supported; use a Manifest V3 package");
@@ -1274,7 +1281,7 @@ pub fn validate_tree(root: &Path) -> Result<ManifestPolicy> {
 
 /// Deletes temporary directories and every package slot under `root` that no
 /// path in `keep` lies in. A referenced active slot is never swept.
-pub fn sweep(root: &Path, keep: &[PathBuf]) {
+pub(crate) fn sweep(root: &Path, keep: &[PathBuf]) {
     fn level(dir: &Path, depth: usize, keep: &[PathBuf]) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -1283,7 +1290,7 @@ pub fn sweep(root: &Path, keep: &[PathBuf]) {
             let path = entry.path();
             let temp = entry.file_name().to_string_lossy().starts_with(TEMP_PREFIX);
             if temp || !keep.iter().any(|k| k.starts_with(&path)) {
-                remove_tree(&path).ok();
+                let _ = remove_tree(&path);
             } else if depth < 1 {
                 level(&path, depth + 1, keep);
             }
@@ -2360,7 +2367,7 @@ mod tests {
         let Ok(path) = std::env::var("MYBRO_SPIKE_BITWARDEN_TREE") else {
             return;
         };
-        let source = std::path::PathBuf::from(path);
+        let source = PathBuf::from(path);
         // work on a copy: normalization rewrites the manifest in place
         let copy = tempfile::tempdir().unwrap();
         let mut paths = Vec::new();

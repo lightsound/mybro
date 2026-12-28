@@ -10,7 +10,7 @@ use crate::extension_store::ExtensionRecord;
 pub(super) fn uninstall_impl(id: String) -> Result<Vec<ExtensionRecord>, String> {
     let _lifecycle = LIFECYCLE_LOCK
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let record = services_result_mut(|services| services.store.record(&id))?
         .ok_or_else(|| "the extension is not installed".to_owned())?;
     unload_extension_on_main(&id)?;
@@ -39,11 +39,10 @@ pub(super) fn uninstall_impl(id: String) -> Result<Vec<ExtensionRecord>, String>
 /// package copy, then the record itself.
 fn uninstall_after_unload(id: &str, record: &ExtensionRecord) -> Result<(), String> {
     let evidence = remove_extension_data(id)?;
-    services_result_mut(|services| {
+    let _ = services_result_mut(|services| {
         services.last_data_deletion = Some(evidence.clone());
         Ok(())
-    })
-    .ok();
+    });
     let package_root = services_result(|services| services.store.package_root(&record.id))?;
     crate::ext_package::remove_tree(&package_root).map_err(|error| error.to_string())?;
     services_result_mut(|services| {

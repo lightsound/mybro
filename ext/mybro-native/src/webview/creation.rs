@@ -2,7 +2,7 @@
 //! including adoption of the process-wide prewarmed spare.
 
 use objc2::{
-    DefinedClass, msg_send,
+    DefinedClass as _, msg_send,
     rc::{Allocated, Retained, Weak},
     runtime::AnyObject,
 };
@@ -14,18 +14,18 @@ use super::{
     observer::{MyBroWebObserver, set_web_observation},
     prewarm, set_draws_background_transparent,
     webkit_types::{
-        WKPreferencesExt, WKWebViewConfiguration, WKWebViewConfigurationExt, WKWebsiteDataStore,
-        WKWebsiteDataStoreExt,
+        WKPreferencesExt as _, WKWebViewConfiguration, WKWebViewConfigurationExt,
+        WKWebsiteDataStore, WKWebsiteDataStoreExt as _,
     },
 };
 use crate::extensions;
 
 /// Copies the vended extension configuration's preferences object when the
-/// runtime supports it. WKWebViewConfiguration copies can share one
+/// runtime supports it. `WKWebViewConfiguration` copies can share one
 /// preferences object with every sibling copy (measured by Lilo), so writes
 /// the component pipeline applies later — element fullscreen, the automatic
 /// window.open posture, per-page javaScriptEnabled — would otherwise reach
-/// the extension's popup and every other page of it. WKPreferences copying
+/// the extension's popup and every other page of it. `WKPreferences` copying
 /// is not documented API; the guard keeps the hosting correct-but-shared on
 /// a WebKit that drops it, which degrades isolation rather than safety.
 fn copy_preferences_for_extension_page(config: &AnyObject) {
@@ -76,7 +76,7 @@ pub(super) fn make_web(
             // own, but its preferences object can be shared across copies, so
             // per-component writes below need a copied preferences object —
             // the same contamination Lilo measured and copies away.
-            crate::extensions::trace(&format!(
+            extensions::trace(&format!(
                 "make_web initial_src={} incognito={incognito}",
                 initial_src.unwrap_or("<none>")
             ));
@@ -85,7 +85,7 @@ pub(super) fn make_web(
             } else {
                 initial_src.and_then(extensions::page_configuration_for_url)
             };
-            crate::extensions::trace(&format!(
+            extensions::trace(&format!(
                 "make_web extension_config={}",
                 extension_config.is_some()
             ));

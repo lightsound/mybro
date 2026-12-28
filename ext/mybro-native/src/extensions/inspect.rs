@@ -15,7 +15,7 @@ pub(super) fn inspect_impl(path: String) -> Result<InspectedExtension, String> {
     let parsed = match parse_extension_for_inspection(&inspection.staged_dir) {
         Ok(parsed) => parsed,
         Err(error) => {
-            crate::ext_package::remove_tree(&inspection.staged_dir).ok();
+            let _ = crate::ext_package::remove_tree(&inspection.staged_dir);
             return Err(format!(
                 "WebKit could not parse the extension package: {error}"
             ));
@@ -34,7 +34,7 @@ pub(super) fn inspect_impl(path: String) -> Result<InspectedExtension, String> {
                 .chain(inspection.metadata.optional_host_patterns.iter())
                 .any(|pattern| pattern == "<all_urls>"))
     {
-        crate::ext_package::remove_tree(&inspection.staged_dir).ok();
+        let _ = crate::ext_package::remove_tree(&inspection.staged_dir);
         return Err(
             "<all_urls> includes file-scheme access in this WebKit and is not supported".to_owned(),
         );
@@ -62,7 +62,7 @@ pub(super) fn discard_inspection_impl(token: String) -> Result<(), String> {
 }
 
 /// Validates, signature-verifies and privately stages a `.crx` package for
-/// the Chrome-compat route. Same shape as inspect_impl: WebKit's canonical
+/// the Chrome-compat route. Same shape as `inspect_impl`: WebKit's canonical
 /// parse still runs on the normalized tree, and nothing is installed.
 pub(super) fn inspect_crx_impl(path: String) -> Result<InspectedExtension, String> {
     let source = PathBuf::from(path);
@@ -72,7 +72,7 @@ pub(super) fn inspect_crx_impl(path: String) -> Result<InspectedExtension, Strin
     let parsed = match parse_extension_for_inspection(&inspection.staged_dir) {
         Ok(parsed) => parsed,
         Err(error) => {
-            crate::ext_package::remove_tree(&inspection.staged_dir).ok();
+            let _ = crate::ext_package::remove_tree(&inspection.staged_dir);
             return Err(format!(
                 "WebKit could not parse the extension package: {error}"
             ));

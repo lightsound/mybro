@@ -33,12 +33,8 @@ fn target(web: &AnyObject, data_dir: Option<&str>) -> Target {
         let host = url
             .as_ref()
             .and_then(|url| url.host())
-            .map(|host| host.to_string())
-            .unwrap_or_default();
-        (
-            title.map(|title| title.to_string()).unwrap_or_default(),
-            host,
-        )
+            .map_or_default(|host| host.to_string());
+        (title.map_or_default(|title| title.to_string()), host)
     };
     // Foundation's documented NSUUID API.
     let id = NSUUID::UUID().UUIDString().to_string().to_lowercase();
@@ -175,7 +171,7 @@ fn finish_save(cx: &ComponentContext, target: &Target, data: *mut NSData, error:
 /// Starts one PDF capture of the page currently displayed in `web`. The
 /// completion reports exactly one success or failure event, even if a WebKit
 /// regression ever invoked the block again.
-pub fn save_pdf(web: &AnyObject, cx: &ComponentContext, data_dir: Option<&str>) {
+pub(super) fn save_pdf(web: &AnyObject, cx: &ComponentContext, data_dir: Option<&str>) {
     let target = target(web, data_dir);
     let cx = cx.clone();
     let reported = Cell::new(false);

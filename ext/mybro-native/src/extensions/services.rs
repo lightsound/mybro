@@ -37,7 +37,9 @@ fn services() -> &'static Mutex<Result<ExtensionServices, String>> {
 }
 
 pub(super) fn lock_services() -> std::sync::MutexGuard<'static, Result<ExtensionServices, String>> {
-    services().lock().unwrap_or_else(|error| error.into_inner())
+    services()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub(super) fn services_result<R>(f: impl FnOnce(&ExtensionServices) -> R) -> Result<R, String> {
@@ -71,7 +73,7 @@ pub(super) fn list_records() -> Result<Vec<ExtensionRecord>, String> {
 }
 
 pub(super) fn set_load_error(id: &str, error: Option<String>) {
-    services_result_mut(|services| {
+    let _ = services_result_mut(|services| {
         match error {
             Some(error) => {
                 services.load_errors.insert(id.to_owned(), error);
@@ -81,6 +83,5 @@ pub(super) fn set_load_error(id: &str, error: Option<String>) {
             }
         }
         Ok(())
-    })
-    .ok();
+    });
 }

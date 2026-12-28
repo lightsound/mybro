@@ -9,7 +9,7 @@ use crate::extension_store::{self, ExtensionRecord};
 pub(super) fn update_impl(id: String, token: String) -> Result<Vec<ExtensionRecord>, String> {
     let _lifecycle = LIFECYCLE_LOCK
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !extension_store::valid_token(&id) {
         return Err("invalid extension id".to_owned());
     }
@@ -21,7 +21,7 @@ pub(super) fn update_impl(id: String, token: String) -> Result<Vec<ExtensionReco
         extension_store::move_inspection_to_slot(&services.store, &inspection, &id, slot)
     })
     .inspect_err(|_error| {
-        crate::ext_package::remove_tree(&inspection.staged_dir).ok();
+        let _ = crate::ext_package::remove_tree(&inspection.staged_dir);
     })?;
 
     let now = extension_store::now_secs();
@@ -83,7 +83,7 @@ pub(super) fn update_impl(id: String, token: String) -> Result<Vec<ExtensionReco
 
     if let Err(error) = services_result_mut(|services| services.store.put_record(new_record)) {
         if old_record.enabled {
-            unload_extension_on_main(&id).ok();
+            let _ = unload_extension_on_main(&id);
             let _ = restore_record_after_failed_update(&old_record);
         }
         cleanup_failed_update();

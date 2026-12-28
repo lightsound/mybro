@@ -25,7 +25,7 @@ fn extension_load_active(id: &str) -> bool {
 pub(super) fn set_enabled_impl(id: String, enabled: bool) -> Result<Vec<ExtensionRecord>, String> {
     let _lifecycle = LIFECYCLE_LOCK
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut record = services_result_mut(|services| services.store.record(&id))?
         .ok_or_else(|| "the extension is not installed".to_owned())?;
     if record.enabled == enabled && (!enabled || extension_load_active(&id)) {
@@ -43,7 +43,7 @@ pub(super) fn set_enabled_impl(id: String, enabled: bool) -> Result<Vec<Extensio
         if let Err(error) =
             services_result_mut(|services| services.store.put_record(record.clone()))
         {
-            unload_extension_on_main(&id).ok();
+            let _ = unload_extension_on_main(&id);
             return Err(error);
         }
     } else {

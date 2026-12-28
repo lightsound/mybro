@@ -27,7 +27,7 @@ fn mutation_denied_error() -> Retained<NSError> {
 /// be called exactly once.
 pub(super) fn deny_browser_mutation(completion: &block2::Block<dyn Fn(*mut AnyObject)>) {
     let error = mutation_denied_error();
-    completion.call((&*error as *const NSError as *mut AnyObject,));
+    completion.call((&raw const *error as *mut AnyObject,));
 }
 
 /// Answers the snapshot completion handler with no image and the denial
@@ -38,8 +38,5 @@ pub(super) fn deny_snapshot_capture(
     completion: &block2::Block<dyn Fn(*mut AnyObject, *mut AnyObject)>,
 ) {
     let error = mutation_denied_error();
-    completion.call((
-        std::ptr::null_mut(),
-        &*error as *const NSError as *mut AnyObject,
-    ));
+    completion.call((std::ptr::null_mut(), &raw const *error as *mut AnyObject));
 }

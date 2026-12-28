@@ -132,7 +132,7 @@ mod tests {
         assert!(map.is_empty());
         // and a claim against a different id leaves other entries alone
         let mut map = pending_with(2);
-        assert!(claim_pending_entry(&mut map, "other", 2).is_err());
+        claim_pending_entry(&mut map, "other", 2).unwrap_err();
         assert_eq!(map.len(), 1);
     }
 

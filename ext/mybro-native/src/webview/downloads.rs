@@ -12,18 +12,18 @@ use std::{
 use nsh_platform_apple::web_download;
 use nsh_platform_macos::ComponentContext;
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, NSObject, NSObjectProtocol},
 };
 use objc2_foundation::{NSData, NSError, NSString, NSURL, NSURLRequest, NSURLResponse, NSUUID};
 use serde_json::json;
 
-use super::webkit_types::{WKDownload, WKDownloadExt};
+use super::webkit_types::{WKDownload, WKDownloadExt as _};
 
 /// The downloads of one web view. The delegate is owned here; the delegate's
 /// callbacks reach only `State`, never the web view or its handler.
-pub struct Downloads {
+pub(super) struct Downloads {
     state: Rc<State>,
     delegate: Retained<MyBroDownloadDelegate>,
 }
@@ -48,7 +48,7 @@ struct Entry {
 }
 
 impl Downloads {
-    pub fn new(mtm: MainThreadMarker, cx: ComponentContext) -> Rc<Self> {
+    pub(super) fn new(mtm: MainThreadMarker, cx: ComponentContext) -> Rc<Self> {
         let state = Rc::new(State {
             cx,
             data_dir: RefCell::new(nsh_core::data_dir()),
@@ -59,13 +59,13 @@ impl Downloads {
     }
 
     /// Sets the directory under which `downloads/<id>/<filename>` is made.
-    pub fn set_data_dir(&self, dir: Option<&str>) {
+    pub(super) fn set_data_dir(&self, dir: Option<&str>) {
         *self.state.data_dir.borrow_mut() = dir.map(PathBuf::from);
     }
 
     /// Takes `download` as this view's: WebKit asks this transport for its
     /// destination from now on.
-    pub fn adopt(&self, download: &AnyObject) {
+    pub(super) fn adopt(&self, download: &AnyObject) {
         let Some(download) = WKDownload::cast(download) else {
             return;
         };
@@ -80,13 +80,12 @@ impl Downloads {
             .original_request()
             .and_then(|request| request.URL())
             .and_then(|url| url.absoluteString())
-            .map(|string| string.to_string())
-            .unwrap_or_default();
+            .map_or_default(|string| string.to_string());
         // SAFETY: `download` is a checked WKDownload lent to this transport;
         // the retain claims this transport's own strong reference so the
         // delegate callbacks below find live entry state.
         let Some(download) =
-            (unsafe { Retained::retain(download as *const WKDownload as *mut WKDownload) })
+            (unsafe { Retained::retain(std::ptr::from_ref::<WKDownload>(download).cast_mut()) })
         else {
             return;
         };
@@ -107,7 +106,7 @@ impl Downloads {
     /// deliberately reports this as a user-visible cancellation: the delegate
     /// is detached first, so WebKit's own cancellation error cannot race in as
     /// a failure after the terminal event.
-    pub fn cancel(&self, id: &str) -> bool {
+    pub(super) fn cancel(&self, id: &str) -> bool {
         let key = self
             .state
             .active
@@ -125,7 +124,7 @@ impl Downloads {
     }
 
     /// The web view is going away: stop every transfer WebKit is writing.
-    pub fn cancel_all(&self) {
+    pub(super) fn cancel_all(&self) {
         let entries = std::mem::take(&mut *self.state.active.borrow_mut());
         for entry in entries.into_values() {
             cancel_entry(&entry);
@@ -230,9 +229,7 @@ define_class!(
                 entry.offered = true;
                 let url = response
                     .URL()
-                    .and_then(|url| url.absoluteString())
-                    .map(|url| url.to_string())
-                    .unwrap_or_else(|| entry.url.clone());
+                    .and_then(|url| url.absoluteString()).map_or_else(|| entry.url.clone(), |url| url.to_string());
                 entry.url = url;
                 entry.filename = web_download::file_name(&suggested.to_string());
                 let data_dir = self.ivars().state.data_dir.borrow().clone();
@@ -243,14 +240,14 @@ define_class!(
                     let entry = {
                         let mut active = self.ivars().state.active.borrow_mut();
                         active.get_mut(&key).map(|entry| {
-                            entry.path = path.clone();
+                            entry.path.clone_from(&path);
                             entry.clone()
                         })
                     };
                     if let Some(entry) = entry {
                         emit_download(&self.ivars().state.cx, &entry, "started", None, None, None);
                     }
-                    done.call((&*file_url as *const NSURL as *mut NSURL,));
+                    done.call(((&raw const *file_url).cast_mut(),));
                 }
                 Err(message) => {
                     log::warn!("mybro/webview download cannot start: {message}");
@@ -261,7 +258,7 @@ define_class!(
                             &entry,
                             "failed",
                             None,
-                            Some(message.clone()),
+                            Some(message),
                             None,
                         );
                     }
@@ -271,7 +268,7 @@ define_class!(
         }
 
         /// WebKit is following an HTTP redirect for the download. The
-        /// documented delegate contract answers a WKDownloadRedirectPolicy:
+        /// documented delegate contract answers a `WKDownloadRedirectPolicy`:
         /// Cancel = 0, Allow = 1. Keep downloads confined to web URLs; a
         /// redirect into a custom scheme must never escape this transport.
         #[unsafe(method(download:willPerformHTTPRedirection:newRequest:decisionHandler:))]
@@ -285,13 +282,12 @@ define_class!(
             let scheme = request
                 .URL()
                 .and_then(|url| url.scheme())
-                .map(|scheme| scheme.to_string().to_lowercase())
-                .unwrap_or_default();
+                .map_or_default(|scheme| scheme.to_string().to_lowercase());
             let allow = redirect_allows_scheme(&scheme);
             if !allow {
                 log::warn!("mybro/webview download redirect cancelled: target is not http/https");
             }
-            decide.call((if allow { 1 } else { 0 },));
+            decide.call((isize::from(allow),));
         }
 
         /// WebKit finished writing the file: report its size.
@@ -439,7 +435,7 @@ fn emit_download(
 }
 
 fn download_key(download: &WKDownload) -> usize {
-    download as *const WKDownload as usize
+    std::ptr::from_ref::<WKDownload>(download) as usize
 }
 
 #[cfg(test)]

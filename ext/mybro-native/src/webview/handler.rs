@@ -12,7 +12,7 @@ use nsh_core::{JsonValue, element::codes};
 use nsh_platform_apple::web_evaluation::Evaluations;
 use nsh_platform_macos::ComponentContext;
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Retained, Weak},
     runtime::{AnyObject, Bool},
 };
@@ -37,15 +37,15 @@ use super::permissions::{PermissionKind, SitePermissions};
 use super::vault::Vault;
 use super::webkit_runtime::{as_view, class, describe};
 use super::webkit_types::{
-    WKFrameInfoExt, WKNavigationAction, WKNavigationActionExt, WKNavigationResponse,
-    WKNavigationResponseExt, WKOpenPanelParameters, WKOpenPanelParametersExt, WKScriptMessage,
-    WKScriptMessageExt, WKSecurityOrigin, WKSecurityOriginExt,
+    WKFrameInfoExt as _, WKNavigationAction, WKNavigationActionExt, WKNavigationResponse,
+    WKNavigationResponseExt, WKOpenPanelParameters, WKOpenPanelParametersExt as _, WKScriptMessage,
+    WKScriptMessageExt, WKSecurityOrigin, WKSecurityOriginExt as _,
 };
 use super::{close_probe, dialogs, popup};
 use crate::extensions;
 
-/// The failing URL in an NSError's userInfo. Foundation usually stores an
-/// NSURL under NSURLErrorFailingURLErrorKey, but older producers can store
+/// The failing URL in an `NSError`'s userInfo. Foundation usually stores an
+/// NSURL under `NSURLErrorFailingURLErrorKey`, but older producers can store
 /// the URL string under the same key.
 fn error_failing_url(error: &AnyObject) -> Option<String> {
     // SAFETY: NSError/NSDictionary/NSURL getters, sent dynamically because the
@@ -73,7 +73,7 @@ fn error_failing_url(error: &AnyObject) -> Option<String> {
 
 /// The identity of a native object (a navigation) in a map.
 fn download_key(object: &AnyObject) -> usize {
-    object as *const AnyObject as usize
+    std::ptr::from_ref::<AnyObject>(object) as usize
 }
 
 pub(super) struct MyBroWebIvars {
@@ -171,7 +171,7 @@ define_class!(
             let (Some(owner), Some(sender)) = (owner, sender) else {
                 return;
             };
-            if !std::ptr::eq(&*owner, &*sender) {
+            if !std::ptr::eq(&raw const *owner, &raw const *sender) {
                 log::warn!("mybro/webview: ignored script message from an inherited popup bridge");
                 return;
             }
@@ -180,7 +180,7 @@ define_class!(
             // bridge body is therefore zeroized on drop even though only the
             // consumed vault path ever contains secret material; WebKit's own
             // page-side copy is necessarily outside native control.
-            let data = Zeroizing::new(body.map(|b| describe(&b)).unwrap_or_default());
+            let data = Zeroizing::new(body.map_or_default(|b| describe(&b)));
             // Page bridge messages are forgeable, so a mybro:open-tab post is
             // new-window creation just as much as window.open or target=_blank.
             // Count it in the same per-component budget before TypeScript can
@@ -243,20 +243,17 @@ define_class!(
             let scheme = url
                 .as_ref()
                 .and_then(|u| u.scheme())
-                .map(|s| s.to_string().to_lowercase())
-                .unwrap_or_default();
+                .map_or_default(|s| s.to_string().to_lowercase());
             let source_origin = action
                 .source_frame()
                 .and_then(|frame| frame.security_origin())
-                .map(|origin| geolocation::security_origin_string(&origin))
-                .unwrap_or_default();
+                .map_or_default(|origin| geolocation::security_origin_string(&origin));
             let modifiers = action.modifier_flags();
             let navigation_type = action.navigation_type();
             let (new_window, url) = (
                 frame.is_none(),
                 url.and_then(|u| u.absoluteString())
-                    .map(|s| s.to_string())
-                    .unwrap_or_default(),
+                    .map_or_default(|s| s.to_string()),
             );
             let open_in_new_tab = |cx: &ComponentContext| {
                 if !admit_window_creation(&self.ivars().window_creations) {
@@ -443,7 +440,7 @@ define_class!(
             };
             complete.call((
                 USE_CREDENTIAL,
-                &*credential as *const AnyObject as *mut AnyObject,
+                (&raw const *credential).cast_mut(),
             ));
         }
 
@@ -461,8 +458,7 @@ define_class!(
             // Full origins are the security boundary here: different schemes
             // or ports on one host must not inherit camera/microphone consent.
             let origin = WKSecurityOrigin::cast(origin)
-                .map(geolocation::security_origin_string)
-                .unwrap_or_default();
+                .map_or_default(geolocation::security_origin_string);
             let permission_kind = PermissionKind::Media(kind);
             if let Some(granted) = self
                 .ivars()
@@ -498,8 +494,7 @@ define_class!(
             decide: &block2::Block<dyn Fn(isize)>,
         ) {
             let origin = WKSecurityOrigin::cast(origin)
-                .map(geolocation::security_origin_string)
-                .unwrap_or_default();
+                .map_or_default(geolocation::security_origin_string);
             let decide = decide.copy();
             self.ivars().geolocation.request_webview_permission(
                 web,
@@ -588,7 +583,7 @@ define_class!(
                 web,
                 frame,
                 &prompt.to_string(),
-                &default_text.map(|text| text.to_string()).unwrap_or_default(),
+                &default_text.map_or_default(ToString::to_string),
                 complete,
             );
         }
@@ -678,7 +673,7 @@ define_class!(
             decide.call((if download {
                 2
             } else {
-                WKNavigationResponseExt::can_show_mime_type(response) as isize
+                isize::from(WKNavigationResponseExt::can_show_mime_type(response))
             },));
         }
 
@@ -812,8 +807,8 @@ impl MyBroWebHandler {
             media_capture: RefCell::new(MediaCaptureDeduper::default()),
             insecure_exceptions: RefCell::new(HashSet::new()),
             geolocation: Geolocation::new(site_permissions.clone(), cx.clone()),
-            notifications: WebNotifications::new(site_permissions.clone()),
-            vault: Vault::new(cx.clone()),
+            notifications: WebNotifications::new(site_permissions),
+            vault: Vault::new(cx),
             web: RefCell::new(None),
             shell_file_load: RefCell::new(None),
             shell_extension_load: RefCell::new(None),

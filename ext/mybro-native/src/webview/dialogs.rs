@@ -34,7 +34,7 @@ fn take_alert(key: usize) -> Option<Retained<NSAlert>> {
         let mut alerts = alerts.borrow_mut();
         let at = alerts
             .iter()
-            .position(|alert| &**alert as *const NSAlert as usize == key)?;
+            .position(|alert| &raw const **alert as usize == key)?;
         Some(alerts.remove(at))
     })
 }
@@ -100,7 +100,7 @@ fn present_with_test_button(
 ) {
     auto_dismiss_in_tests(alert, test_button);
     if let Some(window) = window(web) {
-        let key = &**alert as *const NSAlert as usize;
+        let key = &raw const **alert as usize;
         SHOWN_ALERTS.with(|alerts| alerts.borrow_mut().push(alert.clone()));
         let finish = RefCell::new(Some(finish));
         let done = block2::RcBlock::new(move |response: NSModalResponse| {
@@ -130,7 +130,7 @@ fn alert(message: &str, informative: &str) -> Retained<NSAlert> {
 const MAX_DIALOG_HOST_CHARS: usize = 160;
 const MAX_DIALOG_PAGE_TEXT_CHARS: usize = 1_000;
 
-fn unsafe_identity_char(c: char) -> bool {
+const fn unsafe_identity_char(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
@@ -231,7 +231,7 @@ fn dialog_texts(frame: &AnyObject, page_text: &str) -> (String, String) {
 /// `alert()`: one OK button; dismissal is the whole answer. Browser-owned
 /// host identity owns the message line; page-controlled text is only the
 /// informative body.
-pub fn java_script_alert(
+pub(super) fn java_script_alert(
     web: &AnyObject,
     frame: &AnyObject,
     message: &str,
@@ -247,7 +247,7 @@ pub fn java_script_alert(
 }
 
 /// `confirm()`: true for OK, false for Cancel or any other dismissal.
-pub fn java_script_confirm(
+pub(super) fn java_script_confirm(
     web: &AnyObject,
     frame: &AnyObject,
     message: &str,
@@ -266,7 +266,7 @@ pub fn java_script_confirm(
 }
 
 /// `prompt()`: the field's string for OK, `nil` for Cancel or dismissal.
-pub fn java_script_prompt(
+pub(super) fn java_script_prompt(
     web: &AnyObject,
     frame: &AnyObject,
     prompt: &str,
@@ -287,7 +287,7 @@ pub fn java_script_prompt(
     present(&view, web, move |response| {
         if response == NSAlertFirstButtonReturn {
             let value = field.stringValue();
-            completion.call((&*value as *const NSString as *mut NSString,));
+            completion.call(((&raw const *value).cast_mut(),));
         } else {
             completion.call((std::ptr::null_mut(),));
         }
@@ -297,7 +297,7 @@ pub fn java_script_prompt(
 /// `<input type="file">`: an application-modal open panel. Modal is enough
 /// here and keeps WebKit's completion synchronous; a page file input is rare
 /// and the panel itself runs the user's session.
-pub fn open_panel(
+pub(super) fn open_panel(
     multiple: bool,
     folders: bool,
     completion: &block2::Block<dyn Fn(*mut NSArray<NSURL>)>,
@@ -309,7 +309,7 @@ pub fn open_panel(
     panel.setCanChooseFiles(true);
     if panel.runModal() == NSModalResponseOK {
         let urls = panel.URLs();
-        completion.call((&*urls as *const NSArray<NSURL> as *mut NSArray<NSURL>,));
+        completion.call(((&raw const *urls).cast_mut(),));
     } else {
         completion.call((std::ptr::null_mut(),));
     }
@@ -317,7 +317,7 @@ pub fn open_panel(
 
 /// A getUserMedia permission prompt. The caller owns any memory and the
 /// WebKit decision callback; this function reports only the user's choice.
-pub fn media_permission(
+pub(super) fn media_permission(
     web: &AnyObject,
     origin: &str,
     kind: isize,
@@ -367,14 +367,11 @@ fn origin_permission(
     // Real users always choose. The automated harness can mark one loopback
     // origin as a deny probe; the variable is inert unless the existing
     // debug-only MYBRO_WEBVIEW_TEST_DIALOGS auto-dismissal is also enabled.
-    let test_button = if capability == "notifications"
-        && std::env::var("MYBRO_WEBVIEW_TEST_NOTIFICATION_DENY_ORIGINS")
-            .is_ok_and(|origins| origins.split(',').any(|candidate| candidate == origin))
-    {
-        1
-    } else {
-        0
-    };
+    let test_button = usize::from(
+        capability == "notifications"
+            && std::env::var("MYBRO_WEBVIEW_TEST_NOTIFICATION_DENY_ORIGINS")
+                .is_ok_and(|origins| origins.split(',').any(|candidate| candidate == origin)),
+    );
     present_with_test_button(&view, web, Some(test_button), move |response| {
         finish(response == NSAlertFirstButtonReturn);
     });
@@ -382,14 +379,22 @@ fn origin_permission(
 
 /// A page geolocation permission prompt. The completion resumes or denies
 /// the queued CoreLocation requests.
-pub fn geolocation_permission(web: &AnyObject, origin: &str, finish: impl Fn(bool) + 'static) {
+pub(super) fn geolocation_permission(
+    web: &AnyObject,
+    origin: &str,
+    finish: impl Fn(bool) + 'static,
+) {
     origin_permission(web, origin, "location", finish);
 }
 
 /// A page notification permission prompt. The completion resolves the shim's
 /// permission promise and unblocks no platform API by itself: host posting is
 /// a separate browser-shell operation.
-pub fn notification_permission(web: &AnyObject, origin: &str, finish: impl Fn(bool) + 'static) {
+pub(super) fn notification_permission(
+    web: &AnyObject,
+    origin: &str,
+    finish: impl Fn(bool) + 'static,
+) {
     origin_permission(web, origin, "notifications", finish);
 }
 

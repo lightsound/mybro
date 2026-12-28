@@ -38,7 +38,7 @@ const COMPLETION_TIMEOUT_SECONDS: i64 = 10;
 /// `browserCreationToken` prop; only the webview carrying it completes the
 /// parked WebKit completion.
 #[derive(Clone, Debug, JsObject)]
-pub struct OpenNewTabRequest {
+pub(crate) struct OpenNewTabRequest {
     pub token: String,
     pub url: Option<String>,
     pub active: bool,
@@ -60,7 +60,9 @@ static CHANNEL: Mutex<Channel> = Mutex::new(Channel {
 });
 
 fn channel() -> std::sync::MutexGuard<'static, Channel> {
-    CHANNEL.lock().unwrap_or_else(|e| e.into_inner())
+    CHANNEL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Whether the shell has registered its listener. Read on the main thread
@@ -120,9 +122,7 @@ pub(super) fn open_new_tab(
         // uniqueIdentifier its documented NSString property.
         msg_send![context, uniqueIdentifier]
     };
-    let extension_id = extension_id
-        .map(|id| id.to_string())
-        .unwrap_or_else(|| "unknown".to_owned());
+    let extension_id = extension_id.map_or_else(|| "unknown".to_owned(), |id| id.to_string());
 
     if !LISTENER_PRESENT.load(Ordering::Acquire) {
         // No shell listener can ever answer this request (startup race or
@@ -132,16 +132,10 @@ pub(super) fn open_new_tab(
         return;
     }
 
-    let token = match random_uuid() {
-        Ok(token) => token,
-        Err(_) => {
-            let error = open_new_tab_error();
-            completion.call((
-                std::ptr::null_mut(),
-                &*error as *const NSError as *mut AnyObject,
-            ));
-            return;
-        }
+    let Ok(token) = random_uuid() else {
+        let error = open_new_tab_error();
+        completion.call((std::ptr::null_mut(), &raw const *error as *mut AnyObject));
+        return;
     };
 
     let parked = completion.copy();
@@ -191,10 +185,9 @@ fn arm_timeout(token: String) {
             "phase": "timeout",
         }));
         let error = open_new_tab_error();
-        parked.completion.call((
-            std::ptr::null_mut(),
-            &*error as *const NSError as *mut AnyObject,
-        ));
+        parked
+            .completion
+            .call((std::ptr::null_mut(), &raw const *error as *mut AnyObject));
     });
 }
 

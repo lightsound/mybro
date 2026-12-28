@@ -56,9 +56,9 @@ pub(crate) fn class(name: &CStr) -> Option<&'static AnyClass> {
 /// # Safety
 ///
 /// `object` must be an `NSView`.
-pub(super) unsafe fn as_view(object: &AnyObject) -> &NSView {
+pub(super) const unsafe fn as_view(object: &AnyObject) -> &NSView {
     // SAFETY: the caller's guarantee.
-    unsafe { &*(object as *const AnyObject as *const NSView) }
+    unsafe { &*std::ptr::from_ref::<AnyObject>(object).cast::<NSView>() }
 }
 
 pub(super) fn describe(object: &AnyObject) -> String {
@@ -67,7 +67,7 @@ pub(super) fn describe(object: &AnyObject) -> String {
     description.to_string()
 }
 
-/// Makes a WKWebView transparent through the long-standing private KVC key
+/// Makes a `WKWebView` transparent through the long-standing private KVC key
 /// `drawsBackground`.
 ///
 /// This is a deliberate, documented exception to mybro's documented-only
@@ -78,7 +78,7 @@ pub(super) fn describe(object: &AnyObject) -> String {
 /// underscored private property `_drawsBackground`, not as public selectors.
 /// That property's presence is therefore used only as a forward-compatibility
 /// guard: if WebKit removes the implementation, skip transparency instead of
-/// raising NSUnknownKeyException. The residual risk that the property remains
+/// raising `NSUnknownKeyException`. The residual risk that the property remains
 /// but KVC lookup semantics change is accepted with the upstream exception.
 pub(crate) fn set_draws_background_transparent(web: &AnyObject) {
     let available = class(c"WKWebView").is_some_and(|cls| {

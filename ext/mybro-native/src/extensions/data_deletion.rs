@@ -7,8 +7,8 @@ use objc2_foundation::NSArray;
 use super::{
     EXTENSION_RUNTIME, run_on_main,
     webkit_types::{
-        WKWebExtensionController, WKWebExtensionControllerExt, WKWebExtensionDataRecord,
-        WKWebExtensionDataRecordExt,
+        WKWebExtensionController, WKWebExtensionControllerExt as _, WKWebExtensionDataRecord,
+        WKWebExtensionDataRecordExt as _,
     },
 };
 
@@ -45,7 +45,7 @@ pub(super) fn remove_extension_data(id: &str) -> Result<String, String> {
                     let mut matching: Vec<Retained<WKWebExtensionDataRecord>> = Vec::new();
                     let mut bytes = 0usize;
                     let mut type_names = Vec::new();
-                    for record in records.iter() {
+                    for record in &records {
                         if record
                             .unique_identifier()
                             .is_none_or(|unique| unique.to_string() != wanted)
@@ -54,7 +54,7 @@ pub(super) fn remove_extension_data(id: &str) -> Result<String, String> {
                         }
                         bytes = bytes.saturating_add(record.total_size_in_bytes());
                         if let Some(contained) = record.contained_data_types() {
-                            for data_type in contained.iter() {
+                            for data_type in &contained {
                                 type_names.push(data_type.to_string());
                             }
                         }

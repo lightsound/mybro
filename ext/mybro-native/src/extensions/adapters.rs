@@ -4,7 +4,7 @@ use std::{
 };
 
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Retained, Weak},
     runtime::{AnyObject, Bool},
 };
@@ -68,7 +68,7 @@ impl TabRegistry {
         self.active
             .borrow()
             .load()
-            .is_some_and(|active| std::ptr::eq(&*active, tab))
+            .is_some_and(|active| std::ptr::eq(&raw const *active, tab))
     }
 
     /// Clears `tab` as the active adapter, returning whether it was active.
@@ -83,7 +83,7 @@ impl TabRegistry {
     pub(super) fn position(&self, needle: &MyBroExtensionTab) -> usize {
         self.ordered_tabs()
             .iter()
-            .position(|tab| std::ptr::eq(&**tab, needle))
+            .position(|tab| std::ptr::eq(&raw const **tab, needle))
             .unwrap_or(usize::MAX)
     }
 
@@ -99,12 +99,12 @@ impl TabRegistry {
         self.tabs.borrow_mut().retain(|candidate| {
             candidate
                 .load()
-                .is_none_or(|live| !std::ptr::eq(&*live, &**tab))
+                .is_none_or(|live| !std::ptr::eq(&raw const *live, &raw const **tab))
         });
     }
 }
 
-pub struct MyBroExtensionWindowIvars {
+pub(crate) struct MyBroExtensionWindowIvars {
     pub(super) registry: Rc<TabRegistry>,
 }
 
@@ -161,7 +161,7 @@ impl MyBroExtensionWindow {
     }
 }
 
-pub struct MyBroExtensionTabIvars {
+pub(crate) struct MyBroExtensionTabIvars {
     pub(super) web: Weak<AnyObject>,
     pub(super) window: Retained<MyBroExtensionWindow>,
     pub(super) registry: Rc<TabRegistry>,
@@ -233,7 +233,7 @@ define_class!(
                 self.ivars()
                     .registry
                     .active_tab()
-                    .is_some_and(|active| std::ptr::eq(&*active, self)),
+                    .is_some_and(|active| std::ptr::eq(&raw const *active, self)),
             )
         }
 
@@ -334,7 +334,7 @@ impl MyBroExtensionTab {
     }
 }
 
-pub struct MyBroExtensionControllerDelegateIvars {
+pub(crate) struct MyBroExtensionControllerDelegateIvars {
     pub(super) window: Weak<MyBroExtensionWindow>,
 }
 
@@ -473,7 +473,7 @@ pub(super) trait WKWebExtensionControllerAdapterExt {
     fn did_move_tab(&self, tab: &MyBroExtensionTab, from: usize, window: &MyBroExtensionWindow);
 
     /// The documented `didChangeTabProperties:forTab:` lifecycle broadcast;
-    /// `properties` is the NSUInteger bitmask from WKWebExtensionTab.h.
+    /// `properties` is the `NSUInteger` bitmask from WKWebExtensionTab.h.
     fn did_change_tab_properties(&self, properties: usize, tab: &MyBroExtensionTab);
 }
 
@@ -572,7 +572,7 @@ pub(super) trait WKWebExtensionContextAdapterExt {
     fn did_activate_tab(&self, tab: &MyBroExtensionTab, previous: Option<&MyBroExtensionTab>);
 
     /// The documented `didChangeTabProperties:forTab:` per-context lifecycle
-    /// method; `properties` is the NSUInteger bitmask from
+    /// method; `properties` is the `NSUInteger` bitmask from
     /// WKWebExtensionTab.h.
     fn did_change_tab_properties(&self, properties: usize, tab: &MyBroExtensionTab);
 }
@@ -641,7 +641,7 @@ mod tests {
 
     #[test]
     fn controller_delegate_exposes_the_native_messaging_selectors() {
-        use objc2::ClassType;
+        use objc2::ClassType as _;
         let class = MyBroExtensionControllerDelegate::class();
         for selector in [
             sel!(webExtensionController:connectUsingMessagePort:forExtensionContext:completionHandler:),
@@ -649,8 +649,7 @@ mod tests {
         ] {
             // SAFETY: instancesRespondToSelector: is a documented NSObject
             // class method; the class object outlives the test.
-            let responds: objc2::runtime::Bool =
-                unsafe { msg_send![class, instancesRespondToSelector: selector] };
+            let responds: Bool = unsafe { msg_send![class, instancesRespondToSelector: selector] };
             assert!(responds.as_bool(), "missing selector {selector:?}");
         }
     }

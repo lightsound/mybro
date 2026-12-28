@@ -78,3 +78,157 @@ objc2-local-authentication = { version = "0.3.2", default-features = false, feat
 regex = "1.13.2"
 rand = "=0.10.5"
 tempfile = "3.27.0"
+
+# Lints: everything rustc and clippy offer that can hold together, as warnings.
+# scripts/verify.sh rust-clippy turns warnings into errors, so each one gates.
+# No lint is silenced in the source; see docs/agent/verification.md.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+unused_lifetimes = "warn"
+single_use_lifetimes = "warn"
+redundant_lifetimes = "warn"
+redundant_imports = "warn"
+trivial_numeric_casts = "warn"
+missing_debug_implementations = "warn"
+missing_copy_implementations = "warn"
+unused_import_braces = "warn"
+unused_macro_rules = "warn"
+unused_extern_crates = "warn"
+explicit_outlives_requirements = "warn"
+meta_variable_misuse = "warn"
+macro_use_extern_crate = "warn"
+variant_size_differences = "warn"
+ambiguous_negative_literals = "warn"
+closure_returning_async_block = "warn"
+impl_trait_redundant_captures = "warn"
+non_ascii_idents = "warn"
+unit_bindings = "warn"
+elided_lifetimes_in_paths = "warn"
+keyword_idents = { level = "warn", priority = -1 }
+
+# Not clean yet: the count is the number of places still to fix. Fix them,
+# then move the line up. Never add a line here.
+ffi_unwind_calls = "allow" # 4
+trivial_casts = "allow" # 6
+unnameable_types = "allow" # 3
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+
+# Off for good, each for the reason given.
+# Asks for `pub` where rustc's unreachable_pub, on above, asks for `pub(crate)`.
+redundant_pub_crate = "allow"
+# Rewrites `if let ... else` into closures passed to map_or_else, which is
+# harder to read than what it replaces.
+option_if_let_else = "allow"
+# Asks for `f();` inside a block where semicolon_outside_block, on below, asks
+# for `{ f() };`. msg_send! also needs the block's tail to infer its return type.
+semicolon_if_nothing_returned = "allow"
+# The duplicates are transitive (base64, bitflags, syn and others): only the
+# crates that pull them in can remove them.
+multiple_crate_versions = "allow"
+
+# From the restriction group. Clippy does not allow turning the whole group on:
+# it holds lints that contradict each other (implicit_return and
+# needless_return) and lints against ordinary Rust (question_mark_used).
+# Three ways of discarding a result are deliberately left out as a set:
+# rustc's unused_results and let_underscore_drop, and let_underscore_must_use.
+# Together they forbid `let _ = sender.send(..)`, the one sanctioned way.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+as_underscore = "warn"
+assertions_on_result_states = "warn"
+cfg_not_test = "warn"
+dbg_macro = "warn"
+deref_by_slicing = "warn"
+empty_drop = "warn"
+empty_enum_variants_with_brackets = "warn"
+empty_structs_with_brackets = "warn"
+error_impl_error = "warn"
+exit = "warn"
+fn_to_numeric_cast_any = "warn"
+get_unwrap = "warn"
+lossy_float_literal = "warn"
+mem_forget = "warn"
+mixed_read_write_in_expression = "warn"
+mod_module_files = "warn"
+mutex_atomic = "warn"
+needless_raw_strings = "warn"
+panic = "warn"
+panic_in_result_fn = "warn"
+pathbuf_init_then_push = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+redundant_type_annotations = "warn"
+renamed_function_params = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+return_and_then = "warn"
+same_name_method = "warn"
+semicolon_outside_block = "warn"
+str_to_string = "warn"
+string_lit_chars_any = "warn"
+suspicious_xor_used_as_pow = "warn"
+tests_outside_test_module = "warn"
+todo = "warn"
+try_err = "warn"
+unimplemented = "warn"
+unnecessary_safety_doc = "warn"
+unnecessary_self_imports = "warn"
+unneeded_field_pattern = "warn"
+unused_result_ok = "warn"
+unused_trait_names = "warn"
+verbose_file_reads = "warn"
+
+# Not clean yet: the count is the number of places still to fix. Fix them,
+# then delete the line (pedantic, nursery) or set it to "warn" (restriction).
+# Never add a line here.
+multiple_unsafe_ops_per_block = "allow" # 62
+expect_used = "allow" # 38
+undocumented_unsafe_blocks = "allow" # 31
+needless_pass_by_value = "allow" # 29
+cast_possible_truncation = "allow" # 26
+indexing_slicing = "allow" # 24
+map_err_ignore = "allow" # 22
+string_slice = "allow" # 20
+unused_async = "allow" # 19
+clone_on_ref_ptr = "allow" # 18
+unused_async_trait_impl = "allow" # 18
+too_many_lines = "allow" # 12
+unnecessary_safety_comment = "allow" # 8
+create_dir = "allow" # 5
+format_collect = "allow" # 5
+items_after_statements = "allow" # 5
+print_stderr = "allow" # 5
+cast_precision_loss = "allow" # 3
+float_cmp_const = "allow" # 3
+missing_errors_doc = "allow" # 3
+print_stdout = "allow" # 3
+too_long_first_doc_paragraph = "allow" # 3
+wildcard_enum_match_arm = "allow" # 3
+case_sensitive_file_extension_comparisons = "allow" # 2
+cast_possible_wrap = "allow" # 2
+cast_sign_loss = "allow" # 2
+filetype_is_file = "allow" # 2
+format_push_string = "allow" # 2
+if_then_some_else_none = "allow" # 2
+multiple_inherent_impl = "allow" # 2
+non_send_fields_in_send_ty = "allow" # 2
+struct_excessive_bools = "allow" # 2
+unreachable = "allow" # 2
+use_debug = "allow" # 2
+branches_sharing_code = "allow" # 1
+future_not_send = "allow" # 1
+infinite_loop = "allow" # 1
+large_stack_arrays = "allow" # 1
+match_same_arms = "allow" # 1
+missing_panics_doc = "allow" # 1
+option_option = "allow" # 1
+ref_option = "allow" # 1
+significant_drop_tightening = "allow" # 1
+unnecessary_wraps = "allow" # 1
+unwrap_used = "allow" # 1

@@ -1,6 +1,6 @@
 //! `chrome.notifications` backing: creation, state and press routing. WebKit
 //! knows the permission but no namespace (probe-measured absence, annex M0),
-//! so the browser owns the surface. Posting talks to UNUserNotificationCenter
+//! so the browser owns the surface. Posting talks to `UNUserNotificationCenter`
 //! directly — not through NSH's `show_notification`, whose ambient pipeline
 //! only runs inside the engine's entered runtime, which WebKit delegate
 //! callbacks never are — and the notifications are deliberately unmarked, so
@@ -52,7 +52,7 @@ thread_local! {
     static ASKED_PERMISSION: RefCell<bool> = const { RefCell::new(false) };
 }
 
-/// UserNotifications is not linked — the classes only exist once the
+/// `UserNotifications` is not linked — the classes only exist once the
 /// framework is loaded, which the platform backend does for its own posting
 /// but nothing guarantees for ours. Loading is idempotent and the handle is
 /// never closed, matching the platform's own shape.
@@ -341,24 +341,22 @@ pub(super) fn inject_test_press(center_id: &str) -> bool {
 pub(super) async fn delivered_ids() -> Result<String, String> {
     use std::sync::mpsc;
     let (tx, rx) = mpsc::channel::<Vec<String>>();
-    let done = block2::RcBlock::new(
-        move |notifications: *mut objc2_foundation::NSArray<AnyObject>| {
-            let mut ids = Vec::new();
-            // SAFETY: the array the framework passes, or nil.
-            if let Some(notifications) = unsafe { notifications.as_ref() } {
-                for notification in notifications.iter() {
-                    // SAFETY: documented properties of a delivered notification's
-                    // request.
-                    unsafe {
-                        let request: Retained<AnyObject> = msg_send![&*notification, request];
-                        let id: Retained<NSString> = msg_send![&*request, identifier];
-                        ids.push(id.to_string());
-                    }
+    let done = RcBlock::new(move |notifications: *mut NSArray<AnyObject>| {
+        let mut ids = Vec::new();
+        // SAFETY: the array the framework passes, or nil.
+        if let Some(notifications) = unsafe { notifications.as_ref() } {
+            for notification in notifications {
+                // SAFETY: documented properties of a delivered notification's
+                // request.
+                unsafe {
+                    let request: Retained<AnyObject> = msg_send![&*notification, request];
+                    let id: Retained<NSString> = msg_send![&*request, identifier];
+                    ids.push(id.to_string());
                 }
             }
-            let _ = tx.send(ids);
-        },
-    );
+        }
+        let _ = tx.send(ids);
+    });
     let queried = center().map(|center| {
         // SAFETY: a documented method and its block's signature.
         unsafe {

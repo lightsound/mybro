@@ -16,7 +16,7 @@ use std::{
 
 use nsh_platform_macos::ComponentContext;
 use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    ClassType as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Allocated, Retained, Weak},
     runtime::{AnyClass, AnyObject, Bool},
 };
@@ -35,7 +35,7 @@ use super::navigation_policy::{
     main_frame_response_target, popup_response_decision,
 };
 use super::webkit_types::{
-    WKFrameInfoExt, WKNavigationAction, WKNavigationActionExt, WKNavigationResponse,
+    WKFrameInfoExt as _, WKNavigationAction, WKNavigationActionExt, WKNavigationResponse,
     WKNavigationResponseExt, WKWindowFeatures, WKWindowFeaturesExt,
 };
 use super::{as_view, class, close_probe, web_url, webkit};
@@ -75,7 +75,7 @@ struct PopupState {
 /// class's address keeps it distinct from observations WebKit or a superclass
 /// makes, and from the tab webview observer's context.
 fn popup_kvo_context() -> *mut c_void {
-    MyBroPopupObserver::class() as *const AnyClass as *mut c_void
+    std::ptr::from_ref::<AnyClass>(MyBroPopupObserver::class()) as *mut c_void
 }
 
 struct MyBroPopupObserverIvars {
@@ -86,7 +86,7 @@ struct MyBroPopupObserverIvars {
 
 define_class!(
     /// Old-style KVO observer for the documented `title` property of a popup
-    /// WKWebView. The popup window title is the only chrome state v1 tracks.
+    /// `WKWebView`. The popup window title is the only chrome state v1 tracks.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = MyBroPopupObserverIvars]
@@ -207,14 +207,12 @@ define_class!(
             let scheme = url
                 .as_ref()
                 .and_then(|u| u.scheme())
-                .map(|s| s.to_string().to_lowercase())
-                .unwrap_or_default();
+                .map_or_default(|s| s.to_string().to_lowercase());
             let navigation_type = action.navigation_type();
             let new_window = frame.is_none();
             let url = url
                 .and_then(|u| u.absoluteString())
-                .map(|s| s.to_string())
-                .unwrap_or_default();
+                .map_or_default(|s| s.to_string());
             if !matches!(scheme.as_str(), "http" | "https" | "about" | "data" | "blob" | "file")
                 && !scheme.is_empty()
             {
@@ -320,11 +318,7 @@ define_class!(
             }
             // WKNavigationResponsePolicyCancel = 0, Allow = 1. Policy value 2
             // (Download) is intentionally never produced in a popup.
-            decide.call((if decision == PopupResponseDecision::Allow {
-                1isize
-            } else {
-                0isize
-            },));
+            decide.call((isize::from(decision == PopupResponseDecision::Allow),));
         }
 
         /// Nested `window.open` receives the same real-popup treatment.
@@ -418,7 +412,7 @@ define_class!(
                 web,
                 frame,
                 &prompt.to_string(),
-                &default_text.map(|text| text.to_string()).unwrap_or_default(),
+                &default_text.map_or_default(ToString::to_string),
                 complete,
             );
         }
@@ -452,7 +446,7 @@ define_class!(
             }
         }
 
-        /// The red close button arrives here through NSWindow's delegate.
+        /// The red close button arrives here through `NSWindow`'s delegate.
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: &AnyObject) {
             teardown(self.ivars().id, false);
@@ -492,14 +486,14 @@ impl MyBroPopupHandler {
     fn title_changed(&self, web: &AnyObject) {
         // SAFETY: WKWebView's documented title getter.
         let title: Option<Retained<NSString>> = unsafe { msg_send![web, title] };
-        let title = title.map(|title| title.to_string()).unwrap_or_default();
+        let title = title.map_or_default(|title| title.to_string());
         {
             let mut last = self.ivars().last_title.borrow_mut();
             if last.as_deref() == Some(title.as_str()) {
                 return;
             }
-            *last = Some(title.clone());
-        }
+            *last = Some(title.clone())
+        };
         set_window_title(self.ivars().id, &title);
         emit_popup_event(
             &self.ivars().events,
@@ -520,8 +514,7 @@ pub(super) fn action_url(action: &AnyObject) -> String {
     WKNavigationActionExt::request(action)
         .URL()
         .and_then(|u| u.absoluteString())
-        .map(|s| s.to_string())
-        .unwrap_or_default()
+        .map_or_default(|s| s.to_string())
 }
 
 fn popup_count() -> usize {
@@ -572,7 +565,7 @@ fn set_window_title(id: usize, title: &str) {
     });
 }
 
-/// The finite double of a nullable NSNumber property of WKWindowFeatures:
+/// The finite double of a nullable `NSNumber` property of `WKWindowFeatures`:
 /// nil, a non-NSNumber object and a NaN or infinite value all read as
 /// missing.
 fn finite_feature_number(object: Option<Retained<AnyObject>>) -> Option<f64> {
@@ -813,8 +806,8 @@ pub(super) fn create(
     unsafe {
         let _: () = msg_send![&web, setNavigationDelegate: &**handler];
         let _: () = msg_send![&web, setUIDelegate: &**handler];
-        set_popup_observation(&web, &observer, true);
-    }
+        set_popup_observation(&web, &observer, true)
+    };
 
     let container = NSView::new(mtm);
     container.setFrame(web_frame);
@@ -826,8 +819,8 @@ pub(super) fn create(
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
-        container.addSubview(view);
-    }
+        container.addSubview(view)
+    };
 
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
@@ -970,14 +963,12 @@ fn request_close(id: usize) {
     close_probe::run_probe(&web, move |verdict| {
         close_probe_resolved(id, token, verdict)
     });
-    dispatch2::DispatchQueue::main()
-        .after(
-            dispatch2::DispatchTime::NOW.time(CLOSE_TIMEOUT_NS),
-            move || {
-                close_timed_out(id, token);
-            },
-        )
-        .ok();
+    let _ = dispatch2::DispatchQueue::main().after(
+        dispatch2::DispatchTime::NOW.time(CLOSE_TIMEOUT_NS),
+        move || {
+            close_timed_out(id, token);
+        },
+    );
 }
 
 /// A late probe answer is meaningful only while its token still owns the
@@ -1022,10 +1013,7 @@ fn opener_restore_parts(id: usize) -> (bool, Option<Retained<NSWindow>>) {
         };
         (
             state.window.isKeyWindow() || state.handler.ivars().restore_opener_on_close.get(),
-            state
-                .opener_window
-                .as_ref()
-                .and_then(|opener| opener.load()),
+            state.opener_window.as_ref().and_then(Weak::load),
         )
     })
 }
@@ -1149,7 +1137,7 @@ pub(super) fn answer_close(id: usize, leave: bool) -> bool {
         if buttons.is_null() {
             return false;
         }
-        let index: usize = if leave { 1 } else { 0 };
+        let index: usize = usize::from(leave);
         let button: *mut AnyObject = msg_send![buttons, objectAtIndex: index];
         if button.is_null() {
             return false;

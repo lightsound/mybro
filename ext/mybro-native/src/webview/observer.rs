@@ -5,7 +5,7 @@
 use std::ffi::c_void;
 
 use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    ClassType as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Retained, Weak},
     runtime::{AnyClass, AnyObject},
     sel,
@@ -19,7 +19,7 @@ use super::navigation_state::web_loading;
 /// The context of mybro's own KVO registrations. Using this observer class's
 /// address keeps it distinct from observations a superclass or WebKit makes.
 fn mybro_kvo_context() -> *mut c_void {
-    MyBroWebObserver::class() as *const AnyClass as *mut c_void
+    std::ptr::from_ref::<AnyClass>(MyBroWebObserver::class()) as *mut c_void
 }
 
 pub(super) struct MyBroWebObserverIvars {
@@ -32,7 +32,7 @@ pub(super) struct MyBroWebObserverIvars {
 define_class!(
     /// Old-style KVO observer for the documented `URL`, `title`,
     /// `estimatedProgress`, `cameraCaptureState` and `microphoneCaptureState`
-    /// properties of the component's WKWebView.
+    /// properties of the component's `WKWebView`.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = MyBroWebObserverIvars]
@@ -68,7 +68,7 @@ define_class!(
             let Some(handler) = self.ivars().handler.load() else {
                 return;
             };
-            match key_path.map(|path| path.to_string()).as_deref() {
+            match key_path.map(ToString::to_string).as_deref() {
                 Some("estimatedProgress") => handler.emit_progress(web),
                 Some("cameraCaptureState" | "microphoneCaptureState") => {
                     handler.emit_media_capture(web);
@@ -92,7 +92,7 @@ impl MyBroWebObserver {
     }
 }
 
-/// Registers or removes old-style KVO for the WKWebView properties WebKit
+/// Registers or removes old-style KVO for the `WKWebView` properties WebKit
 /// documents as KVO-compliant and relevant here: `URL`, `title`,
 /// `estimatedProgress`, and — when the object implements them —
 /// `cameraCaptureState` and `microphoneCaptureState`.

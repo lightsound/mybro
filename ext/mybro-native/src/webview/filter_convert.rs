@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 /// Bumped whenever conversion logic changes; part of the compiled-list
 /// fingerprint so stale WebKit store entries are never reused. Must stay in
-/// sync with CONVERTER_VERSION_TS in src/contentblocking-update.ts — the two
+/// sync with `CONVERTER_VERSION_TS` in src/contentblocking-update.ts — the two
 /// languages validate each other's fingerprints.
 pub(crate) const CONVERTER_VERSION: &str = "cv2";
 
@@ -36,7 +36,7 @@ pub(crate) const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Output rule cap. WebKit's documented ceiling is 150 000 compiled rules;
 /// 75 000 leaves headroom for compile memory and for the exception block
-/// while covering EasyPrivacy's domain-anchor bulk without truncation.
+/// while covering `EasyPrivacy`'s domain-anchor bulk without truncation.
 pub(crate) const MAX_OUTPUT_RULES: usize = 75_000;
 
 /// Largest single filter line accepted; longer lines are malformed input.
@@ -176,7 +176,7 @@ struct Candidate {
     order: usize,
 }
 
-fn is_regex_meta(c: char) -> bool {
+const fn is_regex_meta(c: char) -> bool {
     matches!(
         c,
         '.' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '\\' | '$'
@@ -223,7 +223,7 @@ struct PatternShape {
 /// Converts the pattern part (before any `$options`) into one or two WebKit
 /// `url-filter` regexes. Returns the skip reason on failure.
 fn convert_pattern(raw: &str) -> Result<PatternShape, &'static str> {
-    if raw.is_empty() || !raw.is_ascii() || raw.chars().any(|c| c.is_control()) {
+    if raw.is_empty() || !raw.is_ascii() || raw.chars().any(char::is_control) {
         return Err("invalid-pattern");
     }
     let mut rest = raw;
@@ -237,14 +237,14 @@ fn convert_pattern(raw: &str) -> Result<PatternShape, &'static str> {
         domain_anchor = true;
         // Scheme, optional userinfo, optional subdomains: the same shape the
         // bundled v1 rules use. `([^/]*\.)?` covers any depth of subdomains.
-        prefix = "^[a-z][a-z0-9+.-]*://([^/]*@)?([^/]*\\.)?".to_owned();
+        "^[a-z][a-z0-9+.-]*://([^/]*@)?([^/]*\\.)?".clone_into(&mut prefix);
         rest = stripped;
     } else if let Some(stripped) = rest.strip_prefix('|') {
         if stripped.is_empty() {
             return Err("invalid-pattern");
         }
         start_anchor = true;
-        prefix = "^".to_owned();
+        "^".clone_into(&mut prefix);
         rest = stripped;
     }
     let mut right_anchor = false;
@@ -1264,13 +1264,13 @@ mod tests {
                 "{raw:?}"
             );
         }
-        assert!(convert_pattern("/track").is_ok());
+        convert_pattern("/track").unwrap();
     }
 
     #[test]
     fn broadness_floor_counts_exactly_four_alphanumerics() {
         assert!(matches!(convert_pattern("abc"), Err("too-broad")));
-        assert!(convert_pattern("abcd").is_ok());
+        convert_pattern("abcd").unwrap();
     }
 
     #[test]
@@ -1451,7 +1451,7 @@ mod tests {
         let mut source = String::from("[Adblock Plus 1.1]\n!");
         source.push_str(&"x".repeat(MAX_SOURCE_BYTES - source.len()));
         assert_eq!(source.len(), MAX_SOURCE_BYTES);
-        assert!(convert_filter_list(&source).is_ok());
+        convert_filter_list(&source).unwrap();
 
         source.push('x');
         assert_eq!(

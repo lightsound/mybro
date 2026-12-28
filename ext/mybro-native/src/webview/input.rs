@@ -23,8 +23,8 @@ enum WebInput {
 fn parse(input: &JsonValue) -> Option<WebInput> {
     match input.get("type").and_then(|kind| kind.as_str()) {
         Some("click") => Some(WebInput::Click {
-            x: input.get("x").and_then(|x| x.as_f64())?,
-            y: input.get("y").and_then(|y| y.as_f64())?,
+            x: input.get("x").and_then(JsonValue::as_f64)?,
+            y: input.get("y").and_then(JsonValue::as_f64)?,
         }),
         Some("text") => input
             .get("text")
@@ -48,7 +48,7 @@ fn parse(input: &JsonValue) -> Option<WebInput> {
 
 /// `sendInput()`: events made as AppKit makes the user's and handed to the
 /// web view, so the page sees them trusted, which injected scripts cannot do.
-pub fn send_input(web: &AnyObject, input_json: &JsonValue) {
+pub(super) fn send_input(web: &AnyObject, input_json: &JsonValue) {
     let Some(input) = parse(input_json) else {
         log::warn!("mybro/webview: invalid sendInput arguments");
         return;

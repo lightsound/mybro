@@ -8,9 +8,9 @@
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::Write as _;
 #[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -19,28 +19,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::ext_package::{self, ManifestPolicy};
 
-pub const STORE_FORMAT_VERSION: u32 = 1;
+pub(crate) const STORE_FORMAT_VERSION: u32 = 1;
 
 /// One file excluded from the installed tree after inspection, disclosed in
 /// consent: the publisher-signed hash binds the original bytes, this list is
 /// exactly the delta.
-#[derive(Clone, Debug, PartialEq, JsObject)]
-pub struct ExcludedFile {
+#[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+pub(crate) struct ExcludedFile {
     pub path: String,
     pub bytes: u64,
 }
 
 /// Chrome-compat-only inspection facts. Presence of this field IS the route
 /// marker: scoped inspections never carry it.
-#[derive(Clone, Debug, PartialEq, JsObject)]
-pub struct ChromeInspection {
+#[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+pub(crate) struct ChromeInspection {
     /// CRX-verified Chrome extension id, 32 letters a-p.
     pub chrome_id: String,
     /// SHA-256 hex of the publisher-signed zip payload consent binds.
     pub zip_sha256: String,
     /// Sourcemap files excluded after inspection.
     pub exclusions: Vec<ExcludedFile>,
-    /// Normalization disclosures (file-scheme strips, <all_urls> rewrites,
+    /// Normalization disclosures (file-scheme strips, <`all_urls`> rewrites,
     /// update endpoint removal).
     pub disclosures: Vec<String>,
     /// Human-readable web-accessible-resource exposure summary lines.
@@ -51,7 +51,7 @@ pub struct ChromeInspection {
 /// later install consumes this copy and never silently re-reads the user's
 /// original path.
 #[derive(Clone, Debug, PartialEq, JsObject)]
-pub struct InspectedExtension {
+pub(crate) struct InspectedExtension {
     /// Chrome-compat route facts; absent on the scoped route.
     #[prop(skip_none)]
     pub chrome: Option<ChromeInspection>,
@@ -88,9 +88,9 @@ pub struct InspectedExtension {
 /// One installed extension record. `id` is random once per install record,
 /// persisted, and reused by explicit updates; uninstall intentionally ends
 /// that identity because its WebKit data is deleted.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsObject)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsObject)]
 #[serde(rename_all = "camelCase")]
-pub struct ExtensionRecord {
+pub(crate) struct ExtensionRecord {
     /// Stable lowercase UUID of this install record and extension origin host.
     pub id: String,
     /// Manifest extension name at the active slot.
@@ -161,19 +161,19 @@ struct ControllerFile {
 
 /// A staged tree and the exact metadata shown for it.
 #[derive(Clone, Debug)]
-pub struct Inspection {
+pub(crate) struct Inspection {
     pub metadata: InspectedExtension,
     pub staged_dir: PathBuf,
 }
 
-pub struct ExtensionStore {
+pub(crate) struct ExtensionStore {
     pub root: PathBuf,
     records: Vec<ExtensionRecord>,
     inspections: HashMap<String, Inspection>,
     metadata_error: Option<String>,
 }
 
-pub fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs())
@@ -229,12 +229,12 @@ fn valid_uuid(text: &str) -> bool {
             .all(|(part, len)| part.len() == len && part.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-pub fn valid_token(text: &str) -> bool {
+pub(crate) fn valid_token(text: &str) -> bool {
     valid_uuid(text) && text.bytes().all(|b| !b.is_ascii_uppercase())
 }
 
 impl ExtensionStore {
-    pub fn open(root: PathBuf) -> Result<Self, String> {
+    pub(crate) fn open(root: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(root.join("staging")).map_err(|e| e.to_string())?;
         fs::create_dir_all(root.join("packages")).map_err(|e| e.to_string())?;
         let path = root.join("extensions.json");
@@ -309,17 +309,17 @@ impl ExtensionStore {
         Ok(())
     }
 
-    pub fn records(&self) -> Result<Vec<ExtensionRecord>, String> {
+    pub(crate) fn records(&self) -> Result<Vec<ExtensionRecord>, String> {
         self.ensure_usable()?;
         Ok(self.records.clone())
     }
 
-    pub fn record(&self, id: &str) -> Result<Option<ExtensionRecord>, String> {
+    pub(crate) fn record(&self, id: &str) -> Result<Option<ExtensionRecord>, String> {
         self.ensure_usable()?;
         Ok(self.records.iter().find(|record| record.id == id).cloned())
     }
 
-    pub fn put_record(&mut self, record: ExtensionRecord) -> Result<(), String> {
+    pub(crate) fn put_record(&mut self, record: ExtensionRecord) -> Result<(), String> {
         self.ensure_usable()?;
         if let Some(existing) = self
             .records
@@ -333,7 +333,7 @@ impl ExtensionStore {
         self.save()
     }
 
-    pub fn remove_record(&mut self, id: &str) -> Result<Option<ExtensionRecord>, String> {
+    pub(crate) fn remove_record(&mut self, id: &str) -> Result<Option<ExtensionRecord>, String> {
         self.ensure_usable()?;
         let Some(index) = self.records.iter().position(|record| record.id == id) else {
             return Ok(None);
@@ -343,7 +343,7 @@ impl ExtensionStore {
         Ok(Some(record))
     }
 
-    pub fn save(&self) -> Result<(), String> {
+    pub(crate) fn save(&self) -> Result<(), String> {
         self.ensure_usable()?;
         write_json(
             &self.root.join("extensions.json"),
@@ -354,18 +354,18 @@ impl ExtensionStore {
         )
     }
 
-    pub fn insert_inspection(&mut self, inspection: Inspection) {
+    pub(crate) fn insert_inspection(&mut self, inspection: Inspection) {
         self.inspections
             .insert(inspection.metadata.token.clone(), inspection);
     }
 
-    pub fn consume_inspection(&mut self, token: &str) -> Result<Inspection, String> {
+    pub(crate) fn consume_inspection(&mut self, token: &str) -> Result<Inspection, String> {
         self.inspections.remove(token).ok_or_else(|| {
             "the inspected package is no longer available; inspect it again".to_owned()
         })
     }
 
-    pub fn discard_inspection(&mut self, token: &str) -> Result<(), String> {
+    pub(crate) fn discard_inspection(&mut self, token: &str) -> Result<(), String> {
         if !valid_token(token) {
             return Err("invalid inspection token".to_owned());
         }
@@ -375,19 +375,19 @@ impl ExtensionStore {
         Ok(())
     }
 
-    pub fn package_root(&self, install_id: &str) -> PathBuf {
+    pub(crate) fn package_root(&self, install_id: &str) -> PathBuf {
         self.root.join("packages").join(install_id)
     }
 
-    pub fn slot_path(&self, install_id: &str, slot: u32) -> PathBuf {
+    pub(crate) fn slot_path(&self, install_id: &str, slot: u32) -> PathBuf {
         self.package_root(install_id).join(format!("slot-{slot}"))
     }
 
-    pub fn active_path(&self, record: &ExtensionRecord) -> PathBuf {
+    pub(crate) fn active_path(&self, record: &ExtensionRecord) -> PathBuf {
         self.slot_path(&record.id, record.active_slot)
     }
 
-    pub fn next_slot(&self, install_id: &str, current: u32) -> u32 {
+    pub(crate) fn next_slot(&self, install_id: &str, current: u32) -> u32 {
         let highest = fs::read_dir(self.package_root(install_id))
             .into_iter()
             .flatten()
@@ -408,14 +408,14 @@ impl ExtensionStore {
     /// Sweeping is deliberately conservative: every staging tree is orphan
     /// after a restart, while only the recorded active package slots under
     /// packages are kept.
-    pub fn sweep_orphans(&self) {
+    pub(crate) fn sweep_orphans(&self) {
         // Corrupt metadata is not evidence that every package is orphaned.
         if self.metadata_error.is_some() {
             return;
         }
         if let Ok(entries) = fs::read_dir(self.root.join("staging")) {
             for entry in entries.flatten() {
-                ext_package::remove_tree(&entry.path()).ok();
+                let _ = ext_package::remove_tree(&entry.path());
             }
         }
         let keep: Vec<PathBuf> = self
@@ -430,7 +430,7 @@ impl ExtensionStore {
 /// Reads or creates the persistent production controller identifier. The
 /// generated value is lowercase because it is also the deterministic host of
 /// every extension origin derived from record ids.
-pub fn controller_identifier(
+pub(crate) fn controller_identifier(
     root: &Path,
     generate: impl FnOnce() -> String,
 ) -> Result<String, String> {
@@ -485,7 +485,7 @@ fn rejected_package_extension(path: &Path) -> Option<&'static str> {
 
 /// Stages a user-selected package in the store's quarantine area. Nothing in
 /// this function installs or loads the package.
-pub fn stage_package(
+pub(crate) fn stage_package(
     root: &Path,
     source: &Path,
     token: &str,
@@ -536,7 +536,7 @@ pub fn stage_package(
         Ok(())
     });
     if let Err(error) = unpack_result {
-        ext_package::remove_tree(&staged).ok();
+        let _ = ext_package::remove_tree(&staged);
         return Err(error);
     }
     let policy = ext_package::validate_tree(&staged)?;
@@ -568,7 +568,7 @@ pub fn stage_package(
 /// publisher signature, extracts with sourcemap exclusion, normalizes the
 /// manifest (disclosed), validates with the chrome-compat policy, and binds
 /// consent to the publisher-signed zip hash as well as the staged tree hash.
-pub fn stage_crx_package(
+pub(crate) fn stage_crx_package(
     root: &Path,
     source: &Path,
     token: &str,
@@ -607,8 +607,8 @@ pub fn stage_crx_package(
     let (verified, extraction, policy) = match outcome {
         Ok(done) => done,
         Err(error) => {
-            ext_package::remove_tree(&temp).ok();
-            ext_package::remove_tree(&staged).ok();
+            let _ = ext_package::remove_tree(&temp);
+            let _ = ext_package::remove_tree(&staged);
             return Err(error);
         }
     };
@@ -651,7 +651,7 @@ pub fn stage_crx_package(
             tree_hash,
             chrome: Some(ChromeInspection {
                 chrome_id: verified.extension_id.clone(),
-                zip_sha256: verified.zip_sha256.clone(),
+                zip_sha256: verified.zip_sha256,
                 exclusions: extraction
                     .excluded
                     .iter()
@@ -672,7 +672,7 @@ pub fn stage_crx_package(
 /// Revalidates the staged tree hash and moves it into its numbered inactive
 /// slot. The rename is inside one store filesystem and the slot does not
 /// become active in metadata until after a successful load.
-pub fn move_inspection_to_slot(
+pub(crate) fn move_inspection_to_slot(
     store: &ExtensionStore,
     inspection: &Inspection,
     install_id: &str,
@@ -684,7 +684,7 @@ pub fn move_inspection_to_slot(
     if ext_package::tree_sha256(&inspection.staged_dir).map_err(|e| e.to_string())?
         != inspection.metadata.tree_hash
     {
-        ext_package::remove_tree(&inspection.staged_dir).ok();
+        let _ = ext_package::remove_tree(&inspection.staged_dir);
         return Err(
             "the extension changed while you were deciding and was not installed".to_owned(),
         );
@@ -699,7 +699,7 @@ pub fn move_inspection_to_slot(
     // move, then seal it again at the slot root.
     ext_package::set_mode(&inspection.staged_dir, 0o700).map_err(|e| e.to_string())?;
     fs::rename(&inspection.staged_dir, &destination).map_err(|e| {
-        ext_package::set_mode(&inspection.staged_dir, 0o555).ok();
+        let _ = ext_package::set_mode(&inspection.staged_dir, 0o555);
         e.to_string()
     })?;
     ext_package::set_mode(&destination, 0o555).map_err(|e| e.to_string())?;
@@ -824,7 +824,7 @@ mod tests {
         )
         .unwrap();
 
-        let store = ExtensionStore::open(store_root.clone()).unwrap();
+        let store = ExtensionStore::open(store_root).unwrap();
         let records = store.records().unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(
@@ -895,7 +895,7 @@ mod tests {
         .unwrap();
         assert_eq!(first, second);
         fs::write(root.path().join("controller.json"), b"bad").unwrap();
-        assert!(controller_identifier(root.path(), || unreachable!()).is_err());
+        controller_identifier(root.path(), || unreachable!()).unwrap_err();
     }
 
     #[test]
@@ -909,7 +909,7 @@ mod tests {
         assert_eq!(inspection.metadata.name, "Fixture");
         let id = "11234567-89ab-cdef-0123-456789abcdef";
         let slot = move_inspection_to_slot(
-            &ExtensionStore::open(store_root.clone()).unwrap(),
+            &ExtensionStore::open(store_root).unwrap(),
             &inspection,
             id,
             1,
@@ -930,7 +930,7 @@ mod tests {
         ext_package::set_mode(&inspection.staged_dir, 0o700).unwrap();
         ext_package::set_mode(&inspection.staged_dir.join("manifest.json"), 0o600).unwrap();
         fs::write(inspection.staged_dir.join("manifest.json"), b"{}").unwrap();
-        let store = ExtensionStore::open(store_root.clone()).unwrap();
+        let store = ExtensionStore::open(store_root).unwrap();
         let error = move_inspection_to_slot(
             &store,
             &inspection,

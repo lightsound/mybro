@@ -7,7 +7,7 @@ use crate::extensions;
 
 impl WebState {
     /// Makes the configuration and web view after the mount frame. The first
-    /// WKWebView of a process is expensive enough that doing it in the
+    /// `WKWebView` of a process is expensive enough that doing it in the
     /// component factory would stall the surface that mounts it.
     pub(super) fn initialize(&mut self) {
         if self.init_started || self.web.is_some() || self.unavailable {
@@ -35,8 +35,8 @@ impl WebState {
                 NSAutoresizingMaskOptions::ViewWidthSizable
                     | NSAutoresizingMaskOptions::ViewHeightSizable,
             );
-            self.container.addSubview(view);
-        }
+            self.container.addSubview(view)
+        };
         self.evaluations.set_web(Some(&web));
         self.extension_tab = (!self.browser_closed)
             .then(|| {

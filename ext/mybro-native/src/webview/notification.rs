@@ -1,6 +1,6 @@
 //! Web Notification backing for the page-side `window.Notification` shim.
 //!
-//! WKWebView exposes a Notification constructor but no delegate path through
+//! `WKWebView` exposes a Notification constructor but no delegate path through
 //! which an embedding application can answer its permission or display the
 //! notification. The replacement shim therefore owns the web-facing state
 //! machine here: per-origin consent backed by the shared site-permission store,
@@ -56,12 +56,12 @@ struct NotificationInner {
 /// arrive through the shared site-permission store; prompt answers are also
 /// kept in component-local session memory until the TypeScript snapshot returns.
 #[derive(Clone)]
-pub struct WebNotifications {
+pub(super) struct WebNotifications {
     inner: Rc<NotificationInner>,
 }
 
 impl WebNotifications {
-    pub fn new(site_permissions: SitePermissions) -> Self {
+    pub(super) fn new(site_permissions: SitePermissions) -> Self {
         Self {
             inner: Rc::new(NotificationInner {
                 component: COMPONENT_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1,
@@ -81,7 +81,7 @@ impl WebNotifications {
     /// Handles one script message body. Returns whether it belonged to the
     /// notification namespace, including malformed notification payloads
     /// (which are deliberately not forwarded to the browser shell).
-    pub fn handle_script_message(
+    pub(super) fn handle_script_message(
         &self,
         web: &AnyObject,
         message: &WKScriptMessage,
@@ -100,7 +100,7 @@ impl WebNotifications {
         *self.inner.web.borrow_mut() = Some(objc2::rc::Weak::from(web));
         let Some(id) = value
             .get("id")
-            .and_then(|id| id.as_u64())
+            .and_then(JsonValue::as_u64)
             .and_then(|id| u32::try_from(id).ok())
             .filter(|id| *id != 0)
         else {
@@ -120,7 +120,7 @@ impl WebNotifications {
     /// it. Host notifications created by that realm are closed rather than
     /// left as unattributed stale UI; origin consent intentionally survives
     /// because it is session consent, not document state.
-    pub fn reset_for_navigation(&self, cx: &ComponentContext) {
+    pub(super) fn reset_for_navigation(&self, cx: &ComponentContext) {
         let live: Vec<LiveNotification> = self
             .inner
             .live
@@ -140,17 +140,17 @@ impl WebNotifications {
 
     /// Closes live host notifications before the component object graph is
     /// torn down. After this point late TypeScript acknowledgements are inert.
-    pub fn shutdown(&self, cx: &ComponentContext) {
+    pub(super) fn shutdown(&self, cx: &ComponentContext) {
         self.inner.shutdown.set(true);
         self.reset_for_navigation(cx);
     }
 
     /// The browser shell's result for one host posting. Only a matching live
     /// host id can answer the page instance; stale acknowledgements are noise.
-    pub fn finish_show(&self, args: &JsonValue) {
+    pub(super) fn finish_show(&self, args: &JsonValue) {
         let Some(id) = args
             .get("requestId")
-            .and_then(|id| id.as_u64())
+            .and_then(JsonValue::as_u64)
             .and_then(|id| u32::try_from(id).ok())
         else {
             return;
@@ -158,7 +158,7 @@ impl WebNotifications {
         let Some(host_id) = args.get("hostId").and_then(|id| id.as_str()) else {
             return;
         };
-        let shown = args.get("shown").and_then(|shown| shown.as_bool()) == Some(true);
+        let shown = args.get("shown").and_then(JsonValue::as_bool) == Some(true);
         let outcome = args
             .get("outcome")
             .and_then(|outcome| outcome.as_str())
@@ -376,7 +376,7 @@ fn permission_payload(granted: bool) -> JsonValue {
 }
 
 fn respond(inner: &Rc<NotificationInner>, id: u32, payload: JsonValue) {
-    let Some(web) = inner.web.borrow().as_ref().and_then(|web| web.load()) else {
+    let Some(web) = inner.web.borrow().as_ref().and_then(objc2::rc::Weak::load) else {
         return;
     };
     let (Ok(id), Ok(payload)) = (serde_json::to_string(&id), serde_json::to_string(&payload))
@@ -415,7 +415,7 @@ fn parse_show(value: &JsonValue) -> Option<ShowRequest> {
         tag: capped(value.get("tag"), MAX_TITLE_CHARS).unwrap_or_default(),
         silent: value
             .get("silent")
-            .and_then(|silent| silent.as_bool())
+            .and_then(JsonValue::as_bool)
             .unwrap_or(false),
     })
 }
@@ -423,8 +423,7 @@ fn parse_show(value: &JsonValue) -> Option<ShowRequest> {
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |duration| duration.as_millis() as u64)
 }
 
 /// Pure sliding-window admission. The first `limit` requests are admitted;

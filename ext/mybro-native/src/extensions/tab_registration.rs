@@ -1,11 +1,11 @@
 use objc2::{
-    DefinedClass, MainThreadMarker,
+    DefinedClass as _, MainThreadMarker,
     rc::{Retained, Weak},
     runtime::AnyObject,
 };
 
 use super::{
-    EXTENSION_RUNTIME, ExtensionRuntime, MyBroExtensionTab, WKWebExtensionControllerAdapterExt,
+    EXTENSION_RUNTIME, ExtensionRuntime, MyBroExtensionTab, WKWebExtensionControllerAdapterExt as _,
 };
 
 /// Marks `tab` active because the browser shell said so. Activation is never
@@ -15,7 +15,7 @@ fn activate_tab(runtime: &ExtensionRuntime, tab: &Retained<MyBroExtensionTab>) {
     let previous = runtime.registry.active_tab();
     if previous
         .as_ref()
-        .is_some_and(|previous| std::ptr::eq(&**previous, &**tab))
+        .is_some_and(|previous| std::ptr::eq(&raw const **previous, &raw const **tab))
     {
         return;
     }
@@ -147,7 +147,7 @@ pub(crate) fn note_navigation_state(web: &AnyObject, properties: usize) {
             tab.ivars()
                 .web
                 .load()
-                .is_some_and(|candidate| std::ptr::eq(&*candidate, web))
+                .is_some_and(|candidate| std::ptr::eq(&raw const *candidate, web))
         }) else {
             return;
         };

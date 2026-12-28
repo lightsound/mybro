@@ -1,4 +1,4 @@
-//! Checked representations of the WKWebExtension classes this module uses.
+//! Checked representations of the `WKWebExtension` classes this module uses.
 //! The classes come from `objc2-web-kit`; the crate-local extension traits
 //! below preserve mybro's deliberate defensive reads where WebKit's
 //! closed-source binary is not trusted to honor every header nullability or
@@ -219,7 +219,7 @@ pub(super) trait WKWebExtensionContextExt {
     fn clear_permission_and_match_pattern_dictionaries(&self);
 
     /// The documented `setPermissionStatus:forPermission:` call for an
-    /// NSString permission value.
+    /// `NSString` permission value.
     fn set_permission_status(&self, status: isize, permission: &NSString);
 
     /// The documented `setPermissionStatus:forMatchPattern:` call for a
@@ -315,7 +315,7 @@ impl WKWebExtensionContextExt for WKWebExtensionContext {
     }
 }
 
-/// A checked WKWebExtensionContext that mybro has created but not yet
+/// A checked `WKWebExtensionContext` that mybro has created but not yet
 /// loaded. Owning the context in this wrapper is the proof that the pre-load
 /// configuration phase applies: the setters WebKit documents as settable
 /// only while the context is not loaded exist only here, and `into_context`
@@ -393,7 +393,8 @@ impl WKWebExtensionControllerConfigurationExt for WKWebExtensionControllerConfig
         // checked-downcast rather than trusted to be the documented class.
         let configuration: Option<Retained<AnyObject>> =
             unsafe { msg_send![configuration_class, configurationWithIdentifier: uuid] };
-        configuration.and_then(|configuration| configuration.downcast::<Self>().ok())
+        let configuration = configuration?;
+        configuration.downcast::<Self>().ok()
     }
 
     fn is_persistent(&self) -> bool {
@@ -415,11 +416,11 @@ pub(super) trait WKWebExtensionControllerExt {
     ) -> Option<Retained<Self>>;
 
     /// The documented `loadExtensionContext:error:` call. WebKit's failure
-    /// report is surfaced as the NSError's localizedDescription.
+    /// report is surfaced as the `NSError`'s localizedDescription.
     fn load_context(&self, context: &WKWebExtensionContext) -> Result<(), String>;
 
     /// The documented `unloadExtensionContext:error:` call. WebKit's failure
-    /// report is surfaced as the NSError's localizedDescription.
+    /// report is surfaced as the `NSError`'s localizedDescription.
     fn unload_context(&self, context: &WKWebExtensionContext) -> Result<(), String>;
 
     /// The documented `allExtensionDataTypes` class property, read
@@ -461,7 +462,8 @@ impl WKWebExtensionControllerExt for WKWebExtensionController {
             let alloc: Allocated<AnyObject> = msg_send![controller_class, alloc];
             msg_send![alloc, initWithConfiguration: configuration]
         };
-        controller.and_then(|controller| controller.downcast::<Self>().ok())
+        let controller = controller?;
+        controller.downcast::<Self>().ok()
     }
 
     fn load_context(&self, context: &WKWebExtensionContext) -> Result<(), String> {
