@@ -476,3 +476,17 @@ fallow は TS/JS しか見ないため、コードの半分以上を占める `e
 - **まとめた理由は fallow の audit**。型を付けて `as any` が消えた結果、別々のテストにあった「型あり」と「型なし」の定義や呼び出しが同じ並びになり、audit が 27 グループを新しい重複として落とした。上限や baseline を緩めず、重複そのものを減らして通した。全体の重複は 31.9% から 30.7% (1,220 グループから 1,179 グループ) に減り、`duplication.threshold` を 32 から 31 に下げた。
 - **audit の判定についてわかったこと**。新しい重複と数えられるのは「変更で足した行か書き換えた行を含み、かつ変更前の同じ場所に重複グループがなかったもの」。テストは `expect` の行とテストの境目だけで 30 トークンに届くので、1 行書き換えるだけで別ファイルと組になって落ちることがある。`fallow audit --format json` が各グループの `introduced` と各行の `added` を出すので、それを見て該当行だけを直す。
 - `src/notificationshim.ts` は型だけを直した: ページが `Event` を消したり差し替えたりできることを型にも書いた (`Event?`)。出力される JavaScript は変わらない。
+
+## 2026-12-28: fallow の棚上げ分を減らす (定数引数と src の複雑度)
+
+fallow の baseline に棚上げしていた既存の指摘のうち、挙動を変えずに直せるものを直した。dead-code は 133 件から 125 件、health は 249 件から 231 件。
+
+- **いつも同じ値しか渡されない引数 8 件をなくした**。`closeOthers` の `source`、`burstWindowAdmission` の上限と窓、`debouncedStorageWriter` の待ち時間、`compactTimestamp` の `now`、`history.ts` の `stringOr` の既定値、`forgetSiteSettings` の `incognito` (誰も渡さないので、その分岐は到達不能だった)、`ensureMainBrowserWindow` の `signals`。最後の 1 つを消すと `createBrowserWindowModel` の `signals` も誰も渡さなくなったので、既存の signal を引き継ぐ仕組みごと消した。
+- **複雑度の指摘 18 件を、書き方を単純にして解消した** (13 関数は指摘がなくなり、`tabMovePlacement` は 1 件残る)。ループと `continue` の連なりを `find` や `filter` にする、分岐の中身に名前を付けて関数に出す、の 2 通り。close flow の `probeTargets` と `resolveDeferredCloseTarget` は、タブ 1 つ分の判断を `probeTarget` と `probeDeferred` に出しただけで、判断の順序は変えていない。
+- **「グループのアクティブなパネルを key に向けたレイアウトのコピー」が 2 箇所に別々に書かれていた** (`browser-window.tsx` と `store.ts`)。`tree.ts` の `withPanelActivated` にまとめ、`tree.test.ts` を足した。
+- **確認方法**。`tree.ts` と `autosleep.ts` は nsh に依存しないので、変更前後の実装に同じ乱数入力を 2 万件ずつ与えて結果が一致することを Linux 上で確かめた。それ以外 (signal に依存する `store.ts`、`closeflow.ts` など) は CI のテストが確認する。
+- **直さなかったもの**。
+  - `vaultcapture.ts` の 13 関数: 認証情報を扱い、ページに注入されるスクリプトなので、実機の harness なしに書き換えない。
+  - 残る 8 関数 (`pressRowTitle`、`finishBatch` など): ほとんどが CRAP スコアだけの指摘で、分岐の数は 8 前後と読みにくくはない。スコアは fallow の推定カバレッジによるもので、指標のために形を変えることはしなかった。
+  - 500 行を超えるファイル 9 つ、テスト側の長いテスト、WebKit 内で動く拡張 shim (`mybro-shim-core.js`): 分割や書き換えの効果に対してリスクが大きい。
+  - test-only export 98 件と low-signal test 27 件: テスト用フックや、fallow から到達が見えない nsh のアプリ起動テストで、設計どおり。
