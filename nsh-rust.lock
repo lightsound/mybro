@@ -2467,7 +2467,6 @@ dependencies = [
  "dispatch2",
  "libc",
  "log",
- "nsh-base",
  "nsh-core",
  "nsh-engine",
  "nsh-platform-apple",

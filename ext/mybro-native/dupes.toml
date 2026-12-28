@@ -1,0 +1,7 @@
+# cargo-dupes: duplicate and near-duplicate Rust, compared as normalized syntax
+# trees. The gate is zero. .dupes-ignore.toml lists the groups that existed
+# when the gate was added: remove a group there by removing its duplication,
+# and never add one. See docs/agent/verification.md.
+exclude = ["target"]
+max_exact_duplicates = 0
+max_near_duplicates = 0
