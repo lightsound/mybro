@@ -329,6 +329,64 @@ fn answer(channel: usize, id: f64, outcome: Result<serde_json::Value, String>) {
     super::native_channel::reply_on_channel(channel, id, outcome);
 }
 
+/// The context's web view configuration, prepared for an offscreen document.
+fn document_configuration(
+    context: &AnyObject,
+    extension: &AnyObject,
+) -> Result<Retained<AnyObject>, String> {
+    // SAFETY: every object touched here is a live documented-property
+    // product of the context; the selectors used beyond documentation are
+    // each behind respondsToSelector guards in their own helpers.
+    let configuration: Option<Retained<AnyObject>> =
+        unsafe { msg_send![context, webViewConfiguration] };
+    let Some(configuration) = configuration else {
+        return Err("the context exposes no webViewConfiguration".to_owned());
+    };
+    // Lilo's CSP-mode reset: WebKit's extension CSP mode filters every
+    // frame's policy in the view, diverging from Chrome, which refuses
+    // those policies at the manifest instead. Guarded, optional.
+    let csp_selector = sel!(_setContentSecurityPolicyModeForExtension:);
+    // SAFETY: `configuration` is the live configuration vended above;
+    // respondsToSelector: is NSObject's.
+    let responds: bool = unsafe { msg_send![&*configuration, respondsToSelector: csp_selector] };
+    if responds {
+        // SAFETY: guarded by the respondsToSelector: check just above.
+        let _: () = unsafe {
+            msg_send![&*configuration, _setContentSecurityPolicyModeForExtension: 0usize]
+        };
+    }
+    let clipboard = manifest_has_permission(extension, "clipboardRead")
+        || manifest_has_permission(extension, "clipboardWrite");
+    prepare_preferences(&configuration, clipboard);
+    Ok(configuration)
+}
+
+/// A detached web view for an offscreen document, with the delegate that
+/// reports its first navigation.
+fn document_view(
+    configuration: &AnyObject,
+    mtm: objc2::MainThreadMarker,
+) -> Result<(Retained<AnyObject>, Retained<MyBroOffscreenDelegate>), String> {
+    let Some(web_view_class) = crate::webview::class(c"WKWebView") else {
+        return Err("WKWebView is unavailable".to_owned());
+    };
+    let zero_frame = NSRect::ZERO;
+    let web_view: Retained<AnyObject> = {
+        // SAFETY: `web_view_class` is the WKWebView class looked up above.
+        let alloc: objc2::rc::Allocated<AnyObject> = unsafe { msg_send![web_view_class, alloc] };
+        // SAFETY: WKWebView's documented initializer, consuming the allocation
+        // above with the live configuration.
+        unsafe { msg_send![alloc, initWithFrame: zero_frame, configuration: configuration] }
+    };
+    let delegate = MyBroOffscreenDelegate::new(mtm);
+    // SAFETY: `web_view` is the view just created and `delegate` is live; the
+    // documented setter holds it weakly.
+    let _: () = unsafe { msg_send![&*web_view, setNavigationDelegate: &*delegate] };
+    // SAFETY: as for the navigation delegate.
+    let _: () = unsafe { msg_send![&*web_view, setUIDelegate: &*delegate] };
+    Ok((web_view, delegate))
+}
+
 fn create_document(channel: usize, id: f64, extension_id: &str, params: &serde_json::Value) {
     if DOCUMENTS.with(|slot| slot.borrow().contains_key(extension_id)) {
         answer(
@@ -362,35 +420,13 @@ fn create_document(channel: usize, id: f64, extension_id: &str, params: &serde_j
         );
         return;
     };
-    // SAFETY: every object touched here is a live documented-property
-    // product of the context; the selectors used beyond documentation are
-    // each behind respondsToSelector guards in their own helpers.
-    let configuration: Option<Retained<AnyObject>> =
-        unsafe { msg_send![&*context, webViewConfiguration] };
-    let Some(configuration) = configuration else {
-        answer(
-            channel,
-            id,
-            Err("the context exposes no webViewConfiguration".to_owned()),
-        );
-        return;
+    let configuration = match document_configuration(&context, &extension) {
+        Ok(configuration) => configuration,
+        Err(message) => {
+            answer(channel, id, Err(message));
+            return;
+        }
     };
-    // Lilo's CSP-mode reset: WebKit's extension CSP mode filters every
-    // frame's policy in the view, diverging from Chrome, which refuses
-    // those policies at the manifest instead. Guarded, optional.
-    let csp_selector = sel!(_setContentSecurityPolicyModeForExtension:);
-    // SAFETY: `configuration` is the live configuration vended above;
-    // respondsToSelector: is NSObject's.
-    let responds: bool = unsafe { msg_send![&*configuration, respondsToSelector: csp_selector] };
-    if responds {
-        // SAFETY: guarded by the respondsToSelector: check just above.
-        let _: () = unsafe {
-            msg_send![&*configuration, _setContentSecurityPolicyModeForExtension: 0usize]
-        };
-    }
-    let clipboard = manifest_has_permission(&extension, "clipboardRead")
-        || manifest_has_permission(&extension, "clipboardWrite");
-    prepare_preferences(&configuration, clipboard);
 
     let Some(url) = resolve_document_url(&context, path) else {
         answer(
@@ -400,24 +436,13 @@ fn create_document(channel: usize, id: f64, extension_id: &str, params: &serde_j
         );
         return;
     };
-    let Some(web_view_class) = crate::webview::class(c"WKWebView") else {
-        answer(channel, id, Err("WKWebView is unavailable".to_owned()));
-        return;
+    let (web_view, delegate) = match document_view(&configuration, mtm) {
+        Ok(view) => view,
+        Err(message) => {
+            answer(channel, id, Err(message));
+            return;
+        }
     };
-    let zero_frame = NSRect::ZERO;
-    let web_view: Retained<AnyObject> = {
-        // SAFETY: `web_view_class` is the WKWebView class looked up above.
-        let alloc: objc2::rc::Allocated<AnyObject> = unsafe { msg_send![web_view_class, alloc] };
-        // SAFETY: WKWebView's documented initializer, consuming the allocation
-        // above with the live configuration.
-        unsafe { msg_send![alloc, initWithFrame: zero_frame, configuration: &*configuration] }
-    };
-    let delegate = MyBroOffscreenDelegate::new(mtm);
-    // SAFETY: `web_view` is the view just created and `delegate` is live; the
-    // documented setter holds it weakly.
-    let _: () = unsafe { msg_send![&*web_view, setNavigationDelegate: &*delegate] };
-    // SAFETY: as for the navigation delegate.
-    let _: () = unsafe { msg_send![&*web_view, setUIDelegate: &*delegate] };
 
     // SAFETY: `url` is the live NSURL resolved above; absoluteString is its
     // documented nullable property.

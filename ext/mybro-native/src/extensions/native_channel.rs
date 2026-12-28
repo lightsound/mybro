@@ -345,89 +345,7 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
     };
     // The handshake carries no id: it names the context's role and tag.
     if object.get("id").is_none() {
-        if !(object.get("role").is_some() && object.get("tag").is_some()) {
-            log_channel(serde_json::json!({
-                "kind": "unrecognized",
-                "keys": object.keys().collect::<Vec<_>>(),
-            }));
-        }
-        if let (Some(role), Some(tag)) = (
-            object.get("role").and_then(|v| v.as_str()),
-            object.get("tag").and_then(nsh_core::JsonValue::as_f64),
-        ) {
-            let extension_id = CHANNELS.with(|slot| {
-                let mut borrowed = slot.borrow_mut();
-                if let Some(state) = borrowed.get_mut(&key) {
-                    state.role = Some(role.to_owned());
-                    state.tag = Some(tag);
-                }
-                borrowed.get(&key).map(|state| state.extension_id.clone())
-            });
-            let queued = PENDING_CHANNEL_EVENTS
-                .with(|slot| slot.borrow_mut().remove(&key).unwrap_or_default());
-            for envelope in queued {
-                send_event_on_channel(key, envelope);
-            }
-            log_channel(serde_json::json!({
-                "kind": "handshake",
-                "extensionId": extension_id,
-                "role": role,
-            }));
-            trace(&format!("handshake key={key} role={role}"));
-            if role == "worker" {
-                super::local_ports::note_worker_inbound(key);
-            }
-            if role == "worker"
-                && let Some(extension_id) = extension_id.as_deref()
-            {
-                CURRENT_WORKER.with(|slot| {
-                    slot.borrow_mut().insert(extension_id.to_owned(), key);
-                });
-                // A new worker generation supersedes every older worker
-                // channel of the same extension. The sweep adjudicates the
-                // older generation's ports dead — but the channel entries
-                // themselves stay: WebKit's zombie window keeps a dead
-                // generation's process — and so its message port — alive
-                // indefinitely, and a replacement evaluated in that
-                // surviving process can ride the older port again (measured
-                // in the round-7 press-wake run, where the post-kill boot
-                // handshook on the install generation's swept key and was
-                // invisible to every verification because the entry was
-                // gone). Worker identity comes from CURRENT_WORKER instead
-                // of a table scan, so the retained corpses are inert.
-                let stale = CHANNELS.with(|slot| {
-                    let borrowed = slot.borrow();
-                    let stale: Vec<usize> = borrowed
-                        .iter()
-                        .filter_map(|(other_key, state)| {
-                            (*other_key != key
-                                && state.extension_id == extension_id
-                                && state.role.as_deref() == Some("worker"))
-                            .then_some(*other_key)
-                        })
-                        .collect();
-                    for other_key in &stale {
-                        PENDING_CHANNEL_EVENTS.with(|slot| {
-                            slot.borrow_mut().remove(other_key);
-                        });
-                        trace(&format!(
-                            "superseded worker channel key={other_key} by key={key}"
-                        ));
-                    }
-                    stale
-                });
-                // Supersede is death adjudication: the older generation's
-                // ports must die with it exactly as if its channel had
-                // closed, or pages stay connected to a corpse (Chrome
-                // disconnects a stopped worker's ports rather than freezing
-                // them). channel_died borrows CHANNELS itself, so it runs
-                // outside the sweep's borrow.
-                for other_key in stale {
-                    super::local_ports::channel_died(other_key);
-                }
-                super::local_ports::worker_channel_ready(key, extension_id);
-            }
-        }
+        handshake(key, object);
         return;
     }
     let Some(id) = object.get("id").and_then(nsh_core::JsonValue::as_f64) else {
@@ -443,180 +361,245 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
         .cloned()
         .unwrap_or(serde_json::Value::Null);
 
-    let params_text = serde_json::to_string(&params).unwrap_or_default();
-    let extension_id = CHANNELS.with(|slot| {
+    // The borrow ends before dispatch: broker calls re-enter CHANNELS
+    // (reportListeners writes listener state; connect may push events through
+    // a channel), so holding it across the call is a reentrant-borrow panic.
+    let channel_info = CHANNELS.with(|slot| {
         slot.borrow()
             .get(&key)
-            .map(|state| state.extension_id.clone())
+            .map(|state| (state.extension_id.clone(), state.role.clone()))
     });
+    // Dispatch visibility for the echo-loss investigation: the raw port
+    // traffic is already traced, this names what each inbound message was.
+    let params_text = serde_json::to_string(&params).unwrap_or_default();
     trace(&format!(
         "dispatch key={key} ns={namespace} method={method} params={}",
         prefix(&params_text, 160)
     ));
     log_channel(serde_json::json!({
         "kind": "call",
-        "extensionId": extension_id,
+        "extensionId": channel_info.as_ref().map(|(extension_id, _)| extension_id),
         "namespace": namespace,
         "method": method,
         "params": if params_text.len() > 8192 { format!("{}…", prefix(&params_text, 8192)) } else { params_text },
     }));
-    // Dispatch visibility for the echo-loss investigation: the raw port
-    // traffic is already traced, this names what each inbound message was.
 
-    // The borrow ends before dispatch: broker calls re-enter CHANNELS
-    // (reportListeners writes listener state; connect may push events through
-    // a channel), so holding it across the match is a reentrant-borrow panic.
-    let channel_info = CHANNELS.with(|slot| {
-        slot.borrow()
-            .get(&key)
-            .map(|state| (state.extension_id.clone(), state.role.clone()))
-    });
-    let (result, error) = match channel_info {
-        None => (None, Some("the channel is not registered".to_owned())),
-        Some((extension_id, role)) => {
-            if role.as_deref() == Some("worker") {
-                super::local_ports::note_worker_inbound(key);
-            }
-            if namespace == "offscreen" {
-                // The offscreen surface owns its replies end to end because
-                // createDocument answers at navigation completion, long past
-                // this dispatch; the module's sync methods ride the same
-                // reply path so exactly one shape exists.
-                super::offscreen::dispatch(key, &extension_id, method, &params, id);
-                return;
-            }
-            match (namespace, method) {
-                ("mybro", "pong") => {
-                    let token = params.get("token").and_then(|v| v.as_str()).unwrap_or("");
-                    super::local_ports::worker_pong(key, &extension_id, token);
-                    (Some(serde_json::json!({ "ok": true })), None)
-                }
-                ("mybro", "echo") => (
-                    Some(serde_json::json!({
-                        "echo": params,
-                        "extensionId": extension_id,
-                        "role": role,
-                        "native": "mybro",
-                    })),
-                    None,
-                ),
-                ("runtime", "getContexts") => (
-                    Some(super::runtime_survey::contexts_json(&extension_id)),
-                    None,
-                ),
-                ("runtime", "reportListeners") => {
-                    let events = params
-                        .get("events")
-                        .and_then(|events| events.as_array())
-                        .map_or_default(|events| {
-                            events
-                                .iter()
-                                .filter_map(|event| event.as_str().map(str::to_owned))
-                                .collect::<Vec<_>>()
-                        });
-                    let boot_complete = params
-                        .get("bootComplete")
-                        .and_then(nsh_core::JsonValue::as_bool)
-                        .unwrap_or_else(|| role.as_deref() != Some("worker"));
-                    super::local_ports::report_listeners(
-                        key,
-                        &extension_id,
-                        role.as_deref(),
-                        &events,
-                        boot_complete,
-                    );
-                    (Some(serde_json::json!({ "ok": true })), None)
-                }
-                ("runtime", "connect") => {
-                    let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
-                    let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    let sender_url = params.get("senderUrl").and_then(|v| v.as_str());
-                    let for_message = params
-                        .get("forMessage")
-                        .and_then(nsh_core::JsonValue::as_bool)
-                        .unwrap_or(false);
-                    (
-                        Some(super::local_ports::connect(
-                            key,
-                            &extension_id,
-                            port_id,
-                            name,
-                            sender_url,
-                            for_message,
-                        )),
-                        None,
-                    )
-                }
-                ("runtime", "portMessage") => {
-                    let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
-                    let message = params
-                        .get("message")
-                        .cloned()
-                        .unwrap_or(serde_json::Value::Null);
-                    super::local_ports::port_message(key, &extension_id, port_id, &message);
-                    (Some(serde_json::json!({ "ok": true })), None)
-                }
-                ("runtime", "portDisconnect") => {
-                    let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
-                    super::local_ports::port_disconnect(port_id, key);
-                    (Some(serde_json::json!({ "ok": true })), None)
-                }
-                ("runtime", "workerIdle") => {
-                    // The reporting context's own channel closes regardless of
-                    // role: only a worker ever sends this, and a page sending it
-                    // closes nothing but its own channel — self-inflicted and
-                    // indistinguishable from the page disconnecting itself.
-                    close_channel(key);
-                    (Some(serde_json::json!({ "ok": true })), None)
-                }
-                _ if namespace == "idle" => {
-                    match super::idle::dispatch(&extension_id, method, &params) {
-                        Ok(value) => (Some(value), None),
-                        Err(error) => (None, Some(error)),
-                    }
-                }
-                _ if namespace == "notifications" => {
-                    match super::notifications::dispatch(&extension_id, method, &params) {
-                        Ok(value) => (Some(value), None),
-                        Err(error) => (None, Some(error)),
-                    }
-                }
-                _ => (
-                    None,
-                    Some(format!("{namespace}.{method} is not implemented")),
-                ),
-            }
-        }
-    };
-
-    let target = CHANNELS.with(|slot| {
-        slot.borrow()
-            .get(&key)
-            .map(|state| (state.port.clone(), state.tag))
-    });
-    let Some((port, tag)) = target else {
+    let Some((extension_id, role)) = channel_info else {
+        reply_on_channel(key, id, Err("the channel is not registered".to_owned()));
         return;
     };
-    let mut body = serde_json::Map::new();
-    body.insert(
-        "reply".to_owned(),
-        serde_json::Number::from_f64(id).map_or(serde_json::Value::Null, serde_json::Value::Number),
+    if role.as_deref() == Some("worker") {
+        super::local_ports::note_worker_inbound(key);
+    }
+    if namespace == "offscreen" {
+        // The offscreen surface owns its replies end to end because
+        // createDocument answers at navigation completion, long past
+        // this dispatch; the module's sync methods ride the same
+        // reply path so exactly one shape exists.
+        super::offscreen::dispatch(key, &extension_id, method, &params, id);
+        return;
+    }
+    let outcome = answer_call(
+        key,
+        &extension_id,
+        role.as_deref(),
+        namespace,
+        method,
+        &params,
     );
-    match (result, error) {
-        (Some(result), None) => {
-            body.insert("result".to_owned(), result);
+    reply_on_channel(key, id, outcome);
+}
+
+/// The first message of a context: it names the context's role and tag,
+/// which opens the channel for the events queued behind it.
+fn handshake(key: usize, object: &serde_json::Map<String, serde_json::Value>) {
+    if !(object.get("role").is_some() && object.get("tag").is_some()) {
+        log_channel(serde_json::json!({
+            "kind": "unrecognized",
+            "keys": object.keys().collect::<Vec<_>>(),
+        }));
+    }
+    if let (Some(role), Some(tag)) = (
+        object.get("role").and_then(|v| v.as_str()),
+        object.get("tag").and_then(nsh_core::JsonValue::as_f64),
+    ) {
+        let extension_id = CHANNELS.with(|slot| {
+            let mut borrowed = slot.borrow_mut();
+            if let Some(state) = borrowed.get_mut(&key) {
+                state.role = Some(role.to_owned());
+                state.tag = Some(tag);
+            }
+            borrowed.get(&key).map(|state| state.extension_id.clone())
+        });
+        let queued =
+            PENDING_CHANNEL_EVENTS.with(|slot| slot.borrow_mut().remove(&key).unwrap_or_default());
+        for envelope in queued {
+            send_event_on_channel(key, envelope);
         }
-        (None, Some(error)) => {
-            body.insert("error".to_owned(), serde_json::Value::String(error));
+        log_channel(serde_json::json!({
+            "kind": "handshake",
+            "extensionId": extension_id,
+            "role": role,
+        }));
+        trace(&format!("handshake key={key} role={role}"));
+        if role == "worker" {
+            super::local_ports::note_worker_inbound(key);
         }
-        _ => {
-            body.insert(
-                "error".to_owned(),
-                serde_json::Value::String("internal channel error".to_owned()),
-            );
+        if role == "worker"
+            && let Some(extension_id) = extension_id.as_deref()
+        {
+            supersede_older_workers(key, extension_id);
+            super::local_ports::worker_channel_ready(key, extension_id);
         }
     }
-    send_on_port(key, &port, tag, body);
+}
+
+/// Makes `key` the extension's worker channel and adjudicates every older
+/// worker channel of the same extension dead.
+fn supersede_older_workers(key: usize, extension_id: &str) {
+    CURRENT_WORKER.with(|slot| {
+        slot.borrow_mut().insert(extension_id.to_owned(), key);
+    });
+    // A new worker generation supersedes every older worker
+    // channel of the same extension. The sweep adjudicates the
+    // older generation's ports dead — but the channel entries
+    // themselves stay: WebKit's zombie window keeps a dead
+    // generation's process — and so its message port — alive
+    // indefinitely, and a replacement evaluated in that
+    // surviving process can ride the older port again (measured
+    // in the round-7 press-wake run, where the post-kill boot
+    // handshook on the install generation's swept key and was
+    // invisible to every verification because the entry was
+    // gone). Worker identity comes from CURRENT_WORKER instead
+    // of a table scan, so the retained corpses are inert.
+    let stale = CHANNELS.with(|slot| {
+        let borrowed = slot.borrow();
+        let stale: Vec<usize> = borrowed
+            .iter()
+            .filter_map(|(other_key, state)| {
+                (*other_key != key
+                    && state.extension_id == extension_id
+                    && state.role.as_deref() == Some("worker"))
+                .then_some(*other_key)
+            })
+            .collect();
+        for other_key in &stale {
+            PENDING_CHANNEL_EVENTS.with(|slot| {
+                slot.borrow_mut().remove(other_key);
+            });
+            trace(&format!(
+                "superseded worker channel key={other_key} by key={key}"
+            ));
+        }
+        stale
+    });
+    // Supersede is death adjudication: the older generation's
+    // ports must die with it exactly as if its channel had
+    // closed, or pages stay connected to a corpse (Chrome
+    // disconnects a stopped worker's ports rather than freezing
+    // them). channel_died borrows CHANNELS itself, so it runs
+    // outside the sweep's borrow.
+    for other_key in stale {
+        super::local_ports::channel_died(other_key);
+    }
+}
+
+/// Answers one api.call outside the offscreen namespace.
+fn answer_call(
+    key: usize,
+    extension_id: &str,
+    role: Option<&str>,
+    namespace: &str,
+    method: &str,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    match (namespace, method) {
+        ("mybro", "pong") => {
+            let token = params.get("token").and_then(|v| v.as_str()).unwrap_or("");
+            super::local_ports::worker_pong(key, extension_id, token);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        ("mybro", "echo") => Ok(serde_json::json!({
+            "echo": params,
+            "extensionId": extension_id,
+            "role": role,
+            "native": "mybro",
+        })),
+        ("runtime", _) => answer_runtime_call(key, extension_id, role, method, params),
+        ("idle", _) => super::idle::dispatch(extension_id, method, params),
+        ("notifications", _) => super::notifications::dispatch(extension_id, method, params),
+        _ => Err(format!("{namespace}.{method} is not implemented")),
+    }
+}
+
+/// The `runtime` namespace's calls: the port broker and the context survey.
+fn answer_runtime_call(
+    key: usize,
+    extension_id: &str,
+    role: Option<&str>,
+    method: &str,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    match method {
+        "getContexts" => Ok(super::runtime_survey::contexts_json(extension_id)),
+        "reportListeners" => {
+            let events = params
+                .get("events")
+                .and_then(|events| events.as_array())
+                .map_or_default(|events| {
+                    events
+                        .iter()
+                        .filter_map(|event| event.as_str().map(str::to_owned))
+                        .collect::<Vec<_>>()
+                });
+            let boot_complete = params
+                .get("bootComplete")
+                .and_then(nsh_core::JsonValue::as_bool)
+                .unwrap_or_else(|| role != Some("worker"));
+            super::local_ports::report_listeners(key, extension_id, role, &events, boot_complete);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "connect" => {
+            let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let sender_url = params.get("senderUrl").and_then(|v| v.as_str());
+            let for_message = params
+                .get("forMessage")
+                .and_then(nsh_core::JsonValue::as_bool)
+                .unwrap_or(false);
+            Ok(super::local_ports::connect(
+                key,
+                extension_id,
+                port_id,
+                name,
+                sender_url,
+                for_message,
+            ))
+        }
+        "portMessage" => {
+            let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
+            let message = params
+                .get("message")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            super::local_ports::port_message(key, extension_id, port_id, &message);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "portDisconnect" => {
+            let port_id = params.get("portId").and_then(|v| v.as_str()).unwrap_or("");
+            super::local_ports::port_disconnect(port_id, key);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "workerIdle" => {
+            // The reporting context's own channel closes regardless of
+            // role: only a worker ever sends this, and a page sending it
+            // closes nothing but its own channel — self-inflicted and
+            // indistinguishable from the page disconnecting itself.
+            close_channel(key);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        _ => Err(format!("runtime.{method} is not implemented")),
+    }
 }
 
 /// Answers one api.call whose reply was deferred past dispatch — currently

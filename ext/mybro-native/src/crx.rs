@@ -275,9 +275,28 @@ pub(crate) fn verify(bytes: &[u8]) -> Result<VerifiedCrx> {
     signed.update(zip);
     let digest = signed.finalize();
 
-    let mut key_bits = 0u32;
-    let mut matched = false;
-    for proof in &rsa_proofs {
+    let Some(key_bits) = verifying_key_bits(&rsa_proofs, &digest, claimed_id)? else {
+        return refuse("no CRX signature verifies against the claimed extension id");
+    };
+    Ok(VerifiedCrx {
+        extension_id: claimed_id_ascii(claimed_id),
+        zip_sha256,
+        zip_offset,
+        key_bits,
+        rsa_proofs: rsa_proofs.len(),
+    })
+}
+
+/// The key size of the first RSA proof whose signature verifies `digest` and
+/// whose key is the one the claimed extension id was made from; `None` when
+/// no proof does both. A proof that is malformed, or whose key is outside
+/// 2048 to 8192 bits, is passed over.
+fn verifying_key_bits(
+    rsa_proofs: &[&[u8]],
+    digest: &[u8],
+    claimed_id: &[u8],
+) -> Result<Option<u32>> {
+    for proof in rsa_proofs {
         let mut public_key_bytes: Option<&[u8]> = None;
         let mut signature: Option<&[u8]> = None;
         for (number, value) in length_delimited_fields(proof)? {
@@ -298,7 +317,7 @@ pub(crate) fn verify(bytes: &[u8]) -> Result<VerifiedCrx> {
             continue;
         }
         if key
-            .verify(Pkcs1v15Sign::new::<Sha256>(), &digest, signature)
+            .verify(Pkcs1v15Sign::new::<Sha256>(), digest, signature)
             .is_err()
         {
             continue;
@@ -306,20 +325,9 @@ pub(crate) fn verify(bytes: &[u8]) -> Result<VerifiedCrx> {
         if extension_id_of_key(key_bytes).as_bytes() != claimed_id_ascii(claimed_id).as_bytes() {
             continue;
         }
-        key_bits = bits;
-        matched = true;
-        break;
+        return Ok(Some(bits));
     }
-    if !matched {
-        return refuse("no CRX signature verifies against the claimed extension id");
-    }
-    Ok(VerifiedCrx {
-        extension_id: claimed_id_ascii(claimed_id),
-        zip_sha256,
-        zip_offset,
-        key_bits,
-        rsa_proofs: rsa_proofs.len(),
-    })
+    Ok(None)
 }
 
 fn claimed_id_ascii(id: &[u8]) -> String {

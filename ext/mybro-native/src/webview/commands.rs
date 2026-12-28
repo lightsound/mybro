@@ -16,6 +16,18 @@ impl WebState {
             self.run_evaluation_command(name, args);
             return;
         }
+        if self.run_vault_command(name, args) || self.run_shell_command(name, args) {
+            return;
+        }
+        let Some(web) = self.web.clone() else { return };
+        if matches!(name, "reload" | "goBack" | "goForward" | "load") {
+            self.evaluations.navigated();
+        }
+        self.run_view_command(&web, name, args);
+    }
+
+    /// The password vault's commands. Answers whether `name` is one.
+    fn run_vault_command(&self, name: &str, args: &JsonValue) -> bool {
         if name == "vaultSaveResponse" {
             let id = args.get("id").and_then(JsonValue::as_u64);
             let choice = args.get("choice").and_then(|choice| choice.as_str());
@@ -28,13 +40,13 @@ impl WebState {
             } else {
                 log::warn!("mybro/webview: ignored invalid vaultSaveResponse command");
             }
-            return;
+            return true;
         }
         if name == "vaultFill" {
             if let Some(web) = &self.web {
                 self.handler.ivars().vault.fill(web);
             }
-            return;
+            return true;
         }
         if name == "vaultFillResponse" {
             let id = args.get("id").and_then(JsonValue::as_u64);
@@ -48,19 +60,25 @@ impl WebState {
             } else {
                 log::warn!("mybro/webview: ignored invalid vaultFillResponse command");
             }
-            return;
+            return true;
         }
         if name == "vaultStatus" {
             self.handler.ivars().vault.status(args);
-            return;
+            return true;
         }
         if name == "vaultReset" {
             self.handler.ivars().vault.reset_origin(args);
-            return;
+            return true;
         }
+        false
+    }
+
+    /// The commands that work without a live view: popups, downloads,
+    /// notifications and per-site settings. Answers whether `name` is one.
+    fn run_shell_command(&mut self, name: &str, args: &JsonValue) -> bool {
         if name == "notificationResult" {
             self.handler.ivars().notifications.finish_show(args);
-            return;
+            return true;
         }
         if name == "closePopup" {
             let id = args
@@ -74,7 +92,7 @@ impl WebState {
             } else {
                 log::warn!("mybro/webview: ignored invalid closePopup command");
             }
-            return;
+            return true;
         }
         if name == "answerPopupClose" {
             let id = args
@@ -94,7 +112,7 @@ impl WebState {
             } else {
                 log::warn!("mybro/webview: ignored invalid answerPopupClose command");
             }
-            return;
+            return true;
         }
         if name == "cancelDownload" {
             let id = args.get("id").and_then(|id| id.as_str());
@@ -105,7 +123,7 @@ impl WebState {
             } else {
                 log::warn!("mybro/webview: ignored invalid cancelDownload command");
             }
-            return;
+            return true;
         }
         if name == "setContentBlocking" {
             if let Some(enabled) = args.get("enabled").and_then(JsonValue::as_bool) {
@@ -114,7 +132,7 @@ impl WebState {
             } else {
                 log::warn!("mybro/webview: ignored invalid setContentBlocking command");
             }
-            return;
+            return true;
         }
         if name == "allowInsecure" {
             let host = args.get("host").and_then(|host| host.as_str());
@@ -131,7 +149,7 @@ impl WebState {
             } else {
                 log::warn!("mybro/webview: ignored invalid allowInsecure command");
             }
-            return;
+            return true;
         }
         if name == "forgetSitePermissions" {
             if let Some(origin) = args.get("origin").and_then(|origin| origin.as_str()) {
@@ -139,49 +157,50 @@ impl WebState {
             } else {
                 log::warn!("mybro/webview: ignored invalid forgetSitePermissions command");
             }
-            return;
+            return true;
         }
-        let Some(web) = self.web.clone() else { return };
-        if matches!(name, "reload" | "goBack" | "goForward" | "load") {
-            self.evaluations.navigated();
-        }
+        false
+    }
+
+    /// The commands addressed to the live view.
+    fn run_view_command(&self, web: &Retained<AnyObject>, name: &str, args: &JsonValue) {
         match name {
             "reload" => {
                 // SAFETY: WebKit's documented API.
                 unsafe {
-                    let _: Option<Retained<AnyObject>> = msg_send![&web, reload];
+                    let _: Option<Retained<AnyObject>> = msg_send![web, reload];
                 }
             }
             "goBack" => {
                 // SAFETY: WebKit's documented API.
                 unsafe {
-                    let _: Option<Retained<AnyObject>> = msg_send![&web, goBack];
+                    let _: Option<Retained<AnyObject>> = msg_send![web, goBack];
                 }
             }
             "goForward" => {
                 // SAFETY: WebKit's documented API.
                 unsafe {
-                    let _: Option<Retained<AnyObject>> = msg_send![&web, goForward];
+                    let _: Option<Retained<AnyObject>> = msg_send![web, goForward];
                 }
             }
             "stopLoading" => {
                 // SAFETY: WebKit's documented API.
                 unsafe {
-                    let _: () = msg_send![&web, stopLoading];
+                    let _: () = msg_send![web, stopLoading];
                 }
             }
             "load" => {
                 if let Some(src) = args.get("src").and_then(|src| src.as_str()) {
                     self.handler.note_url_source_load();
                     self.handler.mark_shell_file_load(src);
-                    load_with_headers(&web, src, args.get("headers"));
+                    load_with_headers(web, src, args.get("headers"));
                 }
             }
             "beginCloseProbe" => {
                 if let Some(token) = close_probe_token(args) {
                     self.handler.begin_close_guard(token);
                     let cx = self.cx.clone();
-                    close_probe::run_probe(&web, move |verdict| {
+                    close_probe::run_probe(web, move |verdict| {
                         emit_close_probe(&cx, token, verdict);
                     });
                 } else {
@@ -195,8 +214,8 @@ impl WebState {
                     log::warn!("mybro/webview: ignored invalid endCloseProbe command");
                 }
             }
-            "startDownload" => start_download(&web, &self.downloads, args),
-            "savePdf" => pdf::save_pdf(&web, &self.cx, self.props.download_directory.as_deref()),
+            "startDownload" => start_download(web, &self.downloads, args),
+            "savePdf" => pdf::save_pdf(web, &self.cx, self.props.download_directory.as_deref()),
             "captureThumbnail" => {
                 // Fire-and-forget snapshot of the live view. The incognito
                 // refusal is native defense in depth: the thumbnail store
@@ -206,7 +225,7 @@ impl WebState {
                     log::warn!("mybro/webview: ignored captureThumbnail of an incognito webview");
                 } else if let Some(tab_id) = args.get("tabId").and_then(|id| id.as_str()) {
                     snapshot::capture_thumbnail(
-                        &web,
+                        web,
                         tab_id,
                         self.props.download_directory.as_deref(),
                     );
@@ -216,7 +235,7 @@ impl WebState {
             }
             "injectJavaScript" => {
                 if let Some(script) = args.get("script").and_then(|script| script.as_str()) {
-                    evaluate_javascript(&web, script);
+                    evaluate_javascript(web, script);
                 }
             }
             "postMessage" => {
@@ -225,10 +244,10 @@ impl WebState {
                         "window.dispatchEvent(new MessageEvent('message', {{ data: {} }}));",
                         js_string(data)
                     );
-                    evaluate_javascript(&web, &script);
+                    evaluate_javascript(web, &script);
                 }
             }
-            "sendInput" => input::send_input(&web, args),
+            "sendInput" => input::send_input(web, args),
             _ => log::warn!("mybro/webview: unknown command `{name}`"),
         }
     }

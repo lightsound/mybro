@@ -39,6 +39,7 @@ const POST_KILL_VERIFY_NS: i64 = 11_000_000_000;
 /// not a restart loop: one attempt per extension per minute at most.
 const FULL_RECOVERY_COOLDOWN: Duration = Duration::from_secs(60);
 
+#[derive(Clone)]
 struct LocalPort {
     /// The opener's channel key; the port dies with it.
     opener: usize,
@@ -909,6 +910,89 @@ fn live_worker_key(extension_id: &str) -> Option<usize> {
     native_channel::current_worker_key(extension_id)
 }
 
+/// Queues a connect for a worker that cannot take it yet, and remembers
+/// the port so the wake's outcome can settle it.
+fn hold_for_worker(extension_id: &str, port_id: &str, envelope: serde_json::Value) {
+    enqueue_worker_event(extension_id, envelope);
+    PENDING_WORKER_PORTS.with(|slot| {
+        slot.borrow_mut()
+            .entry(extension_id.to_owned())
+            .or_default()
+            .push(port_id.to_owned());
+    });
+}
+
+/// The extension's channels, other than the opener's own and every worker's,
+/// that take this connect now.
+fn connect_receivers(
+    opener: usize,
+    extension_id: &str,
+    receiver_event: &str,
+    for_message: bool,
+) -> HashSet<usize> {
+    let scan: Vec<(usize, bool, bool, bool, bool)> =
+        native_channel::channels_of_extension(extension_id)
+            .into_iter()
+            .map(|key| {
+                (
+                    key,
+                    key == opener,
+                    channel_listening(key, receiver_event),
+                    // Every worker-role channel is excluded by role, never by
+                    // comparison against the current key: superseded worker
+                    // generations keep their entries open indefinitely and
+                    // their last listener report still claims the receiver
+                    // events, so a key comparison alone would deliver
+                    // connects into corpses — the measured fixed7 shape,
+                    // where a page's connect reached the broker and was
+                    // never delivered. The live worker joins as a receiver
+                    // through the wake path's own flush, not this scan.
+                    native_channel::channel_role(key).as_deref() == Some("worker"),
+                    native_channel::channel_listeners_settled(key),
+                )
+            })
+            .collect();
+    log_port(&format!(
+        "connect scan ext={extension_id} opener={opener} candidates={scan:?}"
+    ));
+    scan.iter()
+        .filter(|(_, is_opener, listening, is_worker, settled)| {
+            !is_opener
+                && !*is_worker
+                // One-shot messages are browser-owned transport, so an
+                // extension page whose first listener report is still in
+                // flight is an optimistic receiver: if evaluation never
+                // registers onMessage, the shim endpoint itself answers
+                // "no response". Ordinary connects keep the authoritative
+                // positive scan because exposing them to extension code
+                // would fabricate an onConnect event.
+                && (*listening || (for_message && !*settled))
+        })
+        .map(|(key, _, _, _, _)| *key)
+        .collect()
+}
+
+/// Whether the extension's worker is a receiver of this connect, for an
+/// opener that is not that worker.
+fn worker_expected(extension_id: &str, worker_key: Option<usize>, receiver_event: &str) -> bool {
+    if let Some(key) = worker_key {
+        if native_channel::channel_listeners_settled(key) {
+            channel_listening(key, receiver_event)
+        } else {
+            log_port(&format!(
+                "connect ext={extension_id}: worker listener report unknown key={key}, treating as wake candidate"
+            ));
+            super::has_background_content(extension_id)
+        }
+    } else {
+        let worker_report = WORKER_LISTENERS.with(|slot| slot.borrow().get(extension_id).cloned());
+        match worker_report {
+            Some(events) => events.contains(receiver_event),
+            None => super::has_background_content(extension_id),
+        }
+    }
+}
+
 /// Handles the shim's runtime.connect: finds the extension's contexts
 /// listening to the receiver event (runtime.onConnect for extension ports,
 /// runtime.onMessage for the browser-owned one-shot transport), delivers
@@ -938,47 +1022,7 @@ pub(super) fn connect(
     };
     let worker_key = live_worker_key(extension_id);
 
-    let scan: Vec<(usize, bool, bool, bool, bool)> =
-        native_channel::channels_of_extension(extension_id)
-            .into_iter()
-            .map(|key| {
-                (
-                    key,
-                    key == opener,
-                    channel_listening(key, receiver_event),
-                    // Every worker-role channel is excluded by role, never by
-                    // comparison against the current key: superseded worker
-                    // generations keep their entries open indefinitely and
-                    // their last listener report still claims the receiver
-                    // events, so a key comparison alone would deliver
-                    // connects into corpses — the measured fixed7 shape,
-                    // where a page's connect reached the broker and was
-                    // never delivered. The live worker joins as a receiver
-                    // through the wake path's own flush, not this scan.
-                    native_channel::channel_role(key).as_deref() == Some("worker"),
-                    native_channel::channel_listeners_settled(key),
-                )
-            })
-            .collect();
-    log_port(&format!(
-        "connect scan ext={extension_id} opener={opener} candidates={scan:?}"
-    ));
-    let receivers: HashSet<usize> = scan
-        .iter()
-        .filter(|(_, is_opener, listening, is_worker, settled)| {
-            !is_opener
-                && !*is_worker
-                // One-shot messages are browser-owned transport, so an
-                // extension page whose first listener report is still in
-                // flight is an optimistic receiver: if evaluation never
-                // registers onMessage, the shim endpoint itself answers
-                // "no response". Ordinary connects keep the authoritative
-                // positive scan because exposing them to extension code
-                // would fabricate an onConnect event.
-                && (*listening || (for_message && !*settled))
-        })
-        .map(|(key, _, _, _, _)| *key)
-        .collect();
+    let receivers = connect_receivers(opener, extension_id, receiver_event, for_message);
 
     // Chrome never loops a runtime message or connect back into the sender's
     // own context. When the opener IS the live worker channel the worker is
@@ -997,24 +1041,8 @@ pub(super) fn connect(
     // path, the second joins the same queue/probe path instead of being scanned
     // as an authoritative absence. Once THIS channel's report exists it is
     // authoritative for this generation.
-    let worker_expected = !opener_is_worker
-        && if let Some(key) = worker_key {
-            if native_channel::channel_listeners_settled(key) {
-                channel_listening(key, receiver_event)
-            } else {
-                log_port(&format!(
-                    "connect ext={extension_id}: worker listener report unknown key={key}, treating as wake candidate"
-                ));
-                super::has_background_content(extension_id)
-            }
-        } else {
-            let worker_report =
-                WORKER_LISTENERS.with(|slot| slot.borrow().get(extension_id).cloned());
-            match worker_report {
-                Some(events) => events.contains(receiver_event),
-                None => super::has_background_content(extension_id),
-            }
-        };
+    let worker_expected =
+        !opener_is_worker && worker_expected(extension_id, worker_key, receiver_event);
 
     let mut worker_pending = false;
     let mut worker_direct = None;
@@ -1023,13 +1051,7 @@ pub(super) fn connect(
             if worker_sendable_now(extension_id, key) {
                 worker_direct = Some(key);
             } else {
-                enqueue_worker_event(extension_id, envelope.clone());
-                PENDING_WORKER_PORTS.with(|slot| {
-                    slot.borrow_mut()
-                        .entry(extension_id.to_owned())
-                        .or_default()
-                        .push(port_id.to_owned());
-                });
+                hold_for_worker(extension_id, port_id, envelope.clone());
                 worker_pending = true;
                 engage_worker_probe(extension_id, key, "connect");
             }
@@ -1041,13 +1063,7 @@ pub(super) fn connect(
             // interface is the difference between the vault still unlocked and
             // a cold start.
             super::nudge_worker(extension_id, "wake");
-            enqueue_worker_event(extension_id, envelope.clone());
-            PENDING_WORKER_PORTS.with(|slot| {
-                slot.borrow_mut()
-                    .entry(extension_id.to_owned())
-                    .or_default()
-                    .push(port_id.to_owned());
-            });
+            hold_for_worker(extension_id, port_id, envelope.clone());
             worker_pending = true;
             supervise_wake(extension_id);
         }
@@ -1071,13 +1087,7 @@ pub(super) fn connect(
             // The channel vanished between the scan and the send. Keep the
             // connect ordered behind recovery exactly as if it had been found
             // unproven in the scan.
-            enqueue_worker_event(extension_id, envelope);
-            PENDING_WORKER_PORTS.with(|slot| {
-                slot.borrow_mut()
-                    .entry(extension_id.to_owned())
-                    .or_default()
-                    .push(port_id.to_owned());
-            });
+            hold_for_worker(extension_id, port_id, envelope);
             delivered.remove(&key);
             worker_pending = true;
             engage_worker_probe(extension_id, key, "connect-send-missing");
@@ -1103,6 +1113,12 @@ pub(super) fn connect(
     })
 }
 
+/// One open port as it stands now, copied out so that no borrow of the
+/// port table is held while its ends are messaged.
+fn open_port(port_id: &str) -> Option<LocalPort> {
+    PORTS.with(|slot| slot.borrow().get(port_id).cloned())
+}
+
 /// Relays one port message along Chrome's star topology: the opener's
 /// messages fan out to every receiver, a receiver's go to the opener only.
 /// While a worker wake is in flight the opener's messages join the ordered
@@ -1113,12 +1129,12 @@ pub(super) fn port_message(
     port_id: &str,
     message: &serde_json::Value,
 ) {
-    let state = PORTS.with(|slot| {
-        slot.borrow()
-            .get(port_id)
-            .map(|port| (port.opener, port.receivers.clone(), port.worker_pending))
-    });
-    let Some((opener, receivers, worker_pending)) = state else {
+    let Some(LocalPort {
+        opener,
+        receivers,
+        worker_pending,
+    }) = open_port(port_id)
+    else {
         return;
     };
     let envelope = message_envelope(port_id, message);
@@ -1149,12 +1165,10 @@ pub(super) fn port_message(
 /// receiver; receiver loss ends it for the opener only once the last
 /// receiver is gone — Chrome's teardown shape.
 pub(super) fn port_disconnect(port_id: &str, initiated_by: usize) {
-    let state = PORTS.with(|slot| {
-        slot.borrow()
-            .get(port_id)
-            .map(|port| (port.opener, port.receivers.clone()))
-    });
-    let Some((opener, receivers)) = state else {
+    let Some(LocalPort {
+        opener, receivers, ..
+    }) = open_port(port_id)
+    else {
         return;
     };
     if initiated_by == opener {
