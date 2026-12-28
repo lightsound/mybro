@@ -95,7 +95,7 @@ fn schedule_pending_finish(id: String, generation: u64, wait: Duration) {
 }
 
 fn finish_extension_parse(
-    id: String,
+    id: &str,
     generation: u64,
     extension_ptr: *mut AnyObject,
     error_ptr: *mut AnyObject,
@@ -117,30 +117,30 @@ fn finish_extension_parse(
         };
         let current = runtime
             .pending
-            .get(&id)
+            .get(id)
             .is_some_and(|pending| pending.generation == generation);
         if !current {
             return;
         }
         if let Some(error) = error {
-            let pending = runtime.pending.remove(&id);
-            set_load_error(&id, Some(error.clone()));
+            let pending = runtime.pending.remove(id);
+            set_load_error(id, Some(error.clone()));
             if let Some(reply) = pending.and_then(|pending| pending.reply) {
                 let _ = reply.send(Err(error));
             }
             return;
         }
         let Some(extension) = extension else {
-            let pending = runtime.pending.remove(&id);
+            let pending = runtime.pending.remove(id);
             let error = "WKWebExtension loading returned no extension".to_owned();
-            set_load_error(&id, Some(error.clone()));
+            set_load_error(id, Some(error.clone()));
             if let Some(reply) = pending.and_then(|pending| pending.reply) {
                 let _ = reply.send(Err(error));
             }
             return;
         };
         let mut reply = None;
-        if let Some(pending) = runtime.pending.get_mut(&id) {
+        if let Some(pending) = runtime.pending.get_mut(id) {
             pending.extension = Some(extension);
             reply.clone_from(&pending.reply);
         }
@@ -149,11 +149,11 @@ fn finish_extension_parse(
         }
         if runtime
             .pending
-            .get(&id)
+            .get(id)
             .is_some_and(|pending| pending.auto_finish)
         {
             finish = Some((
-                id.clone(),
+                id.to_owned(),
                 generation,
                 fresh_controller_wait(runtime.created),
             ));
@@ -181,34 +181,33 @@ pub(super) fn start_pending_load(
             .expect("ensure_runtime leaves the runtime initialized");
         runtime.next_generation = runtime.next_generation.wrapping_add(1).max(1);
         let generation = runtime.next_generation;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&package_dir.to_string_lossy()));
+        let id = record.id.clone();
         runtime.pending.insert(
-            record.id.clone(),
+            id.clone(),
             PendingExtensionLoad {
-                record: record.clone(),
-                package_dir: package_dir.clone(),
+                record,
+                package_dir,
                 generation,
                 extension: None,
                 reply,
                 auto_finish,
             },
         );
-        let url = NSURL::fileURLWithPath(&NSString::from_str(&package_dir.to_string_lossy()));
-        let id = record.id.clone();
         let completion = RcBlock::new(move |extension: *mut AnyObject, error: *mut AnyObject| {
-            finish_extension_parse(id.clone(), generation, extension, error);
+            finish_extension_parse(&id, generation, extension, error);
         });
         WKWebExtension::parse_with_resource_base_url(&url, &completion);
         Ok(generation)
     })
 }
 
-pub(super) fn parse_and_load(record: ExtensionRecord, package_dir: PathBuf) -> Result<(), String> {
+pub(super) fn parse_and_load(record: &ExtensionRecord, package_dir: PathBuf) -> Result<(), String> {
     let (sender, receiver) = mpsc::channel();
     let parse_record = record.clone();
-    let parse_dir = package_dir;
     let generation =
-        run_on_main(move || start_pending_load(parse_record, parse_dir, Some(sender), false))?;
-    let result = finish_parse_and_load(&record.id, generation, receiver);
+        run_on_main(move || start_pending_load(parse_record, package_dir, Some(sender), false))?;
+    let result = finish_parse_and_load(&record.id, generation, &receiver);
     if result.is_err() {
         // every post-start failure must reap the pending entry it armed: a
         // zombie entry would swallow the late parse completion into a load
@@ -222,7 +221,7 @@ pub(super) fn parse_and_load(record: ExtensionRecord, package_dir: PathBuf) -> R
 fn finish_parse_and_load(
     id: &str,
     generation: u64,
-    receiver: mpsc::Receiver<Result<(), String>>,
+    receiver: &mpsc::Receiver<Result<(), String>>,
 ) -> Result<(), String> {
     receiver
         .recv_timeout(Duration::from_secs(20))

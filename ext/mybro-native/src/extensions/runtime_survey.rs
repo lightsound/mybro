@@ -23,7 +23,7 @@ fn manifest_of(package_dir: &std::path::Path) -> Option<serde_json::Value> {
 
 fn make_context(
     context_type: &str,
-    document_url: Option<String>,
+    document_url: Option<&str>,
     extension_id: &str,
     tab_id: i64,
     window_id: i64,
@@ -31,7 +31,7 @@ fn make_context(
     let origin = format!("chrome-extension://{extension_id}");
     serde_json::json!({
         "contextType": context_type,
-        "contextId": format!("{context_type}:{tab_id}:{}", document_url.as_deref().unwrap_or("")),
+        "contextId": format!("{context_type}:{tab_id}:{}", document_url.unwrap_or("")),
         "documentUrl": document_url,
         "documentOrigin": origin,
         "tabId": tab_id,
@@ -82,7 +82,7 @@ pub(super) fn contexts_json(extension_id: &str) -> serde_json::Value {
             if let Some(worker) = worker {
                 contexts.push(make_context(
                     "BACKGROUND",
-                    Some(format!("chrome-extension://{extension_id}/{worker}")),
+                    Some(&format!("chrome-extension://{extension_id}/{worker}")),
                     extension_id,
                     -1,
                     -1,
@@ -93,7 +93,7 @@ pub(super) fn contexts_json(extension_id: &str) -> serde_json::Value {
         // POPUP: real live state — presentations still on screen, with the
         // webview's current URL rather than the manifest's default path.
         for url in action_popup::open_popup_urls(extension_id) {
-            contexts.push(make_context("POPUP", Some(url), extension_id, -1, -1));
+            contexts.push(make_context("POPUP", Some(&url), extension_id, -1, -1));
         }
 
         // OFFSCREEN_DOCUMENT: real live state — the browser owns the surface
@@ -103,7 +103,7 @@ pub(super) fn contexts_json(extension_id: &str) -> serde_json::Value {
         if let Some(url) = super::offscreen::document_present(extension_id) {
             contexts.push(make_context(
                 "OFFSCREEN_DOCUMENT",
-                Some(url),
+                Some(&url),
                 extension_id,
                 -1,
                 -1,
@@ -125,9 +125,9 @@ pub(super) fn contexts_json(extension_id: &str) -> serde_json::Value {
             if host_matches {
                 contexts.push(make_context(
                     "TAB",
-                    Some(url),
+                    Some(&url),
                     extension_id,
-                    index as i64,
+                    i64::try_from(index).unwrap_or(i64::MAX),
                     1,
                 ));
             }

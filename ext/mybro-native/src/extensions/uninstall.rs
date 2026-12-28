@@ -7,14 +7,14 @@ use super::{
 };
 use crate::extension_store::ExtensionRecord;
 
-pub(super) fn uninstall_impl(id: String) -> Result<Vec<ExtensionRecord>, String> {
+pub(super) fn uninstall_impl(id: &str) -> Result<Vec<ExtensionRecord>, String> {
     let _lifecycle = LIFECYCLE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let record = services_result_mut(|services| services.store.record(&id))?
+    let record = services_result_mut(|services| services.store.record(id))?
         .ok_or_else(|| "the extension is not installed".to_owned())?;
-    unload_extension_on_main(&id)?;
-    if let Err(error) = uninstall_after_unload(&id, &record) {
+    unload_extension_on_main(id)?;
+    if let Err(error) = uninstall_after_unload(id, &record) {
         // The context is already gone but the record survives, so a bare
         // error return would strand the extension enabled-yet-unloaded, with
         // no way back: re-enabling would early-return on the stored flag.

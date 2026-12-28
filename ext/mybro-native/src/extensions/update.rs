@@ -6,19 +6,19 @@ use super::{
 };
 use crate::extension_store::{self, ExtensionRecord};
 
-pub(super) fn update_impl(id: String, token: String) -> Result<Vec<ExtensionRecord>, String> {
+pub(super) fn update_impl(id: &str, token: &str) -> Result<Vec<ExtensionRecord>, String> {
     let _lifecycle = LIFECYCLE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !extension_store::valid_token(&id) {
+    if !extension_store::valid_token(id) {
         return Err("invalid extension id".to_owned());
     }
-    let old_record = services_result_mut(|services| services.store.record(&id))?
+    let old_record = services_result_mut(|services| services.store.record(id))?
         .ok_or_else(|| "the extension is not installed".to_owned())?;
-    let inspection = consume_inspection(&token)?;
-    let slot = services_result(|services| services.store.next_slot(&id, old_record.active_slot))?;
+    let inspection = consume_inspection(token)?;
+    let slot = services_result(|services| services.store.next_slot(id, old_record.active_slot))?;
     let package_dir = services_result_mut(|services| {
-        extension_store::move_inspection_to_slot(&services.store, &inspection, &id, slot)
+        extension_store::move_inspection_to_slot(&services.store, &inspection, id, slot)
     })
     .inspect_err(|_error| {
         let _ = crate::ext_package::remove_tree(&inspection.staged_dir);
@@ -26,7 +26,7 @@ pub(super) fn update_impl(id: String, token: String) -> Result<Vec<ExtensionReco
 
     let now = extension_store::now_secs();
     let new_record = ExtensionRecord {
-        id: id.clone(),
+        id: id.to_owned(),
         name: inspection.metadata.name.clone(),
         version: inspection.metadata.version.clone(),
         enabled: old_record.enabled,
@@ -65,11 +65,11 @@ pub(super) fn update_impl(id: String, token: String) -> Result<Vec<ExtensionReco
         remove_package_install_quietly(&package_dir);
     };
     if old_record.enabled {
-        if let Err(error) = unload_extension_on_main(&id) {
+        if let Err(error) = unload_extension_on_main(id) {
             cleanup_failed_update();
             return Err(error);
         }
-        if let Err(error) = parse_and_load(new_record.clone(), package_dir.clone()) {
+        if let Err(error) = parse_and_load(&new_record, package_dir.clone()) {
             let restore_error = restore_record_after_failed_update(&old_record);
             cleanup_failed_update();
             return Err(match restore_error {
@@ -83,14 +83,13 @@ pub(super) fn update_impl(id: String, token: String) -> Result<Vec<ExtensionReco
 
     if let Err(error) = services_result_mut(|services| services.store.put_record(new_record)) {
         if old_record.enabled {
-            let _ = unload_extension_on_main(&id);
+            let _ = unload_extension_on_main(id);
             let _ = restore_record_after_failed_update(&old_record);
         }
         cleanup_failed_update();
         return Err(error);
     }
-    let old_slot =
-        services_result(|services| services.store.slot_path(&id, old_record.active_slot));
+    let old_slot = services_result(|services| services.store.slot_path(id, old_record.active_slot));
     if let Ok(old_slot) = old_slot
         && old_slot != package_dir
     {

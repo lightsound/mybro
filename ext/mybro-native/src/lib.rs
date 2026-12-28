@@ -34,6 +34,17 @@ mod vault;
 #[cfg(target_os = "macos")]
 mod webview;
 
+/// Milliseconds since the Unix epoch: 0 when the clock is set before it, and
+/// saturating should it ever outgrow 64 bits.
+#[cfg(target_os = "macos")]
+pub(crate) fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
 /// The native components this crate registers on macOS.
 #[native_components(macos)]
 fn components(components: &nsh_platform_macos::Components) {

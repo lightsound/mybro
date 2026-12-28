@@ -1575,6 +1575,7 @@ dependencies = [
  "nsh-engine",
  "nsh-platform-apple",
  "nsh-platform-macos",
+ "num-traits",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

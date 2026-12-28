@@ -339,12 +339,13 @@ mod tests {
             if byte == b'=' {
                 break;
             }
-            let value = alphabet.iter().position(|b| *b == byte).expect("base64") as u32;
+            let value = alphabet.iter().position(|b| *b == byte).expect("base64");
+            let value = u32::try_from(value).unwrap();
             acc = (acc << 6) | value;
             bits += 6;
             if bits >= 8 {
                 bits -= 8;
-                out.push((acc >> bits) as u8);
+                out.push(u8::try_from((acc >> bits) & 0xff).unwrap());
             }
         }
         out

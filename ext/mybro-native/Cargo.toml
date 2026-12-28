@@ -17,6 +17,7 @@ unicode-normalization = "=0.1.25"
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.10.1", default-features = false }
 nsh-platform-apple = "0.10.1"
+num-traits = "0.2.19"
 objc2 = "0.6.5"
 objc2-foundation = "0.3.2"
 objc2-app-kit = "0.3.2"
@@ -217,13 +218,7 @@ unnecessary_safety_comment = "warn"
 # Not clean yet: the count is the number of places still to fix. Fix them,
 # then delete the line (pedantic, nursery) or set it to "warn" (restriction).
 # Never add a line here.
-expect_used = "allow" # 38
-needless_pass_by_value = "allow" # 29
-cast_possible_truncation = "allow" # 26
+expect_used = "allow" # 36
 indexing_slicing = "allow" # 24
 string_slice = "allow" # 20
 too_many_lines = "allow" # 12
-cast_precision_loss = "allow" # 3
-case_sensitive_file_extension_comparisons = "allow" # 1
-cast_possible_wrap = "allow" # 2
-cast_sign_loss = "allow" # 2

@@ -1,6 +1,6 @@
 # cargo-dupes: duplicate and near-duplicate Rust, compared as normalized syntax
 # trees. The four numbers are what the crate held on 2026-12-28 (82 exact
-# groups over 5.17% of lines, 14 near groups over 0.97%). They are ceilings:
+# groups over 5.05% of lines, 13 near groups over 0.92%). They are ceilings:
 # lower them as duplication is removed, and never raise them.
 # There is no list of ignored groups. cargo-dupes names a group by a
 # fingerprint of its contents, so an edit inside a listed group gave it a new
@@ -8,6 +8,6 @@
 # See docs/agent/verification.md.
 exclude = ["target"]
 max_exact_duplicates = 82
-max_near_duplicates = 14
-max_exact_percent = 5.2
+max_near_duplicates = 13
+max_exact_percent = 5.1
 max_near_percent = 1.0

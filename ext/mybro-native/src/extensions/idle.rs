@@ -19,7 +19,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use core_foundation::base::TCFType as _;
 use core_foundation::dictionary::CFDictionary;
@@ -113,7 +112,7 @@ fn idle_seconds() -> u64 {
         let number = unsafe { CFNumber::wrap_under_create_rule(raw.cast()) };
         number.to_i64().unwrap_or(0)
     };
-    (nanoseconds.max(0) as u64) / 1_000_000_000
+    u64::try_from(nanoseconds).unwrap_or(0) / 1_000_000_000
 }
 
 /// Whether the screen is locked right now, per the session dictionary.
@@ -199,7 +198,8 @@ fn arm_timer() {
             return;
         }
         let delay = WATCHES.with(|watches| polling_interval(&watches.borrow()));
-        let when = dispatch2::DispatchTime::NOW.time((delay * 1_000_000_000) as i64);
+        let when = dispatch2::DispatchTime::NOW
+            .time(i64::try_from(delay.saturating_mul(1_000_000_000)).unwrap_or(i64::MAX));
         let _ = dispatch2::DispatchQueue::main().after(when, move || {
             let current = TIMER_GENERATION.with(|slot| *slot.borrow());
             if current != generation {
@@ -236,7 +236,11 @@ fn tick() {
     });
     for (extension_id, state) in transitions {
         super::trace(&format!("idle: {extension_id} -> {state}"));
-        super::local_ports::push_worker_event(&extension_id, "idle.onStateChanged", json!([state]));
+        super::local_ports::push_worker_event(
+            &extension_id,
+            "idle.onStateChanged",
+            &json!([state]),
+        );
     }
 }
 
@@ -250,9 +254,7 @@ fn query_state(extension_id: &str, params: &serde_json::Value) -> serde_json::Va
     // the machine-wide consideration is the caller's own interval — the
     // query does not register a watch.
     let (state, idle, locked) = state_facts(interval);
-    let at_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as u64);
+    let at_ms = crate::unix_millis();
     // The worker's report reaches the harness minutes after the query ran.
     // Recording the machine inputs at this exact answer is what keeps the
     // harness oracle machine-relative without comparing a stale state to a
@@ -330,7 +332,7 @@ pub(super) fn machine_screen_locked() -> bool {
 /// so the whole delivery leg (wake, queue, flush, listener) is what the
 /// measurement evidences. The trigger is the only synthetic part.
 pub(super) fn emit_test_transition(extension_id: &str, state: &str) -> bool {
-    super::local_ports::push_worker_event(extension_id, "idle.onStateChanged", json!([state]))
+    super::local_ports::push_worker_event(extension_id, "idle.onStateChanged", &json!([state]))
 }
 
 /// Extension unload/reload ends its watch, Chrome's shape: nothing of the

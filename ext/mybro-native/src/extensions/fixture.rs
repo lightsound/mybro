@@ -131,8 +131,8 @@ fn finish_fixture_load(extension_ptr: *mut AnyObject, error_ptr: *mut AnyObject)
     });
 }
 
-pub(super) fn start_fixture_load(path: String) -> Result<(), String> {
-    validate_fixture_path(&path)?;
+pub(super) fn start_fixture_load(path: &str) -> Result<(), String> {
+    validate_fixture_path(path)?;
     ensure_runtime()?;
     EXTENSION_RUNTIME.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -143,11 +143,11 @@ pub(super) fn start_fixture_load(path: String) -> Result<(), String> {
             return Ok::<(), String>(());
         }
         unload_fixture_context(runtime)?;
-        runtime.fixture = FixtureState::loading(path.clone());
+        runtime.fixture = FixtureState::loading(path.to_owned());
         Ok::<(), String>(())
     })?;
 
-    let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path));
     let completion = RcBlock::new(move |extension: *mut AnyObject, error: *mut AnyObject| {
         finish_fixture_load(extension, error);
     });

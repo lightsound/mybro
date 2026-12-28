@@ -14,7 +14,6 @@ use std::{
     net::Ipv4Addr,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use nsh_core::JsonValue;
@@ -109,7 +108,7 @@ impl WebNotifications {
         let origin = geolocation::script_message_origin(message);
         match kind {
             "mybro:notification:permission" => self.request_permission(web, origin, id, cx),
-            "mybro:notification:show" => self.show(cx, origin, id, &value),
+            "mybro:notification:show" => self.show(cx, &origin, id, &value),
             "mybro:notification:close" => self.close(cx, id),
             _ => {}
         }
@@ -173,7 +172,7 @@ impl WebNotifications {
             return;
         }
         if shown {
-            respond(&self.inner, id, json!({ "kind": "show" }));
+            respond(&self.inner, id, &json!({ "kind": "show" }));
             return;
         }
         self.remove_live(id);
@@ -185,13 +184,13 @@ impl WebNotifications {
         respond(
             &self.inner,
             id,
-            json!({ "kind": "error", "message": message }),
+            &json!({ "kind": "error", "message": message }),
         );
     }
 
     fn request_permission(&self, web: &AnyObject, origin: String, id: u32, cx: &ComponentContext) {
         if !secure_notification_origin(&origin) {
-            respond(&self.inner, id, permission_payload(false));
+            respond(&self.inner, id, &permission_payload(false));
             return;
         }
         if let Some(granted) = self
@@ -199,7 +198,7 @@ impl WebNotifications {
             .site_permissions
             .decision(&origin, PermissionKind::Notification)
         {
-            respond(&self.inner, id, permission_payload(granted));
+            respond(&self.inner, id, &permission_payload(granted));
             return;
         }
         self.inner
@@ -238,19 +237,19 @@ impl WebNotifications {
                 .remove(&origin)
                 .unwrap_or_default();
             for waiter in waiters {
-                respond(&inner, waiter, permission_payload(granted));
+                respond(&inner, waiter, &permission_payload(granted));
             }
         });
     }
 
-    fn show(&self, cx: &ComponentContext, origin: String, id: u32, value: &JsonValue) {
-        if self.inner.shutdown.get() || !secure_notification_origin(&origin) {
+    fn show(&self, cx: &ComponentContext, origin: &str, id: u32, value: &JsonValue) {
+        if self.inner.shutdown.get() || !secure_notification_origin(origin) {
             return;
         }
         if self
             .inner
             .site_permissions
-            .decision(&origin, PermissionKind::Notification)
+            .decision(origin, PermissionKind::Notification)
             != Some(true)
         {
             // The shim only posts while its permission is granted. A mismatch
@@ -262,21 +261,21 @@ impl WebNotifications {
             respond(
                 &self.inner,
                 id,
-                json!({ "kind": "error", "message": "The notification payload was invalid" }),
+                &json!({ "kind": "error", "message": "The notification payload was invalid" }),
             );
             return;
         };
-        if !self.admit_show(&origin) {
+        if !self.admit_show(origin) {
             log::warn!("mybro/webview: dropped notification burst from {origin}");
             respond(
                 &self.inner,
                 id,
-                json!({ "kind": "error", "message": "The notification rate limit was exceeded" }),
+                &json!({ "kind": "error", "message": "The notification rate limit was exceeded" }),
             );
             return;
         }
         if !request.tag.is_empty() {
-            let key = (origin.clone(), request.tag.clone());
+            let key = (origin.to_owned(), request.tag.clone());
             // End the lookup borrow before closing: replacement recursively
             // removes the old tag row from these same maps.
             let replaced = self.inner.tags.borrow().get(&key).copied();
@@ -286,7 +285,7 @@ impl WebNotifications {
         }
         let host_id = self.next_host_id();
         let notification = LiveNotification {
-            origin: origin.clone(),
+            origin: origin.to_owned(),
             tag: request.tag.clone(),
             host_id: host_id.clone(),
         };
@@ -295,7 +294,7 @@ impl WebNotifications {
             self.inner
                 .tags
                 .borrow_mut()
-                .insert((origin.clone(), request.tag.clone()), id);
+                .insert((origin.to_owned(), request.tag.clone()), id);
         }
         cx.emit(
             "webNotification",
@@ -316,7 +315,7 @@ impl WebNotifications {
             return;
         };
         emit_close(cx, &notification);
-        respond(&self.inner, id, json!({ "kind": "close" }));
+        respond(&self.inner, id, &json!({ "kind": "close" }));
     }
 
     fn close_replaced(&self, cx: &ComponentContext, id: u32) {
@@ -324,7 +323,7 @@ impl WebNotifications {
             return;
         };
         emit_close(cx, &notification);
-        respond(&self.inner, id, json!({ "kind": "close" }));
+        respond(&self.inner, id, &json!({ "kind": "close" }));
     }
 
     fn remove_live(&self, id: u32) -> Option<LiveNotification> {
@@ -340,7 +339,7 @@ impl WebNotifications {
     }
 
     fn admit_show(&self, origin: &str) -> bool {
-        let now = now_ms();
+        let now = crate::unix_millis();
         let mut recent = self.inner.recent_shows.borrow_mut();
         let entries = recent.entry(origin.to_owned()).or_default();
         let (admitted, kept) = sliding_window_admission(
@@ -375,12 +374,11 @@ fn permission_payload(granted: bool) -> JsonValue {
     json!({ "kind": "permission", "permission": if granted { "granted" } else { "denied" } })
 }
 
-fn respond(inner: &Rc<NotificationInner>, id: u32, payload: JsonValue) {
+fn respond(inner: &Rc<NotificationInner>, id: u32, payload: &JsonValue) {
     let Some(web) = inner.web.borrow().as_ref().and_then(objc2::rc::Weak::load) else {
         return;
     };
-    let (Ok(id), Ok(payload)) = (serde_json::to_string(&id), serde_json::to_string(&payload))
-    else {
+    let (Ok(id), Ok(payload)) = (serde_json::to_string(&id), serde_json::to_string(payload)) else {
         return;
     };
     // JSON is a subset of JavaScript; both operands are serializer output,
@@ -418,12 +416,6 @@ fn parse_show(value: &JsonValue) -> Option<ShowRequest> {
             .and_then(JsonValue::as_bool)
             .unwrap_or(false),
     })
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as u64)
 }
 
 /// Pure sliding-window admission. The first `limit` requests are admitted;

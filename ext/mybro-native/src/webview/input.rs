@@ -190,7 +190,8 @@ fn us_key_code(c: char) -> Option<u16> {
     let c = u8::try_from(c.to_ascii_lowercase())
         .ok()
         .filter(|&c| c != 0)?;
-    US_KEYS.iter().position(|&k| k == c).map(|i| i as u16)
+    let index = US_KEYS.iter().position(|&k| k == c)?;
+    u16::try_from(index).ok()
 }
 
 /// The key, and whether Shift is down, that type `c` on the US layout:
@@ -209,7 +210,8 @@ fn us_typing_key(c: char) -> Option<(u16, bool)> {
     US_KEYS
         .iter()
         .position(|&k| k != 0 && nsh_core::keymap::shifted(k as char) == c)
-        .map(|i| (i as u16, true))
+        .and_then(|i| u16::try_from(i).ok())
+        .map(|i| (i, true))
 }
 
 #[cfg(test)]

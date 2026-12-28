@@ -22,13 +22,13 @@ fn extension_load_active(id: &str) -> bool {
     .unwrap_or(false)
 }
 
-pub(super) fn set_enabled_impl(id: String, enabled: bool) -> Result<Vec<ExtensionRecord>, String> {
+pub(super) fn set_enabled_impl(id: &str, enabled: bool) -> Result<Vec<ExtensionRecord>, String> {
     let _lifecycle = LIFECYCLE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut record = services_result_mut(|services| services.store.record(&id))?
+    let mut record = services_result_mut(|services| services.store.record(id))?
         .ok_or_else(|| "the extension is not installed".to_owned())?;
-    if record.enabled == enabled && (!enabled || extension_load_active(&id)) {
+    if record.enabled == enabled && (!enabled || extension_load_active(id)) {
         return list_records();
     }
     // An already-"enabled" record with no live context and no pending load is
@@ -38,19 +38,19 @@ pub(super) fn set_enabled_impl(id: String, enabled: bool) -> Result<Vec<Extensio
     // the load and repairs the state.
     if enabled {
         let package_dir = services_result(|services| services.store.active_path(&record))?;
-        parse_and_load(record.clone(), package_dir)?;
+        parse_and_load(&record, package_dir)?;
         record.enabled = true;
         if let Err(error) =
             services_result_mut(|services| services.store.put_record(record.clone()))
         {
-            let _ = unload_extension_on_main(&id);
+            let _ = unload_extension_on_main(id);
             return Err(error);
         }
     } else {
-        unload_extension_on_main(&id)?;
+        unload_extension_on_main(id)?;
         record.enabled = false;
         services_result_mut(|services| services.store.put_record(record.clone()))?;
-        set_load_error(&id, None);
+        set_load_error(id, None);
     }
     list_records()
 }

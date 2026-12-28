@@ -501,12 +501,22 @@ fn consume_inspection(token: &str) -> Result<Inspection, String> {
     services_result_mut(|services| services.store.consume_inspection(token))
 }
 
+/// Runs `job` on the blocking threads. A job that panicked or was cancelled
+/// answers with its join error's text.
+async fn blocking_result<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    blocking(job)
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()))
+}
+
 fn restore_record_after_failed_update(record: &ExtensionRecord) -> Option<String> {
     if !record.enabled {
         return None;
     }
     let package_dir = services_result(|services| services.store.active_path(record)).ok()?;
-    parse_and_load(record.clone(), package_dir).err()
+    parse_and_load(record, package_dir).err()
 }
 
 pub(crate) fn test_fixture_configured() -> bool {
@@ -549,7 +559,7 @@ pub(crate) fn initialize_from_environment() {
         let Ok(path) = std::env::var(TEST_FIXTURE_ENV) else {
             return;
         };
-        if let Err(error) = run_on_main(move || start_fixture_load(path)) {
+        if let Err(error) = run_on_main(move || start_fixture_load(&path)) {
             log::error!("mybro/extensions: fixture initialization failed: {error}");
         }
     }
@@ -857,45 +867,33 @@ impl Extensions {
     /// Validates and privately stages a chosen package, returning the exact
     /// metadata any consent UI may show. Nothing is installed or loaded here.
     pub(crate) async fn inspect(path: String) -> Result<InspectedExtension, String> {
-        blocking(move || inspect_impl(path))
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()))
+        blocking_result(move || inspect_impl(path)).await
     }
 
     /// Validates, signature-verifies and privately stages a chosen `.crx`
     /// package for the Chrome-compat route. Nothing is installed or loaded.
     pub(crate) async fn inspect_crx(path: String) -> Result<InspectedExtension, String> {
-        blocking(move || inspect_crx_impl(path))
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()))
+        blocking_result(move || inspect_crx_impl(path)).await
     }
 
     /// Discards a private staged inspection after cancelled consent.
     pub(crate) async fn discard_inspection(token: String) -> Result<(), String> {
-        blocking(move || discard_inspection_impl(token))
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()))
+        blocking_result(move || discard_inspection_impl(&token)).await
     }
 
     /// Installs an already inspected package after explicit user consent.
     pub(crate) async fn install(token: String) -> Result<Vec<ExtensionRecord>, String> {
-        blocking(move || install_impl(token))
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()))
+        blocking_result(move || install_impl(&token)).await
     }
 
     /// Replaces an installed package with an already inspected update after explicit user consent.
     pub(crate) async fn update(id: String, token: String) -> Result<Vec<ExtensionRecord>, String> {
-        blocking(move || update_impl(id, token))
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()))
+        blocking_result(move || update_impl(&id, &token)).await
     }
 
     /// Lists installed extensions and honest load errors.
     pub(crate) async fn list() -> Result<Vec<ExtensionRecord>, String> {
-        blocking(list_records)
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()))
+        blocking_result(list_records).await
     }
 
     /// Enables or disables an extension. Disabled extensions are unloaded and produce no new injection or events.
@@ -903,16 +901,12 @@ impl Extensions {
         id: String,
         enabled: bool,
     ) -> Result<Vec<ExtensionRecord>, String> {
-        blocking(move || set_enabled_impl(id, enabled))
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()))
+        blocking_result(move || set_enabled_impl(&id, enabled)).await
     }
 
     /// Unloads an extension, deletes its WebKit data records, then removes its package and metadata.
     pub(crate) async fn uninstall(id: String) -> Result<Vec<ExtensionRecord>, String> {
-        blocking(move || uninstall_impl(id))
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()))
+        blocking_result(move || uninstall_impl(&id)).await
     }
 
     /// Registers the browser shell's listener for extension-requested tab
@@ -1013,7 +1007,7 @@ impl Extensions {
             Ok(local_ports::push_worker_event_for_fixture(
                 &extension_id,
                 "mybro.testWedge",
-                json!([]),
+                &json!([]),
             ))
         })
     }

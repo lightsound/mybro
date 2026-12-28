@@ -284,7 +284,7 @@ fn press_id(id: &str) -> bool {
     super::local_ports::push_worker_event(
         extension_id,
         "notifications.onClicked",
-        json!([notification_id]),
+        &json!([notification_id]),
     )
 }
 
