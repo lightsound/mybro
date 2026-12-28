@@ -222,6 +222,10 @@ mod tests {
     fn pdf_names_stay_within_download_name_limit() {
         let name = pdf_file_name(&"a".repeat(500), "example.com");
         assert!(name.len() <= 200, "{} bytes", name.len());
-        assert!(name.ends_with(".pdf"), "{name}");
+        assert_eq!(
+            std::path::Path::new(&name).extension(),
+            Some("pdf".as_ref()),
+            "{name}"
+        );
     }
 }

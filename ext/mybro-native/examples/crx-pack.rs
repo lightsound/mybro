@@ -3,18 +3,22 @@
 //!   cargo run --example crx-pack -- <extension-dir> <output.crx>
 
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
 use std::process::exit;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 3 && args.len() != 4 {
-        eprintln!("usage: crx-pack <extension-dir> <output.crx> [max-written-mb]");
+        let _ = writeln!(
+            std::io::stderr(),
+            "usage: crx-pack <extension-dir> <output.crx> [max-written-mb]"
+        );
         exit(2);
     }
     let source = Path::new(&args[1]);
     if !source.join("manifest.json").is_file() {
-        eprintln!("{}: no manifest.json", source.display());
+        let _ = writeln!(std::io::stderr(), "{}: no manifest.json", source.display());
         exit(1);
     }
     let zip = match args.get(3) {
@@ -30,7 +34,7 @@ fn main() {
     let zip = match zip {
         Ok(zip) => zip,
         Err(error) => {
-            eprintln!("zip failed: {error}");
+            let _ = writeln!(std::io::stderr(), "zip failed: {error}");
             exit(1);
         }
     };
@@ -38,8 +42,14 @@ fn main() {
     let key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("keygen");
     let bytes = mybro_native::pack_crx(&zip, &key);
     if let Err(error) = fs::write(&args[2], &bytes) {
-        eprintln!("write failed: {error}");
+        let _ = writeln!(std::io::stderr(), "write failed: {error}");
         exit(1);
     }
-    println!("packed {} -> {} ({} bytes)", args[1], args[2], bytes.len());
+    let _ = writeln!(
+        std::io::stdout(),
+        "packed {} -> {} ({} bytes)",
+        args[1],
+        args[2],
+        bytes.len()
+    );
 }

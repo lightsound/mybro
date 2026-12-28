@@ -171,7 +171,8 @@ pub(crate) fn with_ready(job: impl FnOnce() + 'static) {
     // Bundled preparation is started here as a fallback too; normally
     // prewarm already started it before any component exists.
     prepare();
-    let job = std::rc::Rc::new(RefCell::new(Some(Box::new(job) as ReadyJob)));
+    let job: ReadyJob = Box::new(job);
+    let job = std::rc::Rc::new(RefCell::new(Some(job)));
     let run = move || {
         if let Some(job) = job.borrow_mut().take() {
             job();
@@ -198,7 +199,7 @@ fn when_layer_ready(key: &'static LocalKey<RefCell<Layer>>, job: impl FnOnce() +
     key.with(|layer| {
         let mut layer = layer.borrow_mut();
         if let Prepared::Waiting(jobs) = &mut layer.prepared {
-            jobs.push(Box::new(job.take().expect("job once")) as ReadyJob);
+            jobs.push(Box::new(job.take().expect("job once")));
         }
     });
     // Not queued because the layer was idle or ready: already quiescent.
@@ -425,7 +426,7 @@ fn activation_pair() -> (Activation, Arc<dyn Fn(bool) + Send + Sync + 'static>) 
         waker: None,
     }));
     let completer_shared = Arc::clone(&shared);
-    let completer = Arc::new(move |result: bool| {
+    let completer: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |result: bool| {
         let waker = {
             let mut shared = completer_shared.lock().expect("activation lock");
             if shared.result.is_some() {
@@ -438,10 +439,7 @@ fn activation_pair() -> (Activation, Arc<dyn Fn(bool) + Send + Sync + 'static>) 
             waker.wake();
         }
     });
-    (
-        Activation { shared },
-        completer as Arc<dyn Fn(bool) + Send + Sync>,
-    )
+    (Activation { shared }, completer)
 }
 
 /// Whether the layer currently holds the compiled list for `identifier`.
@@ -460,12 +458,12 @@ fn layer_active_with(key: &'static LocalKey<RefCell<Layer>>, identifier: &str) -
 pub(crate) fn activate_downloaded(json: String, fingerprint: String) -> Activation {
     let (activation, completer) = activation_pair();
     DispatchQueue::main().exec_async(move || {
-        let identifier = format!("{DOWNLOADED_ID_PREFIX}.{fingerprint}");
         enum State {
             Active,
             Waiting,
             Fresh,
         }
+        let identifier = format!("{DOWNLOADED_ID_PREFIX}.{fingerprint}");
         let state = DOWNLOADED.with(|layer| {
             let layer = layer.borrow();
             let same = layer.identifier.as_deref() == Some(identifier.as_str());
@@ -519,8 +517,7 @@ const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_METADATA_BYTES: u64 = 64 * 1024;
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    crate::crx::hex(&Sha256::digest(bytes))
 }
 
 fn validate_sha256_hex(sha: &str) -> Result<(), String> {

@@ -736,7 +736,7 @@ mod tests {
 
     fn fixture_folder(root: &Path) -> PathBuf {
         let folder = root.join("fixture");
-        fs::create_dir(&folder).unwrap();
+        fs::create_dir_all(&folder).unwrap();
         fs::write(
             folder.join("manifest.json"),
             r#"{"manifest_version":3,"name":"Fixture","version":"1.0","permissions":["storage"]}"#,

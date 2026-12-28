@@ -401,3 +401,10 @@ fallow は TS/JS しか見ないため、コードの半分以上を占める `e
 - `weakened-test` を `error` に、`audit.failOnWeakening` と `--fail-on-baseline-growth` を有効にした。設定を緩める変更と、baseline に行を足す変更は CI で落ちる。
 - **重複の baseline ファイルは廃止した**: fallow は重複グループを「正規化した中身 + 出現数」の fingerprint で識別する。重複している5箇所のうち1箇所に1行足すだけで、残りが別の fingerprint で組み直され、重複は増えていないのに「baseline にない指摘 3 件、古い baseline 3 件」で落ちた。行の 31.9% が重複グループに入っている現状では、普通の編集のたびにこれが起きる。代わりに `duplication.threshold`(重複行の割合、32%)を全体の上限とし、変更が足した重複は `fallow audit` が落とす(コピーした関数を足すと両方落ち、上の組み直しではどちらも落ちないことを確認済み)。上限は重複が減るたびに下げる。
 - dead-code と health の baseline は、ファイルと名前で識別され行の移動や関数内の編集では動かないので、そのまま使う。
+
+### 追記 (同日): Rust の「Not clean yet」を 349 から 258 に、cargo-dupes も上限方式に
+
+- **52 箇所を修正**: hex 変換の5重複を `crx::hex` に統一、関数途中の入れ子定義を先頭へ、`Option<Option<..>>` だった vault メッセージの解析結果を3値の enum(`Foreign`/`Consumed`/`Capture`)に、examples の `println!` を明示的な `writeln!` に、など。
+- **39 箇所は「直すべきでない」と判断して分類し直した**。恒久的にオフ(3 lint、5箇所): `struct_excessive_bools`(`Props` は JS 側の boolean props の写し)、`non_send_fields_in_send_ty`(SAFETY コメントつきの Send ラッパーそのものを指摘する)、`future_not_send`(NSH のファイルダイアログの future は Send ではなく、engine thread で動くので不要)。採用をやめた restriction lint(5 lint、30箇所): `map_err_ignore`(拒否メッセージは固定の利用者向け文言で、原因を意図的に出していない)、`filetype_is_file`、`if_then_some_else_none`、`multiple_inherent_impl`、`use_debug`。rustc の `ffi_unwind_calls`(4箇所)は、Objective-C のメッセージ送信がすべて該当するので外した。理由は `Cargo.toml` に書いてある。
+- **`create_dir` は `create_dir_all` に置き換えなかった箇所が1つある**: 展開先フォルダの作成は「既に存在したら失敗する」ことが要件なので、`DirBuilder::new().recursive(false)` で意図を明示した。lint の提案どおりにすると既存フォルダへ書き込めてしまう。
+- **cargo-dupes も fingerprint の ignore リストをやめた**: 上の修正で、テスト関数2つと FFI の転送関数2つを編集しただけで fingerprint が変わり、重複は減ったのにゲートが落ちた。fallow と同じ問題なので、グループ数と行の割合の上限(完全一致 82 グループ 5.2%、類似 14 グループ 1.0%)に置き換えた。当初は「編集したら重複を解消させる」意図だったが、名前を分けておくべきテストや署名の違う FFI 関数まで統合を強いるのは害が大きい。

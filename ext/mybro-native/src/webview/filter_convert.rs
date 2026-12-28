@@ -314,19 +314,15 @@ fn convert_pattern(raw: &str) -> Result<PatternShape, &'static str> {
     // shape is what wholesale infrastructure protection keys on.
     let host_only = domain_anchor && separator_count <= 1 && !rest.contains('/');
 
-    let mut variants = Vec::new();
-    if separator_count == 0 {
-        variants.push(format!("{prefix}{}{suffix}", join_with(false)));
-    } else if ends_with_separator && !host_only {
+    // Every shape matches with its separators as characters. Mid-pattern
+    // separators, and the host-only case documented at the top, match no
+    // other way: canonicalized URLs always continue past the host.
+    let mut variants = vec![format!("{prefix}{}{suffix}", join_with(false))];
+    if separator_count > 0 && ends_with_separator && !host_only {
         // Exact expansion: the final separator is either a separator
         // character or the end of the URL. Non-final separators can only be
         // characters, since input after them must still match.
-        variants.push(format!("{prefix}{}{suffix}", join_with(false)));
         variants.push(format!("{prefix}{}{suffix}", join_with(true)));
-    } else {
-        // Mid-pattern separators, or the host-only case documented at the
-        // top: canonicalized URLs always continue past the host.
-        variants.push(format!("{prefix}{}{suffix}", join_with(false)));
     }
 
     Ok(PatternShape {
@@ -789,6 +785,7 @@ pub(crate) fn convert_filter_list(source: &str) -> Result<Conversion, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     fn convert_one(line: &str) -> Vec<Value> {
         let source = format!("[Adblock Plus 1.1]\n{line}\n");
@@ -1344,7 +1341,7 @@ mod tests {
         let mut lines = String::from("[Adblock Plus 1.1]\n");
         lines.push_str("/substring-tracker-rule\n");
         for i in 0..10 {
-            lines.push_str(&format!("||tracker{i}.example^\n"));
+            let _ = writeln!(lines, "||tracker{i}.example^");
         }
         let conversion = convert_filter_list(&lines).expect("conversion");
         let rules: Vec<Value> = serde_json::from_str(&conversion.json).unwrap();

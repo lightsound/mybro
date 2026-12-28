@@ -156,20 +156,15 @@ impl Vault {
         // colon in the type), so parse here too; the boundary is that the pair
         // is consumed/destroyed locally and can never become a prompt or a
         // generic TypeScript message.
-        let parsed = parse_vault_message(data);
-        let Some(parsed) = parsed else {
-            return false;
+        let (username, password) = match parse_vault_message(data) {
+            VaultMessage::Foreign => return false,
+            VaultMessage::Consumed => return true,
+            VaultMessage::Capture { username, password } => (username, Zeroizing::new(password)),
         };
         if self.inner.shutdown.get() || self.inner.incognito.get() {
-            if let Some((_, password)) = parsed {
-                drop(Zeroizing::new(password));
-            }
+            // Returning drops the pair here, zeroizing the password.
             return true;
         }
-        let Some((username, password)) = parsed else {
-            return true;
-        };
-        let password = Zeroizing::new(password);
         if !self.inner.messages.borrow_mut().admit_at(Instant::now()) {
             return true;
         }
@@ -1397,33 +1392,52 @@ struct VaultWireMessage<'a> {
     password: Option<Cow<'a, str>>,
 }
 
-fn parse_vault_message(data: &str) -> Option<Option<(String, String)>> {
+/// What a bridge body is to the vault.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+enum VaultMessage {
+    /// Outside the vault namespace: the generic bridge handles it.
+    Foreign,
+    /// In the vault namespace, or possibly so, without a usable capture:
+    /// consumed here and never passed on.
+    Consumed,
+    /// A submitted credential pair.
+    Capture { username: String, password: String },
+}
+
+fn parse_vault_message(data: &str) -> VaultMessage {
     // Namespace recognition must be fail-closed even when a malicious body
     // hides every ASCII byte of the type behind JSON unicode escapes. Such a
     // body cannot be identified by substring search. Oversized or malformed
     // object-shaped bodies are therefore consumed as potentially vault-shaped;
     // object-shaped malformed JSON has no useful generic-TS semantics anyway.
-    let object_shaped = data.trim_start().starts_with('{');
+    let unreadable = if data.trim_start().starts_with('{') {
+        VaultMessage::Consumed
+    } else {
+        VaultMessage::Foreign
+    };
     if data.len() > MAX_VAULT_MESSAGE_BYTES {
-        return object_shaped.then_some(None);
+        return unreadable;
     }
     let Ok(value) = serde_json::from_str::<VaultWireMessage<'_>>(data) else {
-        return object_shaped.then_some(None);
+        return unreadable;
     };
     if !value.kind.starts_with(VAULT_MESSAGE_PREFIX) {
-        return None;
+        return VaultMessage::Foreign;
     }
     if value.kind != MESSAGE_TYPE {
-        return Some(None);
+        return VaultMessage::Consumed;
     }
     match (value.username, value.password) {
         (Some(username), Some(password)) => {
             // Cow::into_owned moves an already-owned string instead of copying
             // it. Borrowed strings point at the zeroized bridge body rather
             // than a second serde_json::Value allocation.
-            Some(Some((username.into_owned(), password.into_owned())))
+            VaultMessage::Capture {
+                username: username.into_owned(),
+                password: password.into_owned(),
+            }
         }
-        _ => Some(None),
+        _ => VaultMessage::Consumed,
     }
 }
 
@@ -1526,33 +1540,44 @@ fn emit_error(cx: &ComponentContext, code: &str, error: Option<KeychainError>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_VAULT_MESSAGE_BYTES, build_fill_script, display_username, parse_vault_message,
+        MAX_VAULT_MESSAGE_BYTES, VaultMessage, build_fill_script, display_username,
+        parse_vault_message,
     };
+
+    fn capture(username: &str, password: &str) -> VaultMessage {
+        VaultMessage::Capture {
+            username: username.to_owned(),
+            password: password.to_owned(),
+        }
+    }
     use crate::vault::origin_from_url;
 
     #[test]
     fn vault_messages_are_namespaced_and_malformed_ones_are_consumed() {
-        assert!(parse_vault_message("{\"type\":\"mybro:open-tab\"}").is_none());
+        assert_eq!(
+            parse_vault_message("{\"type\":\"mybro:open-tab\"}"),
+            VaultMessage::Foreign
+        );
         assert_eq!(
             parse_vault_message(
                 "{\"type\":\"mybro:vaultSubmit\",\"username\":\"u\",\"password\":\"p\"}"
             ),
-            Some(Some(("u".to_owned(), "p".to_owned())))
+            capture("u", "p")
         );
         assert_eq!(
             parse_vault_message("{\"type\":\"mybro:vaultSubmit\",\"username\":\"u\"}"),
-            Some(None)
+            VaultMessage::Consumed
         );
         assert_eq!(
             parse_vault_message("{\"type\":\"mybro:vaultUnknown\"}"),
-            Some(None)
+            VaultMessage::Consumed
         );
         assert_eq!(
             parse_vault_message("{\"type\":\"mybro:vaultSubmit\""),
-            Some(None)
+            VaultMessage::Consumed
         );
-        assert_eq!(parse_vault_message("{\"type\":"), Some(None));
-        assert_eq!(parse_vault_message("plain text"), None);
+        assert_eq!(parse_vault_message("{\"type\":"), VaultMessage::Consumed);
+        assert_eq!(parse_vault_message("plain text"), VaultMessage::Foreign);
     }
 
     #[test]
@@ -1561,7 +1586,7 @@ mod tests {
             parse_vault_message(
                 r#"{"type":"mybro\u003avaultSubmit","username":"u","password":"p"}"#
             ),
-            Some(Some(("u".to_owned(), "p".to_owned())))
+            capture("u", "p")
         );
     }
 
@@ -1571,7 +1596,7 @@ mod tests {
             parse_vault_message(
                 r#"{"type":"mybro:vaultSubmit","username":"snow-\u96ea","password":"p\"\\\u0021\u96ea"}"#
             ),
-            Some(Some(("snow-雪".to_owned(), "p\"\\!雪".to_owned())))
+            capture("snow-雪", "p\"\\!雪")
         );
     }
 
@@ -1591,10 +1616,10 @@ mod tests {
             "p".repeat(MAX_VAULT_MESSAGE_BYTES)
         );
         data.push('x');
-        assert_eq!(parse_vault_message(&data), Some(None));
+        assert_eq!(parse_vault_message(&data), VaultMessage::Consumed);
         assert_eq!(
             parse_vault_message(&"x".repeat(MAX_VAULT_MESSAGE_BYTES + 1)),
-            None
+            VaultMessage::Foreign
         );
     }
 
