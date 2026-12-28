@@ -22,6 +22,7 @@ import { ensureMainBrowserWindow } from "./src/windows";
 import { handleCloseProbeResult, handleQuitRequest, invalidateCloseProbe, requestWindowClose, resetCloseFlowStateForTests, setCloseFlowHooksForTests } from "./src/closeflow";
 import { updateContentBlockingRules, type UpdateOutcome } from "./src/contentblocking-update";
 import type { MyBroWebViewVaultError, MyBroWebViewVaultFillPrompt, MyBroWebViewVaultSavePrompt, MyBroWebViewVaultState } from "./src/panels/mybro-webview";
+import type { ReadLayout } from "./test-persistence-seed";
 
 // These URLs are never answered: popup and target=_blank are cancelled by the
 // native delegate before any network request. Inline HTML keeps the harness
@@ -459,7 +460,10 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-function assertGeoPositionShape(event: any, label: string) {
+// what the geolocation probe page reports: a position or an error
+type GeoEvent = { kind?: string; position?: { coords?: Record<string, unknown>; timestamp?: unknown }; code?: number; message?: string };
+
+function assertGeoPositionShape(event: GeoEvent, label: string) {
   assert(event.position, `${label} missing position ${JSON.stringify(event)}`);
   const coords = event.position.coords;
   assert(coords, `${label} missing coords ${JSON.stringify(event)}`);
@@ -469,14 +473,14 @@ function assertGeoPositionShape(event: any, label: string) {
   assert(typeof event.position.timestamp === "number", `${label} timestamp ${JSON.stringify(event)}`);
 }
 
-function assertGeoErrorShape(event: any, label: string) {
+function assertGeoErrorShape(event: GeoEvent, label: string) {
   assert(event.kind === "error", `${label} unexpected event ${JSON.stringify(event)}`);
-  assert([1, 2, 3].includes(event.code), `${label} error code ${JSON.stringify(event)}`);
+  assert([1, 2, 3].includes(event.code as number), `${label} error code ${JSON.stringify(event)}`);
   assert(typeof event.message === "string", `${label} error message type ${JSON.stringify(event)}`);
   assert(event.message.length > 0, `${label} empty error message ${JSON.stringify(event)}`);
 }
 
-function geolocationOutcome(event: any, label: string): string {
+function geolocationOutcome(event: GeoEvent, label: string): string {
   assert(event && typeof event === "object", `${label} produced no event`);
   if (event.kind === "position") {
     assertGeoPositionShape(event, label);
@@ -516,7 +520,7 @@ function seedIntegrationStore() {
       children: [{ type: "tabs", id: 10, panels: [panelKey(SOURCE_TAB_ID)], activeIndex: 0 }],
       sizes: [null],
     },
-  } as any);
+  });
 }
 
 function tabIdWithUrl(url: string): string | null {
@@ -524,7 +528,7 @@ function tabIdWithUrl(url: string): string | null {
 }
 
 function activePanel(): string {
-  const group = (ensureMainBrowserWindow().layout() as any).center.children[0];
+  const group = (ensureMainBrowserWindow().layout() as ReadLayout).center.children[0];
   return group.panels[group.activeIndex];
 }
 
@@ -624,7 +628,7 @@ async function evaluateIn<T>(view: MyBroWebViewRef, script: string, timeout?: nu
   return reply.value as T;
 }
 
-async function evaluate<T>(script: string, timeout?: number): Promise<T> {
+async function evaluate<T = Record<string, unknown>>(script: string, timeout?: number): Promise<T> {
   assert(web, "web view ref missing");
   return evaluateIn(web, script, timeout);
 }
@@ -776,7 +780,7 @@ async function expectLoad(count: number) {
 
 async function geolocationProbe() {
   assert((await evaluate<boolean>("!!navigator.geolocation")) === true, "navigator.geolocation is absent");
-  const geoDebug = await evaluate<any>(`(() => {
+  const geoDebug = await evaluate(`(() => {
     const geo = navigator.geolocation;
     const protoDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'geolocation');
     return {
@@ -806,7 +810,7 @@ async function geolocationProbe() {
       return 'native probe requested';
     })()`);
     try {
-      const nativeEvent = await evaluateUntil<any>(
+      const nativeEvent = await evaluateUntil<GeoEvent>(
         "window.nativeGeoProbe && window.nativeGeoProbe.events[0]",
         (event) => !!event,
         "native WebKit geolocation round trip",
@@ -825,7 +829,7 @@ async function geolocationProbe() {
     // correctly deferred to it. Hide that object only inside this probe
     // document and evaluate the same installer once more to prove the
     // fallback host-CoreLocation pipeline used when native geolocation is absent.
-    const forced = await evaluate<any>(`(() => {
+    const forced = await evaluate(`(() => {
       let forced = false;
       try {
         Object.defineProperty(navigator, 'geolocation', { value: undefined, writable: true, configurable: true });
@@ -853,7 +857,7 @@ async function geolocationProbe() {
     );
     return 'requested';
   })()`);
-  const geoEvent = await evaluateUntil<any>(
+  const geoEvent = await evaluateUntil<GeoEvent>(
     "window.geoProbe && window.geoProbe.events[0]",
     (event) => !!event,
     "geolocation shim round trip",
@@ -1207,7 +1211,7 @@ async function vaultExactOriginFillProbe() {
   const authStart = await waitVaultState(fillStateIndex, "fillAuthStart", VAULT_TLS_ORIGIN, "vault owner-auth start");
   assert(authStart.testDouble === true, `vault owner-auth test-double evidence missing ${JSON.stringify(authStart)}`);
   await waitVaultState(fillStateIndex, "filled", VAULT_TLS_ORIGIN, "vault fill completion");
-  const fillProof = await evaluate<any>(`(() => {
+  const fillProof = await evaluate(`(() => {
   const user = document.getElementById('username');
   const pass = document.getElementById('password');
   const probe = window.vaultFillProbe || { events: [], ownSetterCalls: -1 };
@@ -1244,7 +1248,7 @@ async function vaultCancelledFillProbe() {
   !vaultStates.slice(fillStateIndex).some((state) => state.action === "fillAuthStart" || state.action === "filled"),
   "cancelled fill reached owner authentication or page fill",
   );
-  const cancelledFields = await evaluate<any>(`(() => ({
+  const cancelledFields = await evaluate(`(() => ({
   userEmpty: document.getElementById('username').value === '',
   passEmpty: document.getElementById('password').value === '',
   }))()`);
@@ -1281,7 +1285,7 @@ async function vaultWrongOriginFillProbe() {
   const wrongOriginState = await waitVaultState(fillStateIndex, "fillNoMatch", VAULT_HTTP_ORIGIN, "vault wrong-origin no-match");
   assert(wrongOriginState.reason === "no-credentials", `vault wrong-origin reason ${wrongOriginState.reason}`);
   assert(vaultFillPrompts.length === fillPromptIndex, "wrong-origin fill presented a confirmation picker");
-  const wrongOriginFields = await evaluate<any>(`(() => ({
+  const wrongOriginFields = await evaluate(`(() => ({
   userEmpty: document.getElementById('username').value === '',
   passEmpty: document.getElementById('password').value === '',
   }))()`);
@@ -1355,7 +1359,7 @@ async function vaultMultiAccountFillProbe() {
   const multiAuthStart = await waitVaultState(fillStateIndex, "fillAuthStart", VAULT_TLS_ORIGIN, "vault multi-account owner-auth start");
   assert(multiAuthStart.testDouble === true, `multi-account owner-auth test-double evidence missing ${JSON.stringify(multiAuthStart)}`);
   await waitVaultState(fillStateIndex, "filled", VAULT_TLS_ORIGIN, "vault multi-account fill completion");
-  const multiFillProof = await evaluate<any>(`(() => {
+  const multiFillProof = await evaluate(`(() => {
   const user = document.getElementById('username');
   const pass = document.getElementById('password');
   const probe = window.vaultFillProbe || { events: [], ownSetterCalls: -1 };
@@ -1885,7 +1889,7 @@ async function rateLimitProbe() {
 async function deniedNotificationProbe() {
   await loadNotificationProbePage(DENIED_NOTIFICATION_URL, "denied notification probe load");
   const before = webNotificationDiagnostics().length;
-  const initial = await evaluate<any>(`(() => ({
+  const initial = await evaluate(`(() => ({
     secure: window.isSecureContext,
     permission: Notification.permission,
   }))()`);
@@ -1948,7 +1952,7 @@ async function insecureNotificationProbe() {
   );
   note("navigation closed live notifications through host path");
   const before = webNotificationDiagnostics().length;
-  const initial = await evaluate<any>(`(() => ({
+  const initial = await evaluate(`(() => ({
     secure: window.isSecureContext,
     permission: Notification.permission,
     dispatch: typeof window.__mybroNotifDispatch,
@@ -2616,7 +2620,7 @@ async function notificationProbes() {
   simulateHostNotificationPosting = false;
   await deniedNotificationProbe();
   await loadNotificationProbePage(NOTIFICATION_URL, "secure notification probe load");
-  const exposed = await evaluate<any>(`(() => ({
+  const exposed = await evaluate(`(() => ({
     secure: window.isSecureContext,
     type: typeof Notification,
     permission: Notification.permission,
@@ -2983,7 +2987,7 @@ async function zoomAndTrustedInputProbes() {
   const button = await center("clickme");
   web.sendInput({ type: "click", x: button.x, y: button.y });
   await sleep(350);
-  const clickResult = await evaluate<any>("window.result");
+  const clickResult = await evaluate("window.result");
   assert(clickResult.clicks === 1, `trusted click count ${clickResult.clicks}`);
   assert(clickResult.clickTrusted === true, "click event was not trusted");
   note("click trusted");
@@ -2993,7 +2997,7 @@ async function zoomAndTrustedInputProbes() {
   await sleep(200);
   web.sendInput({ type: "text", text: "abc" });
   await sleep(350);
-  const textResult = await evaluate<any>("window.result");
+  const textResult = await evaluate("window.result");
   assert(textResult.value === "abc", `typed value ${JSON.stringify(textResult.value)}`);
   assert(textResult.allKeysTrusted === true, "a keydown event was not trusted");
   assert(textResult.inputTrusted === true, "an input event was not trusted");

@@ -1,13 +1,12 @@
-import { closedStack, tabMru, tabs } from "./src/state";
+import { closedStack, tabMru, tabs, type TabEntity } from "./src/state";
 import { webRefs } from "./src/webrefs";
-import { ensureMainBrowserWindow, resetWindowRegistryForTests } from "./src/windows";
+import { ensureMainBrowserWindow } from "./src/windows";
 import {
   closeFlowPendingCount,
   handleCloseProbeResult,
   invalidateCloseProbe,
   requestCloseTab,
   requestCloseTabs,
-  resetCloseFlowStateForTests,
   setCloseFlowHooksForTests,
 } from "./src/closeflow";
 import {
@@ -20,6 +19,8 @@ import {
   shuffled,
   type Rng,
 } from "./property-test-utils";
+import type { MyBroWebViewRef } from "./src/panels/mybro-webview";
+import { resetCloseFlowWorld, tabEntity } from "./test-fixtures";
 
 type ProbeLog = {
   began: number[];
@@ -75,37 +76,23 @@ function emptyStats(): CloseflowSequenceStats {
   };
 }
 
-function fixtureTab(id: string) {
-  return {
-    id,
-    url: `https://closeflow-${id}.example`,
-    title: id,
-    kind: "normal",
-    spaceId: "s1",
-    sleeping: false,
-    scrollY: 0,
-    lastActiveAt: 1,
-    order: 1,
-    favicon: "",
-  };
+function fixtureTab(id: string): TabEntity {
+  return tabEntity(id, { url: `https://closeflow-${id}.example` });
 }
 
 function resetFixture() {
-  resetCloseFlowStateForTests();
-  resetWindowRegistryForTests();
-  webRefs.clear();
-  tabs.set({});
+  resetCloseFlowWorld();
   closedStack.set([]);
   tabMru.set([]);
 }
 
 function installFixture(ids: string[]) {
   const main = ensureMainBrowserWindow();
-  tabs.set(Object.fromEntries(ids.map((id) => [id, fixtureTab(id)])) as any);
+  tabs.set(Object.fromEntries(ids.map((id) => [id, fixtureTab(id)])));
   main.activeSpaceId.set("s1");
   main.layout.set({
     center: { type: "tabs", id: 1, panels: ids.map((id) => `tab:${id}`), activeIndex: 0 },
-  } as any);
+  });
 }
 
 function installProbeRefs(ids: string[]): Map<string, ProbeLog> {
@@ -116,7 +103,7 @@ function installProbeRefs(ids: string[]): Map<string, ProbeLog> {
     webRefs.set(id, {
       beginCloseProbe: (token: number) => log.began.push(token),
       endCloseProbe: (token: number) => log.ended.push(token),
-    } as any);
+    } as unknown as MyBroWebViewRef);
   }
   return logs;
 }

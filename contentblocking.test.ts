@@ -27,8 +27,8 @@ test("bundled content rules are valid conservative WebKit blocker JSON", async (
   for (const rule of rules) {
     expect(typeof rule).toBe("object");
     if (!rule || typeof rule !== "object") continue;
-    const trigger = (rule as any).trigger;
-    const action = (rule as any).action;
+    const trigger = rule.trigger;
+    const action = rule.action;
     expect(trigger && typeof trigger === "object").toBe(true);
     expect(action && typeof action === "object").toBe(true);
     if (!trigger || !action) continue;
@@ -54,7 +54,7 @@ test("bundled content rules are valid conservative WebKit blocker JSON", async (
   }
 
   const doubleclick = rules
-    .map((rule: any) => rule.trigger["url-filter"] as string)
+    .map((rule) => rule.trigger["url-filter"] as string)
     .find((filter) => filter.includes("doubleclick"));
   expect(typeof doubleclick).toBe("string");
   const hostRule = new RegExp(doubleclick!);
@@ -65,7 +65,7 @@ test("bundled content rules are valid conservative WebKit blocker JSON", async (
   expect(hostRule.test("https://doubleclick.net.evil.example/")).toBe(false);
 
   const metaPixel = rules
-    .map((rule: any) => rule.trigger["url-filter"] as string)
+    .map((rule) => rule.trigger["url-filter"] as string)
     .find((filter) => filter.includes("fbevents"));
   expect(typeof metaPixel).toBe("string");
   expect(new RegExp(metaPixel!).test("https://connect.facebook.net/en_US/fbevents.js")).toBe(true);

@@ -1,4 +1,4 @@
-import { expect, open, test } from "nsh/test";
+import { expect, open, test, type App } from "nsh/test";
 
 function fileUrl(path: string): string {
   return `file://${path.split("/").map(encodeURIComponent).join("/")}`;
@@ -9,12 +9,12 @@ type PdfDrive = { chosePdfMenuItem: boolean; pastedPdf: boolean; blankShots: Set
 // The context-menu channel: the harness signals menu-ready exactly once and
 // the driver must open the real context menu and choose the PDF item while
 // the harness is mid-run.
-async function drivePdfMenuItemOnce(app: any, texts: string[], drive: PdfDrive) {
+async function drivePdfMenuItemOnce(app: App, texts: string[], drive: PdfDrive) {
   if (drive.chosePdfMenuItem || !texts.some((text) => text === "PDFSTAGE menu-ready")) return;
   await app.rightClick("id:phase2-web");
   let menuHasPdf = false;
   for (let menuStep = 0; menuStep < 40 && !menuHasPdf; menuStep += 1) {
-    menuHasPdf = app.menu()?.some((entry: any) => entry.label === "Save Page as PDF") === true;
+    menuHasPdf = app.menu()?.some((entry) => entry.label === "Save Page as PDF") === true;
     if (!menuHasPdf) await app.wait(50);
   }
   if (!menuHasPdf) throw new Error(`PDF context menu did not open: ${JSON.stringify(app.menu())}`);
@@ -24,7 +24,7 @@ async function drivePdfMenuItemOnce(app: any, texts: string[], drive: PdfDrive) 
 
 // The file-paste channel: the harness publishes the PDF path and the paste is
 // NSH's documented exact-path file grant for the byte verification.
-async function pastePdfPathOnce(app: any, texts: string[], drive: PdfDrive) {
+async function pastePdfPathOnce(app: App, texts: string[], drive: PdfDrive) {
   const pdfLine = texts.find((text) => text.startsWith("PDFPATH "));
   if (drive.pastedPdf || !pdfLine) return;
   const path = pdfLine.slice("PDFPATH ".length).trim();
@@ -38,7 +38,7 @@ async function pastePdfPathOnce(app: any, texts: string[], drive: PdfDrive) {
 // the ack paste that lets the harness advance. A dead screenshot pipeline
 // must not deadlock the harness: the missing PNG is an infrastructure failure
 // the wrapper reports on its own, so the ack is still attempted.
-async function serviceBlankStageScreenshots(app: any, texts: string[], blankShots: Set<string>) {
+async function serviceBlankStageScreenshots(app: App, texts: string[], blankShots: Set<string>) {
   const blankLine = texts.find((text) => text.startsWith("BLANKSTAGE "));
   if (!blankLine) return;
   const token = blankLine.slice("BLANKSTAGE ".length).trim();

@@ -35,8 +35,8 @@ test("web notification show reaches the host seam and acknowledges exactly once"
 test("malformed web notification events do not acknowledge or record diagnostics", async () => {
   const acks: WebNotificationAck[] = [];
   const before = webNotificationDiagnostics();
-  handleWebNotification({ action: "show", hostId: "missing-request" } as any, (ack) => acks.push(ack));
-  handleWebNotification({ action: "close", hostId: "" } as any, (ack) => acks.push(ack));
+  handleWebNotification({ action: "show", hostId: "missing-request" }, (ack) => acks.push(ack));
+  handleWebNotification({ action: "close", hostId: "" }, (ack) => acks.push(ack));
   await new Promise((resolve) => setTimeout(resolve, 30));
   expect(acks).toEqual([]);
   expect(webNotificationDiagnostics().length).toBe(before.length);

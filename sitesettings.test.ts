@@ -4,12 +4,14 @@ import {
   rememberSiteZoom, siteZoomForUrl, rememberSitePermission, handleSitePermissionEvent,
   forgetSiteSettings, resetSiteSettingsForTests,
 } from "./src/sitesettings";
-import { tabs, spaces, closedStack, tabMru, type TabEntity } from "./src/state";
+import { tabs, spaces, closedStack, tabMru } from "./src/state";
 import { createTab, updateTab, zoomTab } from "./src/store";
 import { forgetFocusedSiteSettings } from "./src/ui";
 import { webRefs } from "./src/panels/viewport";
 import { ensureMainBrowserWindow } from "./src/windows";
 import { v5StorageOf } from "./test-persistence-seed";
+import type { MyBroWebViewRef } from "./src/panels/mybro-webview";
+import { group, layoutWith } from "./test-fixtures";
 
 function mainWindow() {
   return ensureMainBrowserWindow();
@@ -26,11 +28,6 @@ function resetBrowser() {
   webRefs.clear();
   resetSiteSettingsForTests();
 }
-
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-});
 
 test("site keys are full canonical http(s) origins and reject non-sites", () => {
   expect(canonicalSiteKey("HTTPS://EXAMPLE.COM:443/some/path")).toBe("https://example.com");
@@ -174,12 +171,12 @@ test("incognito zoom remains tab-local and never touches persistent memory", () 
 test("forget focused site settings clears stored memory and live native session memory", () => {
   resetBrowser();
   const id = createTab("https://example.com/a", { activate: false }, "main");
-  mainWindow().layout.set(layoutWith([group(2, ["tab:" + id], 0)]) as any);
+  mainWindow().layout.set(layoutWith([group(2, ["tab:" + id], 0)]));
   mainWindow().focusedGroupId.set(2);
   expect(rememberSiteZoom("https://example.com", 1.4)).toBe(true);
   expect(rememberSitePermission("https://example.com", "notification", "allow")).toBe(true);
   const forgotten: string[] = [];
-  webRefs.set(id, { forgetSitePermissions: (origin: string) => forgotten.push(origin) } as any);
+  webRefs.set(id, { forgetSitePermissions: (origin: string) => forgotten.push(origin) } as unknown as MyBroWebViewRef);
 
   expect(forgetFocusedSiteSettings("main")).toBe("https://example.com");
   expect(siteSettings().sites["https://example.com"]).toBeUndefined();
@@ -189,8 +186,9 @@ test("forget focused site settings clears stored memory and live native session 
 test("forget focused site settings is unavailable for private or non-persistable tabs", () => {
   resetBrowser();
   const id = createTab("file:///tmp/page.html", { activate: false, incognito: true }, "main");
-  mainWindow().layout.set(layoutWith([group(2, ["tab:" + id], 0)]) as any);
-  mainWindow().focusedGroupId.set(2);
+  const main = mainWindow();
+  main.layout.set(layoutWith([group(2, ["tab:" + id], 0)]));
+  main.focusedGroupId.set(2);
   expect(forgetFocusedSiteSettings("main")).toBe(null);
 });
 

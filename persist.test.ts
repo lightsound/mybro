@@ -3,15 +3,16 @@ import {
   SAVE_KEY_V5, normalizePersistedV5, sessionSnapshot,
   type PersistedV5,
 } from "./src/persist";
+import type { DockAreaLayout } from "nsh/base";
+import type { ReadLayout } from "./test-persistence-seed";
+import type { TabEntity } from "./src/state";
+import { group, layoutWith, tabEntity } from "./test-fixtures";
 
 // The pre-multiwindow session key. The browser must never read it again;
 // the fixture below exists only to prove the blob is inert.
 const SAVE_KEY_V4 = "mybro-state-v4";
 
-const ent = (id: string, extra: Record<string, unknown> = {}): any => ({
-  id, url: `https://${id}.example`, title: id.toUpperCase(), kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-});
+const ent = (id: string, extra: Record<string, unknown> = {}) => tabEntity(id, { title: id.toUpperCase(), ...extra });
 
 const space = (id: string) => ({
   id, name: id === "s1" ? "Main" : id, icon: "🏠",
@@ -22,12 +23,7 @@ const v4Space = (id: string, arrangement: string[][] | null = null) => ({
 });
 
 const persistedSpace = (id: string) => ({ id, name: id === "s1" ? "Main" : id, icon: "🏠" });
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-}) as any;
-
-function fixtureLayout(keys: string[]) {
+function fixtureLayout(keys: string[]): DockAreaLayout {
   return {
     center: { type: "split", id: 1, axis: "horizontal", children: [group(2, keys)], sizes: [null] },
     left: {
@@ -35,23 +31,20 @@ function fixtureLayout(keys: string[]) {
       size: 230,
       open: true,
     },
-  } as any;
-}
-
-function v4Fixture(entries: any[]) {
-  const keys = entries.filter((t) => !t.sleeping).map((t) => `tab:${t.id}`);
-  return {
-    tabs: Object.fromEntries(entries.map((t) => [t.id, t])),
-    spaces: [v4Space("s1")],
-    activeSpaceId: "s1",
-    layout: fixtureLayout(keys),
   };
 }
 
-function v5Fixture(entries: any[]) {
-  const keys = entries.filter((t) => !t.sleeping).map((t) => `tab:${t.id}`);
+const awakeKeys = (entries: TabEntity[]) => entries.filter((t) => !t.sleeping).map((t) => `tab:${t.id}`);
+const byId = (entries: TabEntity[]) => Object.fromEntries(entries.map((t) => [t.id, t]));
+
+function v4Fixture(entries: TabEntity[]) {
+  return { tabs: byId(entries), spaces: [v4Space("s1")], activeSpaceId: "s1", layout: fixtureLayout(awakeKeys(entries)) };
+}
+
+function v5Fixture(entries: TabEntity[]) {
+  const keys = awakeKeys(entries);
   return {
-    tabs: Object.fromEntries(entries.map((t) => [t.id, t])),
+    tabs: byId(entries),
     spaces: [persistedSpace("s1")],
     windows: [{
       id: "main",
@@ -120,9 +113,9 @@ test("v5 normalization resolves duplicate browser panels owner-first then window
     tabOwners: { t1: "win2", t2: "win3" },
   });
 
-  expect((normalized?.windows[0].layout as any).center.children[0].panels).toEqual(["tab:t2"]);
-  expect((normalized?.windows[1].layout as any).center.children[0].panels).toEqual(["tab:t1"]);
-  expect((normalized?.windows[2].layout as any).center.children[0].panels).toEqual([]);
+  expect((normalized?.windows[0].layout as ReadLayout).center.children[0].panels).toEqual(["tab:t2"]);
+  expect((normalized?.windows[1].layout as ReadLayout).center.children[0].panels).toEqual(["tab:t1"]);
+  expect((normalized?.windows[2].layout as ReadLayout).center.children[0].panels).toEqual([]);
   expect(normalized?.tabOwners.t1).toBe("win2");
   expect(normalized?.tabOwners.t2).toBe("main");
 });
@@ -135,7 +128,7 @@ test("v5 normalization removes missing and sleeping browser panels and their own
     tabOwners: { awake: "main", sleeping: "main", missing: "main" },
   });
 
-  expect((normalized?.windows[0].layout as any).center.children[0].panels).toEqual(["tab:awake"]);
+  expect((normalized?.windows[0].layout as ReadLayout).center.children[0].panels).toEqual(["tab:awake"]);
   expect(normalized?.tabOwners).toEqual({ awake: "main" });
 });
 
@@ -150,7 +143,7 @@ test("v5 normalization removes a browser panel hosted outside its owner window",
     tabOwners: { t1: "main" },
   });
 
-  expect((normalized?.windows[1].layout as any).center.children[0].panels).toEqual([]);
+  expect((normalized?.windows[1].layout as ReadLayout).center.children[0].panels).toEqual([]);
   expect(normalized?.tabOwners).toEqual({ t1: "main" });
 });
 
@@ -169,7 +162,7 @@ test("v5 normalization scrubs incognito ids from entities, owners, layouts and a
 
   expect(Object.keys(normalized?.tabs ?? {})).toEqual(["n1"]);
   expect(normalized?.tabOwners).toEqual({ n1: "main" });
-  expect((normalized?.windows[0].layout as any).center.children[0].panels).toEqual(["tab:n1"]);
+  expect((normalized?.windows[0].layout as ReadLayout).center.children[0].panels).toEqual(["tab:n1"]);
   expect(normalized?.windows[0].arrangementsBySpace).toEqual({ s1: [["tab:n1"]] });
   const serialized = JSON.stringify(normalized);
   expect(serialized.includes("tab:p1")).toBe(false);
@@ -201,9 +194,9 @@ test("sessionSnapshot scrubs incognito ids in every window layout and arrangemen
   );
 
   expect(snapshot.tabOwners).toEqual({ n1: "main" });
-  expect((snapshot.windows[0].layout as any).center.children[0].panels).toEqual(["tab:n1"]);
+  expect((snapshot.windows[0].layout as ReadLayout).center.children[0].panels).toEqual(["tab:n1"]);
   expect(snapshot.windows[0].arrangementsBySpace).toEqual({ s1: [["tab:n1"]] });
-  expect((snapshot.windows[1].layout as any).center.children[0].panels).toEqual([]);
+  expect((snapshot.windows[1].layout as ReadLayout).center.children[0].panels).toEqual([]);
   expect(snapshot.windows[1].arrangementsBySpace).toEqual({});
   expect(JSON.stringify(snapshot).includes("tab:p1")).toBe(false);
 });
@@ -298,7 +291,7 @@ test("space switching saves arrangements into the live main window model", async
       children: [group(2, ["tab:t1"]), group(3, ["tab:t2"])],
       sizes: [null, null],
     },
-  } as any;
+  };
   const v5 = {
     tabs: Object.fromEntries(entries.map((t) => [t.id, t])),
     spaces: [persistedSpace("s1"), persistedSpace("s2")],

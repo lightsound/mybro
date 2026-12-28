@@ -7,11 +7,7 @@
 // every assertion is on a real mybro state effect, not on the test api itself.
 import { test, open, expect, type App, type AccessibilityNode, type LayoutTreeNode } from "nsh/test";
 import { v5StorageOf } from "./test-persistence-seed";
-
-const tab = (id: string, url: string, title: string, extra: Record<string, unknown> = {}) => ({
-  id, url, title, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-});
+import { tabAt as tab } from "./test-fixtures";
 
 // left dock holding the vertical tab list: the tab rows the tests activate
 // through are its ui, so seeds that press rows must include it
@@ -318,8 +314,8 @@ test("a private tab created through the command palette mounts an incognito nati
 // one awake tab plus one sleeping tab outside the center layout: pressing the
 // sleeping row exercises the real activateTab → wakeTab → ViewportPanel mount path
 function sleepingTabSeed() {
-  const base = singleTabSeed() as any;
-  base.tabs.sleepy = tab("sleepy", "https://sleeping.example", "Sleepy", { sleeping: true, order: 2 });
+  const base = singleTabSeed();
+  (base.tabs as Record<string, unknown>).sleepy = tab("sleepy", "https://sleeping.example", "Sleepy", { sleeping: true, order: 2 });
   return base;
 }
 

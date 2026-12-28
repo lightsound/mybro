@@ -1,5 +1,6 @@
-import { test, open, expect } from "nsh/test";
-import { SAVE_KEY_V5 } from "./src/persist";
+import { test, open, expect, type App } from "nsh/test";
+import type { PersistedV5 } from "./src/persist";
+import { mwSavedSession as savedSession } from "./multiwindow-test-fixtures";
 
 function openApp() {
   return open("./App.tsx", {
@@ -9,17 +10,13 @@ function openApp() {
   });
 }
 
-function savedSession(app: any): any {
-  return JSON.parse(app.storage()[SAVE_KEY_V5] ?? "{}");
-}
-
-function ownedTabIds(saved: any, windowId: string): string[] {
+function ownedTabIds(saved: PersistedV5, windowId: string): string[] {
   return Object.entries(saved.tabOwners ?? {})
     .filter(([, owner]) => owner === windowId)
     .map(([tabId]) => tabId);
 }
 
-async function waitForOwnedTab(app: any, windowId: string): Promise<string> {
+async function waitForOwnedTab(app: App, windowId: string): Promise<string> {
   let found: string | null = null;
   await app.waitUntil(() => {
     found = ownedTabIds(savedSession(app), windowId)[0] ?? null;
@@ -29,7 +26,7 @@ async function waitForOwnedTab(app: any, windowId: string): Promise<string> {
   return found;
 }
 
-async function focusWindow(app: any, windowId: string) {
+async function focusWindow(app: App, windowId: string) {
   const tabId = await waitForOwnedTab(app, windowId);
   await app.press(`id:win:${windowId}:tab-row:${tabId}`);
   await app.waitUntil(() => app.window(windowId).state()?.focused === true);
@@ -52,7 +49,7 @@ function paletteId(windowId: string): string {
   return `id:win:${windowId}:command-palette`;
 }
 
-async function closePalette(app: any, windowId: string) {
+async function closePalette(app: App, windowId: string) {
   await app.keyboard.press("escape");
   await app.waitUntil(() => app.count(paletteId(windowId)) === 0);
 }
@@ -101,10 +98,10 @@ test("window-scoped Close Tab and the Reopen menu shortcut hit the focused brows
   expect(reopenedId).toBeTruthy();
   expect(saved.tabOwners[initialMainTab]).toBeUndefined();
 
-  const mainRow = saved.windows.find((window: any) => window.id === "main");
-  const secondRow = saved.windows.find((window: any) => window.id === second);
-  expect(JSON.stringify(secondRow.layout.center).includes(`tab:${reopenedId}`)).toBe(true);
-  expect(JSON.stringify(mainRow.layout.center).includes(`tab:${reopenedId}`)).toBe(false);
+  const mainRow = saved.windows.find((window) => window.id === "main");
+  const secondRow = saved.windows.find((window) => window.id === second);
+  expect(JSON.stringify(secondRow!.layout!.center).includes(`tab:${reopenedId}`)).toBe(true);
+  expect(JSON.stringify(mainRow!.layout!.center).includes(`tab:${reopenedId}`)).toBe(false);
 }, 30000);
 
 test("the Close Window menu shortcut closes the focused browser window only", async () => {
@@ -123,7 +120,7 @@ test("the Close Window menu shortcut closes the focused browser window only", as
 
   expect(app.windowIds()).toEqual(["main"]);
   const saved = savedSession(app);
-  expect(saved.windows.map((window: any) => window.id)).toEqual(["main"]);
+  expect(saved.windows.map((window) => window.id)).toEqual(["main"]);
   expect(saved.tabOwners[secondTab]).toBeUndefined();
   expect(saved.tabs[secondTab]).toBeTruthy();
 }, 30000);

@@ -139,7 +139,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     bridge: mem.bridge,
     now: () => "2026-06-15T12:00:00.000Z",
     ...overrides,
-  } as any;
+  };
   return { mem, deps };
 }
 
@@ -325,7 +325,7 @@ test("conditional request headers come from the persisted metadata", async () =>
   let seen: Record<string, string> = {};
   await updateContentBlockingRules({
     ...deps,
-    fetchImpl: (async (_url: string, init: any) => {
+    fetchImpl: (async (_url: string, init: { headers: Record<string, string> }) => {
       seen = init.headers;
       return new Response(null, { status: 304 });
     }) as typeof fetch,
@@ -351,7 +351,7 @@ test("a 304 never masks a corrupt cache: conditional headers only fly when activ
   // with if-none-match, the full body otherwise.
   let sawConditional = false;
   let unconditional = 0;
-  const server = (async (_url: string, init: any) => {
+  const server = (async (_url: string, init?: { headers?: Record<string, string> }) => {
     if (init?.headers?.["if-none-match"]) {
       sawConditional = true;
       return new Response(null, { status: 304 });
@@ -416,6 +416,6 @@ test("concurrent updates share one in-flight operation", async () => {
     updateContentBlockingRules(make()),
     updateContentBlockingRules(make()),
   ]);
-  expect(a).toBe(b as any);
+  expect(a).toBe(b);
   expect(fetches).toBe(1);
 });

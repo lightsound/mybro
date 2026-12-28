@@ -1,17 +1,17 @@
 import { test, expect } from "nsh/test";
 import type { DockAreaLayout } from "nsh/base";
-import { ensureNodeIds, spaces, tabMru, tabs, type TabEntity } from "./src/state";
+import { ensureNodeIds, spaces, tabMru, tabs } from "./src/state";
 import { moveTabToSplit } from "./src/store";
-import { walkNodes } from "./src/tree";
+import { walkNodes, type Tree } from "./src/tree";
 import { ensureMainBrowserWindow, resetWindowRegistryForTests } from "./src/windows";
+import type { ReadNode } from "./test-persistence-seed";
+import { group, tabEntity } from "./test-fixtures";
 
-const ent = (id: string, order: number): TabEntity => ({
-  id, url: `https://${id}.example`, title: id, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order, favicon: "",
-});
+const ent = (id: string, order: number) => tabEntity(id, { order });
 
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-const split = (id: number, axis: "horizontal" | "vertical", children: any[], sizes: any[] | undefined) => ({
+// the centers these tests seed are objects and no more to the compiler: some
+// are deliberately off the DockNode shape (sizes missing, or not an array)
+const split = (id: number, axis: "horizontal" | "vertical", children: object[], sizes: (number | null)[] | undefined) => ({
   type: "split", id, axis, children, sizes,
 });
 
@@ -26,7 +26,7 @@ function seedTabs(ids: string[]) {
   tabs.set(Object.fromEntries(ids.map((id, index) => [id, ent(id, index + 1)])));
 }
 
-function seedLayout(center: any) {
+function seedLayout(center: object) {
   const layout = { center } as DockAreaLayout;
   ensureNodeIds(layout);
   const win = ensureMainBrowserWindow();
@@ -35,7 +35,7 @@ function seedLayout(center: any) {
   return { win, layout };
 }
 
-function prepare(center: any, ids: string[] = ["stay", "mover"]) {
+function prepare(center: object, ids: string[] = ["stay", "mover"]) {
   reset();
   seedTabs(ids);
   const seeded = seedLayout(center);
@@ -46,27 +46,27 @@ function prepare(center: any, ids: string[] = ["stay", "mover"]) {
   };
 }
 
-function nodeIds(root: any): number[] {
+function nodeIds(root: object): number[] {
   const ids: number[] = [];
-  walkNodes(root, (node) => {
+  walkNodes(root as Tree, (node) => {
     if (typeof node.id === "number") ids.push(node.id);
   });
   return ids;
 }
 
-function expectUniqueNodeIds(root: any) {
+function expectUniqueNodeIds(root: object) {
   const ids = nodeIds(root);
   expect(new Set(ids).size).toBe(ids.length);
 }
 
-function expectFreshGroup(node: any, key: string, priorIds: number[]) {
+function expectFreshGroup(node: ReadNode | undefined, key: string, priorIds: number[]) {
   const id = node?.id;
   expect(typeof id).toBe("number");
   expect(priorIds).not.toContain(id);
   expect(node).toEqual({ type: "tabs", id, panels: [key], activeIndex: 0 });
 }
 
-function expectFreshSplit(node: any, axis: "horizontal" | "vertical", priorIds: number[]) {
+function expectFreshSplit(node: ReadNode | undefined, axis: "horizontal" | "vertical", priorIds: number[]) {
   const id = node?.id;
   expect(node?.type).toBe("split");
   expect(typeof id).toBe("number");
@@ -93,7 +93,7 @@ test("splitting right of a root center group wraps the target before the fresh g
 
   moveTabToSplit("mover", "main", 10, "right");
 
-  const center = win.layout()?.center as any;
+  const center = win.layout()?.center as ReadNode;
   expectFreshSplit(center, "horizontal", beforeIds);
   expect(center.children.length).toBe(2);
   expect(center.children[0]).toEqual({ type: "tabs", id: 10, panels: ["tab:stay"], activeIndex: 0 });
@@ -108,7 +108,7 @@ test("splitting left of a root center group wraps the target after the fresh gro
 
   moveTabToSplit("mover", "main", 10, "left");
 
-  const center = win.layout()?.center as any;
+  const center = win.layout()?.center as ReadNode;
   expectFreshSplit(center, "horizontal", beforeIds);
   expect(center.children.length).toBe(2);
   expectFreshGroup(center.children[0], "tab:mover", beforeIds);
@@ -122,7 +122,7 @@ test("splitting right inside a same-axis parent splices child and null size afte
 
   moveTabToSplit("mover", "main", 3, "right");
 
-  const center = win.layout()?.center as any;
+  const center = win.layout()?.center as ReadNode;
   expect(center.id).toBe(1);
   expect(center.axis).toBe("horizontal");
   expect(center.children.length).toBe(4);
@@ -139,7 +139,7 @@ test("splitting left inside a same-axis parent splices child and null size at th
 
   moveTabToSplit("mover", "main", 3, "left");
 
-  const center = win.layout()?.center as any;
+  const center = win.layout()?.center as ReadNode;
   expect(center.children.length).toBe(4);
   expect(center.children[0].id).toBe(2);
   expectFreshGroup(center.children[1], "tab:mover", beforeIds);
@@ -150,7 +150,7 @@ test("splitting left inside a same-axis parent splices child and null size at th
 });
 
 test("splitting inside a same-axis parent without sizes leaves sizes absent", () => {
-  const centerWithoutSizes: any = {
+  const centerWithoutSizes = {
     type: "split", id: 1, axis: "horizontal",
     children: [group(2, ["tab:stay", "tab:mover"], 0), group(3, [], 0)],
   };
@@ -158,8 +158,8 @@ test("splitting inside a same-axis parent without sizes leaves sizes absent", ()
 
   moveTabToSplit("mover", "main", 2, "right");
 
-  const center = win.layout()?.center as any;
-  expect(center.children.map((node: any) => node.type)).toEqual(["tabs", "tabs", "tabs"]);
+  const center = win.layout()?.center as ReadNode;
+  expect(center.children.map((node) => node.type)).toEqual(["tabs", "tabs", "tabs"]);
   expect(center.children[0].id).toBe(2);
   expectFreshGroup(center.children[1], "tab:mover", beforeIds);
   expect(center.children[2].id).toBe(3);
@@ -169,7 +169,7 @@ test("splitting inside a same-axis parent without sizes leaves sizes absent", ()
 });
 
 test("splitting inside a same-axis parent with non-array sizes leaves those sizes untouched", () => {
-  const centerWithLegacySizes: any = {
+  const centerWithLegacySizes = {
     type: "split", id: 1, axis: "horizontal", sizes: "legacy",
     children: [group(2, ["tab:stay", "tab:mover"], 0), group(3, [], 0)],
   };
@@ -177,7 +177,7 @@ test("splitting inside a same-axis parent with non-array sizes leaves those size
 
   moveTabToSplit("mover", "main", 2, "right");
 
-  const center = win.layout()?.center as any;
+  const center = win.layout()?.center as ReadNode;
   expect(center.children.length).toBe(3);
   expect(center.children[0].id).toBe(2);
   expectFreshGroup(center.children[1], "tab:mover", beforeIds);
@@ -194,7 +194,7 @@ test("splitting beside a child of a wrong-axis parent replaces that child with a
 
   moveTabToSplit("mover", "main", 2, "right");
 
-  const center = win.layout()?.center as any;
+  const center = win.layout()?.center as ReadNode;
   expect(center.id).toBe(1);
   expect(center.axis).toBe("vertical");
   expect(center.children.length).toBe(2);
@@ -218,7 +218,7 @@ test("splitting below a deeply nested target inserts into its same-axis nested p
 
   moveTabToSplit("mover", "main", 5, "bottom");
 
-  const center = win.layout()?.center as any;
+  const center = win.layout()?.center as ReadNode;
   expect(center.id).toBe(1);
   expect(center.children.length).toBe(2);
   expect(center.children[0].id).toBe(2);
@@ -243,5 +243,5 @@ test("a missing target group leaves the original layout object and contents unch
 
   expect(win.layout()).toBe(layout);
   expect(JSON.stringify(layout)).toBe(beforeJson);
-  expect((layout.center as any).children[0].panels).toEqual(["tab:stay", "tab:mover"]);
+  expect((layout.center as ReadNode).children[0].panels).toEqual(["tab:stay", "tab:mover"]);
 });

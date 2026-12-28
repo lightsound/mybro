@@ -1,7 +1,7 @@
 import { test, expect } from "nsh/test";
 import type { GestureResponderEvent, ViewRef } from "nsh";
 import {
-  spaces, tabs, type TabEntity,
+  spaces, tabs,
 } from "./src/state";
 import {
   cleanupWindowDragState, dragRegistryForWindow, hitTestTabDrag, tabDrag, viewportHandleDragHandlers, windowDragRegistries,
@@ -10,22 +10,12 @@ import {
 import {
   createBrowserWindowModel, registerBrowserWindow, resetWindowRegistryForTests,
 } from "./src/windows";
+import { group, layoutWith, tabEntity as ent } from "./test-fixtures";
 
 // behavior-pinning golden cases for the pure hit-test logic of src/dnd.ts:
 // rect containment edges, the 35%/65% zone thresholds, own-group exclusion,
 // reorder home/clamp arithmetic, favorite-grid arithmetic and the session's
 // hit-equality state identity. written against the unmodified implementation.
-
-const ent = (id: string, extra: Record<string, unknown> = {}): TabEntity => ({
-  id, url: `https://${id}.example`, title: id, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-}) as TabEntity;
-
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-}) as any;
 
 function refAt(x: number, y: number): ViewRef {
   return {

@@ -7,7 +7,7 @@
 import { test, expect } from "nsh/test";
 import { tabs } from "./src/state";
 import { webRefs } from "./src/webrefs";
-import { ensureMainBrowserWindow, resetWindowRegistryForTests } from "./src/windows";
+import { resetWindowRegistryForTests } from "./src/windows";
 import {
   closeTab,
   convertToFavorite,
@@ -30,32 +30,14 @@ import {
   thumbnailKeepIds,
   wakeTransitionMarksThumbnail,
 } from "./src/thumbnails";
-
-const tab = (id: string, extra: Record<string, unknown> = {}) => ({
-  id, url: "https://example.com/" + id, title: id, kind: "normal", spaceId: "s1",
-  sleeping: false, scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-});
-
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-});
-
-function installTabs(ids: string[], extras: Record<string, Record<string, unknown>> = {}) {
-  const main = ensureMainBrowserWindow();
-  const map: Record<string, unknown> = {};
-  for (const id of ids) map[id] = tab(id, extras[id]);
-  tabs.set(map as any);
-  main.activeSpaceId.set("s1");
-  main.layout.set(layoutWith([group(2, ids.filter((id) => !(map[id] as any).sleeping).map((id) => "tab:" + id), 0)]) as any);
-}
+import type { MyBroWebViewRef } from "./src/panels/mybro-webview";
+import { installExampleTabs as installTabs } from "./test-fixtures";
 
 function fakeRef(tabId: string): { captured: string[] } {
   const record = { captured: [] as string[] };
   webRefs.set(tabId, {
     captureThumbnail: (id: string) => record.captured.push(id),
-  } as any);
+  } as unknown as MyBroWebViewRef);
   return record;
 }
 
@@ -86,7 +68,7 @@ function teardown() {
   resetThumbnailsForTests();
   resetWindowRegistryForTests();
   webRefs.clear();
-  tabs.set({} as any);
+  tabs.set({});
 }
 
 test("wake transition detection is exactly sleeping-to-awake and never incognito", () => {

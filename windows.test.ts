@@ -1,6 +1,6 @@
 import { test, expect } from "nsh/test";
 import {
-  closedStack, tabLoadErrors, tabMru, tabs, type TabEntity,
+  closedStack, tabLoadErrors, tabMru, tabs,
 } from "./src/state";
 import { webRefs } from "./src/webrefs";
 import {
@@ -11,17 +11,10 @@ import {
   resolveTargetWindowId, sanitizeLayoutForWindow, tabOwners, windowModels, windowOfTabOrNull, windowOrder,
   type BrowserWindowLayoutSource,
 } from "./src/windows";
-
-const ent = (id: string, extra: Record<string, unknown> = {}): TabEntity => ({
-  id, url: `https://${id}.example`, title: id, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-}) as TabEntity;
-
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-}) as any;
+import type { TabsTree } from "./src/tree";
+import type { MyBroWebViewRef } from "./src/panels/mybro-webview";
+import type { ReadLayout } from "./test-persistence-seed";
+import { group, layoutWith, tabEntity as ent } from "./test-fixtures";
 
 function reset() {
   tabs.set({});
@@ -32,7 +25,7 @@ function reset() {
   resetWindowRegistryForTests();
 }
 
-function source(id: string, groups: any[]): BrowserWindowLayoutSource {
+function source(id: string, groups: TabsTree[]): BrowserWindowLayoutSource {
   return { id, layout: layoutWith(groups) };
 }
 
@@ -101,7 +94,7 @@ test("releaseTabsOfWindow releases non-private ownership without deleting entiti
   tabOwners.set({ n1: "main", n2: "main", elsewhere: "win2" });
   const closeCalls: string[] = [];
   for (const id of ["n1", "n2", "elsewhere"]) {
-    webRefs.set(id, { browserClose: () => closeCalls.push(id) } as any);
+    webRefs.set(id, { browserClose: () => closeCalls.push(id) } as unknown as MyBroWebViewRef);
   }
 
   const result = releaseTabsOfWindow("main");
@@ -178,11 +171,11 @@ test("duplicate browser panels normalize deterministically to the first window",
 
   expect(normalized.duplicatePanelKeys).toEqual(["tab:t1"]);
   expect(normalized.owners).toEqual({ t1: "main", t2: "main" });
-  expect((normalized.layouts.main as any).center.children[0].panels).toEqual(["tab:t1"]);
-  expect((normalized.layouts.win2 as any).center.children[0].panels).toEqual([]);
-  expect((normalized.layouts.win2 as any).center.children[1].panels).toEqual([]);
-  expect((main.layout as any).center.children[0].panels).toEqual(["tab:t1"]);
-  expect((win2.layout as any).center.children[1].panels).toEqual(["tab:t1"]);
+  expect((normalized.layouts.main as ReadLayout).center.children[0].panels).toEqual(["tab:t1"]);
+  expect((normalized.layouts.win2 as ReadLayout).center.children[0].panels).toEqual([]);
+  expect((normalized.layouts.win2 as ReadLayout).center.children[1].panels).toEqual([]);
+  expect((main.layout as ReadLayout).center.children[0].panels).toEqual(["tab:t1"]);
+  expect((win2.layout as ReadLayout).center.children[1].panels).toEqual(["tab:t1"]);
 });
 
 test("a valid owner window wins duplicate normalization over input order", () => {
@@ -195,9 +188,9 @@ test("a valid owner window wins duplicate normalization over input order", () =>
   });
 
   expect(normalized.owners.t1).toBe("win2");
-  expect((normalized.layouts.main as any).center.children[0].panels).toEqual([]);
-  expect((normalized.layouts.win2 as any).center.children[0].panels).toEqual(["tab:t1"]);
-  expect((normalized.layouts.win2 as any).center.children[1].panels).toEqual([]);
+  expect((normalized.layouts.main as ReadLayout).center.children[0].panels).toEqual([]);
+  expect((normalized.layouts.win2 as ReadLayout).center.children[0].panels).toEqual(["tab:t1"]);
+  expect((normalized.layouts.win2 as ReadLayout).center.children[1].panels).toEqual([]);
 });
 
 
@@ -212,7 +205,7 @@ test("a browser panel hosted outside its owner window is removed", () => {
 
   expect(normalized.conflictPanelKeys).toEqual(["tab:t1"]);
   expect(normalized.owners).toEqual({ t1: "main", t2: "win2" });
-  expect((normalized.layouts.win2 as any).center.children[0].panels).toEqual(["tab:t2"]);
+  expect((normalized.layouts.win2 as ReadLayout).center.children[0].panels).toEqual(["tab:t2"]);
 });
 
 test("tool panels may duplicate across windows without duplication findings", () => {
@@ -255,7 +248,7 @@ test("sleeping tabs keep no owner or mounted browser panel", () => {
   expect(normalized.staleOwnerTabIds).toEqual(["sleeping"]);
   expect(normalized.stalePanelKeys).toEqual(["tab:sleeping"]);
   expect(normalized.owners).toEqual({ awake: "main" });
-  expect((normalized.layouts.main as any).center.children[0].panels).toEqual(["tab:awake"]);
+  expect((normalized.layouts.main as ReadLayout).center.children[0].panels).toEqual(["tab:awake"]);
 });
 
 test("hidden parked browser panels still count as live ownership", () => {
@@ -281,17 +274,17 @@ test("sanitizeLayoutForWindow removes stale and elsewhere-owned browser panels o
   const owners = { own: "main", other: "win2" };
   const valid = new Set(["own", "other", "unowned"]);
 
-  const sanitized = sanitizeLayoutForWindow(current, "main", owners, valid) as any;
+  const sanitized = sanitizeLayoutForWindow(current, "main", owners, valid);
 
-  expect(sanitized.center.children[0].panels).toEqual(["tab:own", "tab:unowned", "tabs"]);
-  expect((current as any).center.children[0].panels).toEqual(["tab:own", "tab:other", "tab:unowned", "tab:missing", "tabs", "tab:own"]);
+  expect((sanitized as ReadLayout).center.children[0].panels).toEqual(["tab:own", "tab:unowned", "tabs"]);
+  expect((current as ReadLayout).center.children[0].panels).toEqual(["tab:own", "tab:other", "tab:unowned", "tab:missing", "tabs", "tab:own"]);
 });
 
 test("browser panel placements enumerate center and edge panels in order", () => {
   const withEdges = {
     ...layoutWith([group(2, ["tab:center"])]),
     left: { layout: group(8, ["tab:edge", "favorites"]), size: 100, open: true },
-  } as any;
+  };
 
   expect(browserPanelKeysInLayout(withEdges)).toEqual(["tab:center", "tab:edge"]);
   const placements = browserPanelPlacements([{ id: "main", layout: withEdges }]);

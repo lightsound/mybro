@@ -14,7 +14,7 @@ import {
   removeDownloadRecord,
   clearFinishedDownloadRecords,
 } from "./src/downloads";
-import { tabs } from "./src/state";
+import { tabs, type TabEntity } from "./src/state";
 
 const dl = (id: string, state: WebViewDownload["state"], extra: Partial<WebViewDownload> = {}): WebViewDownload => ({
   state, id, url: "https://example.com/f.bin", filename: "f.bin", path: "/x/f.bin",
@@ -110,8 +110,8 @@ test("active records sort before terminal records and the log is capped", () => 
 test("persistence keeps only terminal non-incognito records without runtime owner ids", () => {
   resetDownloadState();
   tabs.set({
-    pub: { id: "pub" } as any,
-    priv: { id: "priv", incognito: true } as any,
+    pub: { id: "pub" } as TabEntity,
+    priv: { id: "priv", incognito: true } as TabEntity,
   });
   handleTabDownload("pub", dl("pub-d", "started"));
   handleTabDownload("pub", dl("pub-d", "finished"));

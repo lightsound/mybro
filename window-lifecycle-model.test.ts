@@ -1,22 +1,20 @@
 import { test, expect } from "nsh/test";
-import { spaces, tabMru, tabs, type TabEntity } from "./src/state";
+import { spaces, tabMru, tabs } from "./src/state";
 import {
-  handleCloseProbeResult, resetCloseFlowStateForTests, setCloseFlowHooksForTests,
+  handleCloseProbeResult, setCloseFlowHooksForTests,
 } from "./src/closeflow";
 import { webRefs } from "./src/webrefs";
 import { closeBrowserWindow } from "./src/window-lifecycle";
 import {
-  createBrowserWindowModel, registerBrowserWindow, resetWindowRegistryForTests, tabOwners, windowModels,
+  createBrowserWindowModel, registerBrowserWindow, tabOwners, windowModels,
 } from "./src/windows";
+import type { MyBroWebViewRef } from "./src/panels/mybro-webview";
+import type { DockAreaLayout } from "nsh/base";
+import { flushMicrotasks, resetCloseFlowWorld, tabEntity as ent } from "./test-fixtures";
 
-const ent = (id: string, extra: Record<string, unknown> = {}): TabEntity => ({
-  id, url: `https://${id}.example`, title: id, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-}) as TabEntity;
-
-const layoutWith = (keys: string[], id = 2) => ({
+const layoutWith = (keys: string[], id = 2): DockAreaLayout => ({
   center: { type: "split", id: 1, axis: "horizontal", children: [{ type: "tabs", id, panels: keys, activeIndex: 0 }], sizes: [null] },
-}) as any;
+});
 
 function fakeRef(tabId: string) {
   const record = {
@@ -26,9 +24,9 @@ function fakeRef(tabId: string) {
       browserClose() {},
       beginCloseProbe(token: number) { record.began.push(token); },
       endCloseProbe(token: number) { record.ended.push(token); },
-    } as any,
+    },
   };
-  webRefs.set(tabId, record.ref);
+  webRefs.set(tabId, record.ref as MyBroWebViewRef);
   return record;
 }
 
@@ -39,15 +37,10 @@ function answerProbe(tabId: string, record: { began: number[] }, cancel: boolean
   });
 }
 
-async function flush(times = 8) {
-  for (let index = 0; index < times; index += 1) await Promise.resolve();
-}
+const flush = (times = 8) => flushMicrotasks(times);
 
 function reset() {
-  resetCloseFlowStateForTests();
-  resetWindowRegistryForTests();
-  webRefs.clear();
-  tabs.set({});
+  resetCloseFlowWorld();
   spaces.set([{ id: "s1", name: "Main", icon: "🏠" }]);
   tabMru.set([]);
 }

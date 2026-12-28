@@ -1,21 +1,11 @@
 import { test, open, expect } from "nsh/test";
-import { tabs, spaces, closedStack, tabMru } from "./src/state";
+import { tabs, spaces, closedStack, tabMru, type TabEntity } from "./src/state";
 import { history, recordVisit, updateVisitTitle, deleteHistoryEntry, clearHistory } from "./src/history";
 import { openHistoryEntryById } from "./src/historyactions";
 import { activateTab, closeTab, reopenClosedTab } from "./src/store";
 import { ensureMainBrowserWindow } from "./src/windows";
-import { v5StorageOf } from "./test-persistence-seed";
-
-const tab = (id: string, url: string, title: string, extra: Record<string, unknown> = {}): any => ({
-  id, url, title, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-});
-
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-});
+import { v5StorageOf, type ReadLayout } from "./test-persistence-seed";
+import { group, tabAt as tab, showGroups } from "./test-fixtures";
 
 function mainWindow() {
   return ensureMainBrowserWindow();
@@ -77,7 +67,7 @@ test("closeTab records the closed tab and reopenClosedTab restores it into the a
     a: tab("a", "https://a.example", "Alpha", { order: 1 }),
     b: tab("b", "https://b.example", "Beta", { order: 2 }),
   });
-  mainWindow().layout.set(layoutWith([group(2, ["tab:a", "tab:b"], 0)]) as any);
+  showGroups(group(2, ["tab:a", "tab:b"], 0));
   closeTab("b"); // background tab: focus stays put
   expect(closedStack().length).toBe(1);
   expect(closedStack()[0].url).toBe("https://b.example");
@@ -90,7 +80,7 @@ test("closeTab records the closed tab and reopenClosedTab restores it into the a
 
 test("closedStack keeps at most 25 entries", () => {
   reset();
-  const m: Record<string, any> = {};
+  const m: Record<string, TabEntity> = {};
   for (let i = 0; i < 30; i++) m["t" + i] = tab("t" + i, "https://e" + i + ".example", "T" + i, { order: i });
   tabs.set(m);
   for (let i = 0; i < 30; i++) closeTab("t" + i);
@@ -105,11 +95,11 @@ test("closing the active tab focuses the most recently used tab, not the neighbo
     b: tab("b", "https://b.example", "Beta", { order: 2 }),
     c: tab("c", "https://c.example", "Gamma", { order: 3 }),
   });
-  mainWindow().layout.set(layoutWith([group(2, ["tab:a", "tab:b", "tab:c"], 0)]) as any);
+  showGroups(group(2, ["tab:a", "tab:b", "tab:c"], 0));
   activateTab("a", "main");
   activateTab("c", "main"); // MRU: c, a — c is on screen
   closeTab("c");
-  const g = (mainWindow().layout() as any).center.children[0];
+  const g = (mainWindow().layout() as ReadLayout).center.children[0];
   expect(g.panels[g.activeIndex]).toBe("tab:a");
   expect(tabs()["c"]).toBeUndefined();
 });
@@ -121,9 +111,9 @@ test("closing a background tab leaves the active panel alone", () => {
     b: tab("b", "https://b.example", "Beta", { order: 2 }),
   });
   tabMru.set(["b", "a"]);
-  mainWindow().layout.set(layoutWith([group(2, ["tab:a", "tab:b"], 0)]) as any);
+  showGroups(group(2, ["tab:a", "tab:b"], 0));
   closeTab("b");
-  const g = (mainWindow().layout() as any).center.children[0];
+  const g = (mainWindow().layout() as ReadLayout).center.children[0];
   expect(g.panels[g.activeIndex]).toBe("tab:a");
   expect(tabMru()).toEqual(["a"]);
 });
@@ -140,10 +130,10 @@ test("the MRU candidate skips tabs of other spaces", () => {
     c: tab("c", "https://c.example", "Gamma", { order: 3 }),
   });
   tabMru.set(["x", "a"]);
-  mainWindow().layout.set(layoutWith([group(2, ["tab:a", "tab:c"], 0), group(3, ["tab:x"], 0)]) as any);
+  showGroups(group(2, ["tab:a", "tab:c"], 0), group(3, ["tab:x"], 0));
   activateTab("c", "main"); // MRU: c, x, a
   closeTab("c"); // x belongs to s2 -> a takes focus
-  const g = (mainWindow().layout() as any).center.children[0];
+  const g = (mainWindow().layout() as ReadLayout).center.children[0];
   expect(g.panels[g.activeIndex]).toBe("tab:a");
 });
 
@@ -165,10 +155,10 @@ test("openHistoryEntryById prefers an awake tab already on the entry's URL", () 
     a: tab("a", "https://a.example", "Alpha", { order: 1 }),
     b: tab("b", "https://b.example", "Beta", { order: 2 }),
   });
-  mainWindow().layout.set(layoutWith([group(2, ["tab:a", "tab:b"], 0)]) as any);
+  showGroups(group(2, ["tab:a", "tab:b"], 0));
   history.set([{ id: "h1", url: "https://b.example", title: "Beta", visitedAt: 1, spaceId: "s1", tabId: "gone" }]);
   openHistoryEntryById("h1", "main");
-  const g = (mainWindow().layout() as any).center.children[0];
+  const g = (mainWindow().layout() as ReadLayout).center.children[0];
   expect(g.panels[g.activeIndex]).toBe("tab:b");
   expect(Object.keys(tabs()).sort()).toEqual(["a", "b"]);
 });
@@ -179,13 +169,8 @@ const SAVE_KEY = "mybro-state-v5";
 const CLOSED_KEY = "mybro-closed-v1";
 const HISTORY_KEY = "mybro-history-v1";
 
-const ent = (id: string, url: string, title: string, extra: Record<string, unknown> = {}) => ({
-  id, url, title, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-});
-
-function seedState(entries: any[]) {
-  const key = (t: any) => `tab:${t.id}`;
+function seedState(entries: TabEntity[]) {
+  const key = (t: { id: string }) => `tab:${t.id}`;
   const activeKeys = entries.filter((t) => !t.sleeping && (t.kind === "favorite" || t.spaceId === "s1")).map(key);
   const groups = [{ type: "tabs", id: 2, panels: activeKeys, activeIndex: 0 }];
   return {
@@ -217,7 +202,7 @@ test("closed stack and history survive a relaunch and feed the palette", async (
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: {
-      ...v5StorageOf(seedState([ent("t1", "https://a.example", "Alpha", { order: 1 })])),
+      ...v5StorageOf(seedState([tab("t1", "https://a.example", "Alpha", { order: 1 })])),
       [CLOSED_KEY]: JSON.stringify([{ url: "https://closed.example", title: "Closed Page", favicon: "", order: 9, spaceId: "s1" }]),
       [HISTORY_KEY]: JSON.stringify([{ id: "h1", url: "https://hist.example", title: "Hist Page", visitedAt: 1, spaceId: "s1", tabId: "gone" }]),
     },
@@ -242,9 +227,9 @@ test("closing the active tab focuses the previously used tab", async () => {
     width: 1200, height: 800, platform: "macos",
     storage: {
       ...v5StorageOf(seedState([
-        ent("t1", "https://a.example", "Alpha", { order: 1 }),
-        ent("t2", "https://b.example", "Beta", { order: 2 }),
-        ent("t3", "https://c.example", "Gamma", { order: 3 }),
+        tab("t1", "https://a.example", "Alpha", { order: 1 }),
+        tab("t2", "https://b.example", "Beta", { order: 2 }),
+        tab("t3", "https://c.example", "Gamma", { order: 3 }),
       ])),
     },
   });
@@ -272,8 +257,8 @@ test("legacy layouts open the history panel; rows open, copy, delete and clear b
     width: 1200, height: 800, platform: "macos",
     storage: {
       ...v5StorageOf(seedState([
-        ent("t1", "https://a.example", "Alpha", { order: 1 }),
-        ent("t2", "https://hist.example", "Beta", { order: 2 }),
+        tab("t1", "https://a.example", "Alpha", { order: 1 }),
+        tab("t2", "https://hist.example", "Beta", { order: 2 }),
       ])),
       [HISTORY_KEY]: JSON.stringify([
         { id: "h1", url: "https://hist.example", title: "Hist Page", visitedAt: 2, spaceId: "s1", tabId: "gone" },
@@ -340,7 +325,7 @@ test("legacy layouts open the downloads panel; terminal rows copy, remove and cl
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: {
-      ...v5StorageOf(seedState([ent("t1", "https://a.example", "Alpha", { order: 1 })])),
+      ...v5StorageOf(seedState([tab("t1", "https://a.example", "Alpha", { order: 1 })])),
       [DOWNLOADS_KEY]: JSON.stringify(rows),
     },
   });
@@ -372,7 +357,7 @@ test("legacy layouts open the downloads panel; terminal rows copy, remove and cl
   await app.chooseMenuItem("Remove Record");
   await app.waitUntil(() => !app.shows("text:file-one.txt"));
   await app.wait(700);
-  expect(JSON.parse(app.storage()[DOWNLOADS_KEY] ?? "[]").map((r: any) => r.id)).toEqual(["d2"]);
+  expect((JSON.parse(app.storage()[DOWNLOADS_KEY] ?? "[]") as Array<{ id: string }>).map((r) => r.id)).toEqual(["d2"]);
 
   let confirmClear = false;
   let sawConfirmation = false;

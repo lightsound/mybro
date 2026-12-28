@@ -1,13 +1,9 @@
-import { SAVE_KEY_V5 } from "./src/persist";
+import type { App } from "nsh/test";
+import { SAVE_KEY_V5, type PersistedV5 } from "./src/persist";
+import type { DockAreaLayout } from "nsh/base";
+import { tabAt } from "./test-fixtures";
 
-export function mwTab(id: string, url: string, title: string, extra: Record<string, unknown> = {}): any {
-  return {
-    id, url, title, kind: "normal", spaceId: "s1", sleeping: false,
-    scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-  };
-}
-
-export function mwShellLayout(panels: string[], base: number, activeIndex = 0): any {
+export function mwShellLayout(panels: string[], base: number, activeIndex = 0): DockAreaLayout {
   return {
     center: {
       type: "split", id: base, axis: "horizontal",
@@ -34,19 +30,23 @@ export function mwShellLayout(panels: string[], base: number, activeIndex = 0): 
   };
 }
 
-export function mwStorageOf(state: any): Record<string, string> {
+export function mwStorageOf(state: unknown): Record<string, string> {
   return { [SAVE_KEY_V5]: JSON.stringify(state) };
 }
 
-export function mwSavedSession(app: any): any {
+export function mwSavedSession(app: App): PersistedV5 {
   return JSON.parse(app.storage()[SAVE_KEY_V5] ?? "{}");
+}
+
+export async function mwWaitForWindowCount(app: App, count: number) {
+  await app.waitUntil(() => app.windowIds().length === count);
 }
 
 export function mwTwoLiveSeed(mainUrl = "https://a.example", secondUrl = "https://b.example", mainTabId = "a", secondTabId = "b") {
   return {
     tabs: {
-      [mainTabId]: mwTab(mainTabId, mainUrl, "Alpha", { order: 1 }),
-      [secondTabId]: mwTab(secondTabId, secondUrl, "Beta", { order: 2 }),
+      [mainTabId]: tabAt(mainTabId, mainUrl, "Alpha", { order: 1 }),
+      [secondTabId]: tabAt(secondTabId, secondUrl, "Beta", { order: 2 }),
     },
     spaces: [
       { id: "s1", name: "Main", icon: "🏠" },

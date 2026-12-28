@@ -1,15 +1,11 @@
 import { test, expect } from "nsh/test";
-import { spaces, tabs, type TabEntity } from "./src/state";
+import { spaces, tabs } from "./src/state";
 import { openCommandBar } from "./src/ui";
 import { selectRangeTo, tabRowOwnershipState } from "./src/uistate";
 import {
   createBrowserWindowModel, registerBrowserWindow, resetWindowRegistryForTests, tabOwners,
 } from "./src/windows";
-
-const ent = (id: string, extra: Record<string, unknown> = {}): TabEntity => ({
-  id, url: `https://${id}.example`, title: id, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-}) as TabEntity;
+import { tabEntity as ent } from "./test-fixtures";
 
 function reset() {
   tabs.set({});
