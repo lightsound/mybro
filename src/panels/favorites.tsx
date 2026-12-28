@@ -1,14 +1,15 @@
 // the favorites panel: the wrap grid of favorite-site icons.
 // hostOf helper shared by the favicon fallback
-import { signal, View, Text, Scroll, Image } from "nsh";
+import { signal, View, Text, Scroll, Image, type ContextMenuEvent, type JSX } from "nsh";
 import { faviconSrcFor } from "../favicon";
 import { Button } from "nsh/base";
 import { Menu } from "nsh/desktop";
-import { tabs, activateTab, tabOnScreen, removeFavorite } from "../store";
+import { tabs, activateTab, tabOnScreen, removeFavorite, type TabEntity } from "../store";
 import {
   rowDragHandlers, rowDragTouchHandlers, previewOrder, registerRef,
   dragRegistryForWindow, tabDimmedByDrag,
 } from "../dnd";
+import { isPhantomSlot, previewRowKey, type PhantomSlot } from "../previewrow";
 import type { BrowserWindowModel } from "../windows";
 
 const ICON_SIZE = 22;
@@ -16,7 +17,7 @@ const TILE_MIN = 44;
 const TILE_H = 44;
 const TILE_CLASS = "flex-col items-center justify-center rounded-xl";
 
-function FavIcon(props: { tab: any }) {
+function FavIcon(props: { tab: TabEntity | undefined }) {
   const failed = signal(false);
   const src = () => faviconSrcFor(props.tab);
   const letter = () => (hostOf(props.tab?.url ?? "") || "?").replace(/^www\./, "").charAt(0).toUpperCase();
@@ -38,7 +39,7 @@ function FavIcon(props: { tab: any }) {
   );
 }
 
-function TileShell(props: { children?: any; ghost?: boolean; onPress?: () => void; accessibilityLabel?: string; tabId?: string; window: BrowserWindowModel }) {
+function TileShell(props: { children?: JSX.Element; ghost?: boolean; onPress?: () => void; accessibilityLabel?: string; tabId?: string; window: BrowserWindowModel }) {
   const onScreen = () => props.tabId != null && tabOnScreen(props.tabId, props.window.id);
   // one bg class per state: muted is the tile at rest, primary/10 the hover
   // step over it, primary/20 the page-on-screen state — one monotonic scale,
@@ -61,7 +62,7 @@ function TileShell(props: { children?: any; ghost?: boolean; onPress?: () => voi
 function FavItem(props: { tabId: string; window: BrowserWindowModel }) {
   const tt = () => tabs()[props.tabId];
   const dimmed = () => tabDimmedByDrag(props.tabId, props.window.id);
-  const openMenu = (e: any) => {
+  const openMenu = (e: ContextMenuEvent) => {
     Menu.popup([
       { label: "Remove Favorite", destructive: true, onSelect: () => removeFavorite(props.tabId) },
     ], e?.pagePosition);
@@ -80,16 +81,12 @@ function FavItem(props: { tabId: string; window: BrowserWindowModel }) {
   );
 }
 
-function favoriteRowKey(t: any): string {
-  return t.__phantom ? `phantom:${t.sourceId}` : t.id;
-}
-
-function FavCell(props: { entry: any; window: BrowserWindowModel }) {
+function FavCell(props: { entry: TabEntity | PhantomSlot; window: BrowserWindowModel }) {
   const e = props.entry;
-  if (e.__phantom) {
+  if (isPhantomSlot(e)) {
     return (
       <TileShell ghost window={props.window}>
-        <FavIcon tab={tabs()[e.sourceId ?? ""]} />
+        <FavIcon tab={tabs()[e.sourceId]} />
       </TileShell>
     );
   }
@@ -115,7 +112,7 @@ export function FavoritesPanel(props: { window: BrowserWindowModel }) {
           {...gridDragHandlers}
           testID="favorites-grid"
         >
-          <Each of={favs()} key={favoriteRowKey}>
+          <Each of={favs()} key={previewRowKey}>
             {(t) => <FavCell entry={t()} window={props.window} />}
           </Each>
         </View>

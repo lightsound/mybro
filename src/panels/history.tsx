@@ -1,6 +1,6 @@
 // The persistent History tool panel: searchable newest-first visit rows and
 // destructive log operations behind confirmation.
-import { signal, View, Text, List, Clipboard } from "nsh";
+import { signal, View, Text, List, Clipboard, type ContextMenuEvent } from "nsh";
 import { Button } from "nsh/base";
 import { Menu } from "nsh/desktop";
 import { clearHistory, deleteHistoryEntry, history, type HistoryEntry } from "../history";
@@ -21,7 +21,7 @@ function HistoryRow(props: { entry: HistoryEntry; window: BrowserWindowModel }) 
   const entry = () => props.entry;
   const title = () => entry().title || entry().url;
   const meta = () => [hostOf(entry().url), compactTimestamp(entry().visitedAt)].filter(Boolean).join(" · ");
-  const openMenu = (e: any) => {
+  const openMenu = (e: ContextMenuEvent) => {
     const current = entry();
     Menu.popup([
       { label: "Open", onSelect: () => openHistoryEntryById(current.id, props.window.id) },
