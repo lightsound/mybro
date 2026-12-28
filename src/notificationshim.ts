@@ -15,7 +15,8 @@ type NotificationPermission = "default" | "granted" | "denied";
 export type NotificationWindow = BridgeWindow & {
   __mybroNotif?: boolean;
   isSecureContext?: boolean;
-  Event: new (type: string) => NotificationEvent;
+  // a page can remove or replace it: newEvent below survives both
+  Event?: new (type: string) => NotificationEvent;
 };
 
 export type NotificationEvent = { type?: unknown };
@@ -117,7 +118,7 @@ export function installNotificationBridge(win: NotificationWindow): void {
       return instance.__mybroNotifListeners!;
     };
     var newEvent = function(type: string) {
-      try { return new win.Event(type); } catch (e) { return null; }
+      try { return new win.Event!(type); } catch (e) { return null; }
     };
     var usableEvent = function(event: NotificationEvent | null, type: string): event is NotificationEvent {
       if (!event) return false;
