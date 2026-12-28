@@ -890,12 +890,11 @@ fn acceptable(request: &GeoRequest, timestamp_ms: f64) -> bool {
     }
 }
 
-fn respond(inner: &Rc<GeoInner>, id: u32, payload: JsonValue) {
+fn respond(inner: &Rc<GeoInner>, id: u32, payload: &JsonValue) {
     let Some(web) = inner.web.borrow().as_ref().and_then(objc2::rc::Weak::load) else {
         return;
     };
-    let (Ok(id), Ok(payload)) = (serde_json::to_string(&id), serde_json::to_string(&payload))
-    else {
+    let (Ok(id), Ok(payload)) = (serde_json::to_string(&id), serde_json::to_string(payload)) else {
         return;
     };
     // JSON is a subset of JavaScript; both operands are serializer output,
@@ -906,7 +905,7 @@ fn respond(inner: &Rc<GeoInner>, id: u32, payload: JsonValue) {
     evaluate_javascript(&web, &script);
 }
 
-fn position_response(position: JsonValue) -> JsonValue {
+fn position_response(position: &JsonValue) -> JsonValue {
     json!({ "position": position, "fatal": false })
 }
 
@@ -917,7 +916,7 @@ fn error_response(code: u32, message: &str, fatal: bool) -> JsonValue {
     })
 }
 
-fn succeed_request(inner: &Rc<GeoInner>, id: u32, position: JsonValue) {
+fn succeed_request(inner: &Rc<GeoInner>, id: u32, position: &JsonValue) {
     let remove = {
         let mut requests = inner.requests.borrow_mut();
         let Some(request) = requests.get_mut(&id) else {
@@ -930,7 +929,7 @@ fn succeed_request(inner: &Rc<GeoInner>, id: u32, position: JsonValue) {
     if remove {
         inner.requests.borrow_mut().remove(&id);
     }
-    respond(inner, id, position_response(position));
+    respond(inner, id, &position_response(position));
 }
 
 fn fail_request(inner: &Rc<GeoInner>, id: u32, code: u32, message: &str, fatal: bool) {
@@ -949,7 +948,7 @@ fn fail_request(inner: &Rc<GeoInner>, id: u32, code: u32, message: &str, fatal: 
             inner.mode.set(ServiceMode::Idle);
         }
     }
-    respond(inner, id, error_response(code, message, fatal));
+    respond(inner, id, &error_response(code, message, fatal));
     if remove {
         reconcile_service(inner);
     }
@@ -983,7 +982,7 @@ fn did_update_locations(inner: &Rc<GeoInner>, locations: &NSArray<Location>) {
                 .is_some_and(|request| acceptable(request, timestamp_ms));
             inner.mode.set(ServiceMode::Idle);
             if usable {
-                succeed_request(inner, id, position);
+                succeed_request(inner, id, &position);
             } else {
                 fail_request(
                     inner,
@@ -1006,7 +1005,7 @@ fn did_update_locations(inner: &Rc<GeoInner>, locations: &NSArray<Location>) {
                 })
                 .collect();
             for id in matching {
-                succeed_request(inner, id, position.clone());
+                succeed_request(inner, id, &position);
             }
             reconcile_service(inner);
         }
@@ -1083,7 +1082,9 @@ fn did_fail_with_error(inner: &Rc<GeoInner>, error: &NSError) {
 fn schedule_timeout(inner: &Rc<GeoInner>, id: u32, timeout_ms: f64, generation: u64) {
     let weak = Rc::downgrade(inner);
     let pending = dispatch2::MainThreadBound::new(weak, marker());
-    let nanoseconds = (timeout_ms.max(0.0) * 1_000_000.0) as i64;
+    // A timeout too long for the clock (or infinite) waits as long as it can.
+    let nanoseconds =
+        num_traits::cast::<f64, i64>(timeout_ms.max(0.0) * 1_000_000.0).unwrap_or(i64::MAX);
     let when = dispatch2::DispatchTime::NOW.time(nanoseconds);
     if let Err(error) = dispatch2::DispatchQueue::main().after(when, move || {
         let mtm = marker();

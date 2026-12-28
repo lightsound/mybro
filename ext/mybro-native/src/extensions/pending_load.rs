@@ -97,7 +97,7 @@ mod tests {
             "x".to_owned(),
             StubPending {
                 generation,
-                payload: generation as u32,
+                payload: u32::try_from(generation).unwrap(),
             },
         );
         map

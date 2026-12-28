@@ -9,11 +9,11 @@ use crate::extension_store::{self, ExtensionRecord};
 
 const MAX_INSTALLS: usize = 32;
 
-pub(super) fn install_impl(token: String) -> Result<Vec<ExtensionRecord>, String> {
+pub(super) fn install_impl(token: &str) -> Result<Vec<ExtensionRecord>, String> {
     let _lifecycle = LIFECYCLE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let inspection = consume_inspection(&token)?;
+    let inspection = consume_inspection(token)?;
     if list_records()?.len() >= MAX_INSTALLS {
         let _ = crate::ext_package::remove_tree(&inspection.staged_dir);
         return Err(format!("MyBro holds at most {MAX_INSTALLS} extensions"));
@@ -61,7 +61,7 @@ pub(super) fn install_impl(token: String) -> Result<Vec<ExtensionRecord>, String
             .as_ref()
             .map(|chrome| chrome.zip_sha256.clone()),
     };
-    if let Err(error) = parse_and_load(record.clone(), package_dir.clone()) {
+    if let Err(error) = parse_and_load(&record, package_dir.clone()) {
         remove_package_install_quietly(&package_dir);
         set_load_error(&id, None);
         return Err(error);

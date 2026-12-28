@@ -94,7 +94,7 @@ fn jpeg_bytes(image: &NSImage) -> Option<Vec<u8>> {
 /// capture finishing after a newer one started, or after close removed the
 /// file — ends here without touching the filesystem.
 fn finish_thumbnail(
-    image: Retained<NSImage>,
+    image: &NSImage,
     tab_id: &str,
     data_dir: &str,
     generation: u64,
@@ -103,7 +103,7 @@ fn finish_thumbnail(
     if thumbnails::capture_generation(tab_id) != generation {
         return;
     }
-    let Some(jpeg) = jpeg_bytes(&image) else {
+    let Some(jpeg) = jpeg_bytes(image) else {
         log::warn!("mybro/webview: thumbnail capture did not convert to JPEG");
         return;
     };
@@ -132,7 +132,9 @@ fn finish_outcome(
     mtm: MainThreadMarker,
 ) {
     match outcome {
-        SnapshotOutcome::Image(image) => finish_thumbnail(image, tab_id, data_dir, generation, mtm),
+        SnapshotOutcome::Image(image) => {
+            finish_thumbnail(&image, tab_id, data_dir, generation, mtm)
+        }
         SnapshotOutcome::Failed(error) => log_snapshot_failure(error),
     }
 }

@@ -341,10 +341,10 @@ define_class!(
                 config,
                 action,
                 features,
-                self.ivars().events.clone(),
+                &self.ivars().events,
                 Rc::clone(&self.ivars().window_creations),
                 // SAFETY: `web` is the WKWebView this delegate serves, an NSView.
-                unsafe { as_view(web).window() },
+                unsafe { as_view(web).window() }.as_deref(),
             ) {
                 return Retained::autorelease_return(popup);
             }
@@ -500,7 +500,7 @@ impl MyBroPopupHandler {
             &self.ivars().events,
             self.ivars().id,
             "title",
-            web_url(web),
+            &web_url(web),
             Some(&title),
             None,
         );
@@ -526,7 +526,7 @@ fn emit_popup_event(
     events: &ComponentContext,
     id: usize,
     phase: &str,
-    url: String,
+    url: &str,
     title: Option<&str>,
     size: Option<(f64, f64)>,
 ) {
@@ -776,9 +776,9 @@ pub(super) fn create(
     config: &AnyObject,
     action: &AnyObject,
     features: &AnyObject,
-    events: ComponentContext,
+    events: &ComponentContext,
     window_creations: Rc<RefCell<VecDeque<Instant>>>,
-    opener_window: Option<Retained<NSWindow>>,
+    opener_window: Option<&NSWindow>,
 ) -> Option<Retained<AnyObject>> {
     if !webkit() {
         return None;
@@ -864,17 +864,17 @@ pub(super) fn create(
     let state = PopupState {
         url: url.clone(),
         window,
-        opener_window: opener_window.as_ref().map(Weak::from),
+        opener_window: opener_window.map(Weak::from),
         web: web.clone(),
         handler,
         observer,
     };
     POPUPS.with(|popups| popups.borrow_mut().insert(id, state));
     emit_popup_event(
-        &events,
+        events,
         id,
         "open",
-        url,
+        &url,
         None,
         Some((actual_content.size.width, actual_content.size.height)),
     );
@@ -963,7 +963,7 @@ fn request_close(id: usize) {
         &handler.ivars().events,
         id,
         "closeprobe",
-        web_url(&web),
+        &web_url(&web),
         None,
         None,
     );
@@ -1099,7 +1099,7 @@ fn present_close_confirmation(id: usize, token: u64, web: &AnyObject, handler: &
         &handler.ivars().events,
         id,
         "closeconfirm",
-        web_url(web),
+        &web_url(web),
         None,
         None,
     );
@@ -1189,7 +1189,7 @@ fn teardown(id: usize, close_window: bool) {
         state.window.close();
     }
 
-    emit_popup_event(&events, id, "close", url, None, None);
+    emit_popup_event(&events, id, "close", &url, None, None);
 
     let mtm = MainThreadMarker::new().expect("popup teardown runs on the main thread");
     let pending = dispatch2::MainThreadBound::new(state, mtm);

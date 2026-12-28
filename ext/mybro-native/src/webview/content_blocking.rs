@@ -349,7 +349,7 @@ fn lookup_or_compile(
         let json = json.clone();
         let identifier = identifier.clone();
         DispatchQueue::main().exec_async(move || {
-            start_compile(key, identifier, json, generation);
+            start_compile(key, &identifier, &json, generation);
         });
     });
     store.lookup_list(&wanted, &found);
@@ -357,16 +357,16 @@ fn lookup_or_compile(
 
 fn start_compile(
     key: &'static LocalKey<RefCell<Layer>>,
-    identifier: String,
-    json: String,
+    identifier: &str,
+    json: &str,
     generation: u64,
 ) {
     let Some(store) = WKContentRuleListStore::default_store() else {
         finish_layer(key, generation, None);
         return;
     };
-    let wanted = NSString::from_str(&identifier);
-    let json = NSString::from_str(&json);
+    let wanted = NSString::from_str(identifier);
+    let json = NSString::from_str(json);
     let compiled =
         block2::RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
             // SAFETY: WebKit passes a live WKContentRuleList or null for the

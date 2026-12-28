@@ -209,14 +209,17 @@ fn percent_decoded(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        let hex = |b: u8| (b as char).to_digit(16);
+        let hex = |b: u8| {
+            let digit = (b as char).to_digit(16)?;
+            u8::try_from(digit).ok()
+        };
         if bytes[i] == b'%'
             && let (Some(h), Some(l)) = (
                 bytes.get(i + 1).copied().and_then(hex),
                 bytes.get(i + 2).copied().and_then(hex),
             )
         {
-            out.push((h * 16 + l) as u8);
+            out.push(h * 16 + l);
             i += 3;
         } else {
             out.push(bytes[i]);

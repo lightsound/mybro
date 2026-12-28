@@ -40,7 +40,13 @@ fn main() {
     };
     let mut rng = rand::rng();
     let key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("keygen");
-    let bytes = mybro_native::pack_crx(&zip, &key);
+    let bytes = match mybro_native::pack_crx(&zip, &key) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "pack failed: {error}");
+            exit(1);
+        }
+    };
     if let Err(error) = fs::write(&args[2], &bytes) {
         let _ = writeln!(std::io::stderr(), "write failed: {error}");
         exit(1);

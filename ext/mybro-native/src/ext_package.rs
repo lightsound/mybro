@@ -30,7 +30,8 @@ const SUPPORTED_API_PERMISSIONS: [&str; 3] = ["alarms", "storage", "tabs"];
 
 pub(crate) type Result<T> = std::result::Result<T, String>;
 
-fn refuse<T>(why: impl Into<String>) -> Result<T> {
+/// A refusal with its reason, in whatever `Result` the caller returns.
+pub(crate) fn refuse<T>(why: impl Into<String>) -> Result<T> {
     Err(why.into())
 }
 
@@ -396,7 +397,9 @@ pub(crate) fn extract_with(
         let mut entry = archive
             .by_index(i)
             .map_err(|_| "not a valid zip archive".to_owned())?;
-        if exclude_sourcemaps && name.ends_with(".map") {
+        // Byte-exact on purpose: only the lowercase suffix toolchains emit is a
+        // source map, and `.MAP` is kept like any other file.
+        if exclude_sourcemaps && name.as_bytes().ends_with(b".map") {
             report.excluded.push((name, entry.size()));
             continue;
         }
@@ -1395,6 +1398,11 @@ mod tests {
         .to_string()
     }
 
+    /// A byte cap as the length of a buffer.
+    fn cap(bytes: u64) -> usize {
+        usize::try_from(bytes).unwrap()
+    }
+
     fn padded_manifest(byte_len: usize) -> String {
         let base = r#"{"manifest_version":3,"name":"x","version":"1"}"#;
         assert!(byte_len >= base.len());
@@ -1695,13 +1703,13 @@ mod tests {
     #[test]
     fn archive_byte_cap_boundary_is_exact() {
         let exact_error = {
-            let bytes = vec![0_u8; MAX_ARCHIVE_BYTES as usize];
+            let bytes = vec![0_u8; cap(MAX_ARCHIVE_BYTES)];
             try_unpack(&bytes).1.unwrap_err()
         };
         assert_eq!(exact_error, "not a valid zip archive");
 
         let over_error = {
-            let bytes = vec![0_u8; MAX_ARCHIVE_BYTES as usize + 1];
+            let bytes = vec![0_u8; cap(MAX_ARCHIVE_BYTES) + 1];
             try_unpack(&bytes).1.unwrap_err()
         };
         assert_eq!(over_error, "the archive is larger than 64 MB");
@@ -1738,24 +1746,24 @@ mod tests {
 
     #[test]
     fn validate_tree_manifest_size_boundary_is_exact() {
-        let exact = padded_manifest(MAX_MANIFEST as usize);
+        let exact = padded_manifest(cap(MAX_MANIFEST));
         let (_root, result) = valid_tree(&exact);
         result.unwrap();
 
-        let over = padded_manifest(MAX_MANIFEST as usize + 1);
+        let over = padded_manifest(cap(MAX_MANIFEST) + 1);
         let (_root, result) = valid_tree(&over);
         assert_eq!(result.unwrap_err(), "manifest.json is missing or too large");
     }
 
     #[test]
     fn unpack_manifest_size_boundary_is_exact() {
-        let exact = padded_manifest(MAX_MANIFEST as usize);
+        let exact = padded_manifest(cap(MAX_MANIFEST));
         let bytes = archive(&[("manifest.json", exact.as_bytes())]);
         let (root, result) = try_unpack(&bytes);
         result.unwrap();
         remove_tree(&root.path().join("out")).unwrap();
 
-        let over = padded_manifest(MAX_MANIFEST as usize + 1);
+        let over = padded_manifest(cap(MAX_MANIFEST) + 1);
         let bytes = archive(&[("manifest.json", over.as_bytes())]);
         assert_eq!(
             try_unpack(&bytes).1.unwrap_err(),
@@ -1765,7 +1773,7 @@ mod tests {
 
     #[test]
     fn extract_accepts_exact_written_cap_and_rejects_one_byte_over() {
-        let zero_len = (MAX_WRITTEN - MANIFEST.1.len() as u64) as usize;
+        let zero_len = cap(MAX_WRITTEN) - MANIFEST.1.len();
         let exact = compressed_zero_archive(zero_len);
         let (root, result) = try_unpack(&exact);
         result.unwrap();
@@ -2403,7 +2411,7 @@ mod tests {
         eprintln!("real-normalize disclosures: {disclosures:?}");
         let policy = validate_tree_chrome(copy.path()).unwrap();
         eprintln!(
-            "real-validate: required={} optional={} hosts={:?} war={} sandbox={:?} popup={:?} files={} mb={:.1}",
+            "real-validate: required={} optional={} hosts={:?} war={} sandbox={:?} popup={:?} files={} bytes={}",
             policy.base.required_permissions.len(),
             policy.base.optional_permissions.len(),
             policy.base.required_host_patterns,
@@ -2411,7 +2419,7 @@ mod tests {
             policy.sandbox_pages,
             policy.popup_page,
             policy.base.file_count,
-            policy.base.byte_size as f64 / 1e6,
+            policy.base.byte_size,
         );
         assert_eq!(policy.base.required_permissions.len(), 16);
         assert_eq!(policy.popup_page.as_deref(), Some("popup/index.html"));

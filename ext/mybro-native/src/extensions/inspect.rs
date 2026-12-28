@@ -57,8 +57,8 @@ pub(super) fn inspect_impl(path: String) -> Result<InspectedExtension, String> {
     Ok(metadata)
 }
 
-pub(super) fn discard_inspection_impl(token: String) -> Result<(), String> {
-    services_result_mut(|services| services.store.discard_inspection(&token))
+pub(super) fn discard_inspection_impl(token: &str) -> Result<(), String> {
+    services_result_mut(|services| services.store.discard_inspection(token))
 }
 
 /// Validates, signature-verifies and privately stages a `.crx` package for

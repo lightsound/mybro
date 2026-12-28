@@ -617,10 +617,10 @@ define_class!(
                 config,
                 action,
                 features,
-                self.ivars().cx.clone(),
+                &self.ivars().cx,
                 Rc::clone(&self.ivars().window_creations),
                 // SAFETY: `web` is the WKWebView this delegate serves, an NSView.
-                unsafe { as_view(web).window() },
+                unsafe { as_view(web).window() }.as_deref(),
             ) {
                 return Retained::autorelease_return(popup);
             }

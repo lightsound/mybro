@@ -24,8 +24,8 @@ use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use nsh_core::JsonValue;
 use nsh_platform_macos::ComponentContext;
 use objc2::{
-    MainThreadMarker, MainThreadOnly as _, msg_send, rc::Retained, rc::Weak, runtime::AnyObject,
-    runtime::Bool,
+    MainThreadMarker, MainThreadOnly as _, Message as _, msg_send, rc::Retained, rc::Weak,
+    runtime::AnyObject, runtime::Bool,
 };
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSModalResponse, NSPopUpButton,
@@ -849,7 +849,7 @@ fn start_owner_auth(inner: &Rc<VaultInner>, id: u64, origin: VaultOrigin, userna
         }
         return;
     }
-    evaluate_real_owner_auth(inner, id, origin, username, context);
+    evaluate_real_owner_auth(inner, id, &origin, username, &context);
 }
 
 /// Owns the single raw strong `LAContext` reference an asynchronous
@@ -885,9 +885,9 @@ impl OwnerAuthKeepAlive {
 fn evaluate_real_owner_auth(
     inner: &Rc<VaultInner>,
     id: u64,
-    origin: VaultOrigin,
+    origin: &VaultOrigin,
     username: String,
-    context: Retained<LAContext>,
+    context: &LAContext,
 ) {
     {
         let mut slot = inner.fill.borrow_mut();
@@ -899,10 +899,10 @@ fn evaluate_real_owner_auth(
             return;
         }
         if let Some(fill) = slot.as_mut() {
-            fill.owner_auth_context = Some(context.clone());
+            fill.owner_auth_context = Some(context.retain());
         }
     }
-    let keep_alive = OwnerAuthKeepAlive::new(context.clone());
+    let keep_alive = OwnerAuthKeepAlive::new(context.retain());
     let mtm = MainThreadMarker::new().expect("owner authentication starts on the main thread");
     let inner_bound = Arc::new(MainThreadBound::new(Rc::clone(inner), mtm));
     let reply_origin = origin.clone();
@@ -1032,7 +1032,7 @@ fn complete_fill_retrieval(inner: &Rc<VaultInner>, result: FillRetrievalResult) 
     let outcome_origin = fill.origin;
     evaluate_fill_script(&web, &script, move |outcome| {
         if let Some(inner) = weak_inner.upgrade() {
-            fill_script_finished(&inner, &outcome_origin, outcome);
+            fill_script_finished(&inner, &outcome_origin, outcome.as_deref());
         }
     });
     // WebKit has accepted the script through the synchronous dispatch call.
@@ -1103,11 +1103,11 @@ fn evaluate_fill_script(
     }
 }
 
-fn fill_script_finished(inner: &Rc<VaultInner>, origin: &VaultOrigin, outcome: Option<String>) {
+fn fill_script_finished(inner: &Rc<VaultInner>, origin: &VaultOrigin, outcome: Option<&str>) {
     if inner.shutdown.get() || inner.incognito.get() {
         return;
     }
-    match outcome.as_deref() {
+    match outcome {
         Some("filled") => {
             inner.cx.emit(
                 "vaultState",
@@ -1204,7 +1204,7 @@ fn complete_lookup(inner: &Rc<VaultInner>, result: LookupResult) {
 
 fn schedule_prompt(inner: &Rc<VaultInner>, id: u64) {
     let weak = Rc::downgrade(inner);
-    let when = DispatchTime::NOW.time(PROMPT_DELAY.as_nanos() as i64);
+    let when = DispatchTime::NOW.time(i64::try_from(PROMPT_DELAY.as_nanos()).unwrap_or(i64::MAX));
     let mtm = MainThreadMarker::new().expect("vault prompt scheduling runs on the main thread");
     let weak = MainThreadBound::new(weak, mtm);
     if let Err(error) = DispatchQueue::main().after(when, move || {
@@ -1308,7 +1308,7 @@ fn prompt_answered(inner: &Rc<VaultInner>, id: u64, response: NSModalResponse) {
     if response == NSAlertFirstButtonReturn {
         save_pending(inner, pending);
     } else if response == NSAlertSecondButtonReturn {
-        never_pending(inner, pending);
+        never_pending(inner, &pending);
     } else {
         inner.cx.emit(
             "vaultState",
@@ -1346,7 +1346,7 @@ fn save_pending(inner: &Rc<VaultInner>, pending: PendingCapture) {
     );
 }
 
-fn never_pending(inner: &Rc<VaultInner>, pending: PendingCapture) {
+fn never_pending(inner: &Rc<VaultInner>, pending: &PendingCapture) {
     let insert = {
         let mut store = shared_store();
         store.insert(&pending.origin)

@@ -384,7 +384,10 @@ mod tests {
     fn count_pressure_evicts_oldest_first() {
         let mut store = MemoryStore::default();
         for index in 0..MAX_INTERACTION_STATES {
-            assert!(store.insert(&format!("state-{index}"), vec![index as u8]));
+            assert!(store.insert(
+                &format!("state-{index}"),
+                vec![u8::try_from(index).unwrap()]
+            ));
         }
         assert!(store.insert("overflow", vec![9]));
         assert!(!store.entries.contains_key("state-0"));

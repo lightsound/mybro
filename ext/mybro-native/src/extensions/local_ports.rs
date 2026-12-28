@@ -342,7 +342,7 @@ fn send_or_queue_worker_event(
 /// dispatch keys on; `args` is the positional array its listeners spread.
 /// False when nothing live or wakeable took it, so the caller can tell a
 /// delivered press from one nobody heard.
-pub(super) fn push_worker_event(extension_id: &str, event: &str, args: serde_json::Value) -> bool {
+pub(super) fn push_worker_event(extension_id: &str, event: &str, args: &serde_json::Value) -> bool {
     // Entry tracing exists because run 3 of the webNavigation measurement
     // showed the press intake logging its line and then nothing — every
     // branch below logs except the live-worker one, so a silent push is
@@ -408,7 +408,7 @@ pub(super) fn push_worker_event(extension_id: &str, event: &str, args: serde_jso
 pub(super) fn push_worker_event_for_fixture(
     extension_id: &str,
     event: &str,
-    args: serde_json::Value,
+    args: &serde_json::Value,
 ) -> bool {
     let Some((namespace, name)) = event.split_once('.') else {
         return false;

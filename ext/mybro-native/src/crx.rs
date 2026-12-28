@@ -24,7 +24,7 @@ use rsa::traits::PublicKeyParts as _;
 use rsa::{Pkcs1v15Sign, RsaPublicKey};
 use sha2::{Digest as _, Sha256};
 
-use crate::ext_package::{self, Extraction};
+use crate::ext_package::{self, Extraction, refuse};
 
 /// The signed CRX input is bounded before it is parsed; the caps are
 /// generous against real store packages (Bitwarden 2026.11.2 ships a 35 MB
@@ -34,10 +34,6 @@ pub(crate) const MAX_CRX_WRITTEN: u64 = 256 << 20;
 const MAX_HEADER_BYTES: usize = 1 << 20;
 
 pub(crate) type Result<T> = std::result::Result<T, String>;
-
-fn refuse<T>(why: impl Into<String>) -> Result<T> {
-    Err(why.into())
-}
 
 /// The verified facts of a CRX3 file. `zip_offset` indexes the input bytes.
 #[derive(Clone, Debug)]
@@ -73,6 +69,13 @@ fn varint(buf: &[u8], pos: &mut usize) -> Result<u64> {
     }
 }
 
+/// A length as the four little-endian bytes CRX3 stores it in.
+fn le_len(len: usize) -> Result<[u8; 4]> {
+    u32::try_from(len)
+        .map(u32::to_le_bytes)
+        .map_err(|_| "the CRX header is longer than the format allows".to_owned())
+}
+
 /// Minimal protobuf wire reader returning each length-delimited field as
 /// `(field_number, bytes)`. Varint and fixed-width fields are skipped;
 /// groups are obsolete and refused.
@@ -96,7 +99,8 @@ fn length_delimited_fields(buf: &[u8]) -> Result<Vec<(u64, &[u8])>> {
                     .ok_or("the CRX header is truncated")?
             }
             2 => {
-                let length = varint(buf, &mut pos)? as usize;
+                let length = usize::try_from(varint(buf, &mut pos)?)
+                    .map_err(|_| "the CRX header is truncated")?;
                 let end = pos
                     .checked_add(length)
                     .filter(|end| *end <= buf.len())
@@ -157,17 +161,17 @@ fn emit_field(number: u64, value: &[u8], out: &mut Vec<u8>) {
 /// away; nothing about this makes verification weaker, it only produces
 /// files the verifier accepts.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics if `private_key` cannot encode its public half or sign, which a
-/// valid RSA key always can.
-#[must_use]
-pub fn pack_crx(zip: &[u8], private_key: &rsa::RsaPrivateKey) -> Vec<u8> {
+/// Fails if `private_key` cannot encode its public half or sign, which a
+/// valid RSA key always can, or if the header outgrows the format's 32-bit
+/// length.
+pub fn pack_crx(zip: &[u8], private_key: &rsa::RsaPrivateKey) -> Result<Vec<u8>> {
     use rsa::pkcs8::EncodePublicKey as _;
     let public_der = private_key
         .to_public_key()
         .to_public_key_der()
-        .expect("rsa public key der encoding is infallible")
+        .map_err(|error| format!("the public key could not be encoded: {error}"))?
         .as_bytes()
         .to_vec();
     let id_bytes: Vec<u8> = Sha256::digest(&public_der)[..16].to_vec();
@@ -176,12 +180,12 @@ pub fn pack_crx(zip: &[u8], private_key: &rsa::RsaPrivateKey) -> Vec<u8> {
 
     let mut signed = Sha256::new();
     signed.update(SIGNED_MESSAGE_PREFIX);
-    signed.update((signed_data.len() as u32).to_le_bytes());
+    signed.update(le_len(signed_data.len())?);
     signed.update(&signed_data);
     signed.update(zip);
     let signature = private_key
         .sign(Pkcs1v15Sign::new::<Sha256>(), &signed.finalize())
-        .expect("rsa signing with a valid key is infallible");
+        .map_err(|error| format!("the package could not be signed: {error}"))?;
 
     let mut proof = Vec::new();
     emit_field(1, &public_der, &mut proof);
@@ -192,10 +196,10 @@ pub fn pack_crx(zip: &[u8], private_key: &rsa::RsaPrivateKey) -> Vec<u8> {
 
     let mut out = b"Cr24".to_vec();
     out.extend(3u32.to_le_bytes());
-    out.extend((header.len() as u32).to_le_bytes());
+    out.extend(le_len(header.len())?);
     out.extend(header);
     out.extend(zip);
-    out
+    Ok(out)
 }
 
 /// Parses and verifies a CRX3 file. Refuses anything malformed, anything
@@ -261,7 +265,7 @@ pub(crate) fn verify(bytes: &[u8]) -> Result<VerifiedCrx> {
     let zip_sha256 = hex(&Sha256::digest(zip));
     let mut signed = Sha256::new();
     signed.update(SIGNED_MESSAGE_PREFIX);
-    signed.update((signed_header_data.len() as u32).to_le_bytes());
+    signed.update(le_len(signed_header_data.len())?);
     signed.update(signed_header_data);
     signed.update(zip);
     let digest = signed.finalize();
@@ -431,7 +435,7 @@ mod tests {
     fn sign(keyring: &Keyring, zip: &[u8], signed_header_data: &[u8]) -> Vec<u8> {
         let mut signed = Sha256::new();
         signed.update(SIGNED_MESSAGE_PREFIX);
-        signed.update((signed_header_data.len() as u32).to_le_bytes());
+        signed.update(le_len(signed_header_data.len()).unwrap());
         signed.update(signed_header_data);
         signed.update(zip);
         keyring
@@ -450,7 +454,7 @@ mod tests {
         header.extend(field(10000, &signed_data));
         let mut out = b"Cr24".to_vec();
         out.extend(3u32.to_le_bytes());
-        out.extend((header.len() as u32).to_le_bytes());
+        out.extend(le_len(header.len()).unwrap());
         out.extend(header);
         out.extend(zip);
         corrupt(&mut out);
@@ -466,7 +470,7 @@ mod tests {
     fn pack_crx_roundtrips_through_verify() {
         let keyring = generate();
         let zip = zip_bytes(&[MANIFEST]);
-        let bytes = pack_crx(&zip, &keyring.private);
+        let bytes = pack_crx(&zip, &keyring.private).unwrap();
         let verified = verify(&bytes).unwrap();
         assert_eq!(
             verified.extension_id,
@@ -548,7 +552,7 @@ mod tests {
         header.extend(field(10000, &signed_data));
         let mut out = b"Cr24".to_vec();
         out.extend(3u32.to_le_bytes());
-        out.extend((header.len() as u32).to_le_bytes());
+        out.extend(le_len(header.len()).unwrap());
         out.extend(header);
         out.extend(&zip);
         assert_eq!(
@@ -612,12 +616,12 @@ mod tests {
         assert_eq!(verified.rsa_proofs, 2);
         let excluded_bytes: u64 = report.excluded.iter().map(|(_, size)| size).sum();
         eprintln!(
-            "real-crx: key_bits={} written_files={} written_mb={:.1} excluded_files={} excluded_mb={:.1} elapsed={:?}",
+            "real-crx: key_bits={} written_files={} written_bytes={} excluded_files={} excluded_bytes={} elapsed={:?}",
             verified.key_bits,
             report.written_files,
-            report.written_bytes as f64 / 1e6,
+            report.written_bytes,
             report.excluded.len(),
-            excluded_bytes as f64 / 1e6,
+            excluded_bytes,
             started.elapsed(),
         );
         assert!(dest.join("manifest.json").exists());
