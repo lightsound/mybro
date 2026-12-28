@@ -9,6 +9,7 @@ import {
   moveTabToGroup, moveTabToSplit, convertToFavorite, convertToNormal, reorderRowsWithinSection, reorderFavorites, reorderSpaces,
 } from "./store";
 import type { Space, TabEntity } from "./store";
+import type { PhantomSlot } from "./previewrow";
 import type { TabsTree } from "./tree";
 import { windowModels, type WindowId } from "./windows";
 
@@ -142,7 +143,7 @@ export function registerRef(refs: Map<string, ViewRef>, id: string): (r: ViewRef
 // the multi-selection case: every selected row sharing the dragged row's
 // section — kind and space both, since a drag never moves across sections.
 // null when the drag is not a selection drag at all.
-function selectionDragMovers(d: { tabId: string; selectedTabIds?: ReadonlySet<string> }, dragged: any): Set<string> | null {
+function selectionDragMovers(d: { tabId: string; selectedTabIds?: ReadonlySet<string> }, dragged: Pick<TabEntity, "kind" | "spaceId">): Set<string> | null {
   const sel = d.selectedTabIds ?? new Set<string>();
   if (!sel.has(d.tabId) || sel.size <= 1) return null;
   const out = new Set<string>();
@@ -794,7 +795,7 @@ export function rowDragHandlers(windowId: WindowId, selection?: DragSelection): 
 // rows in their would-be order while a drag hovers a reorder: the movers leave
 // their spots and reinsert at the insertion index, so every row physically
 // shifts around the gap — the placeholder is the rows themselves
-export function previewOrder(rows: any[], section: string, windowId: WindowId): any[] {
+export function previewOrder<Row extends { id: string }>(rows: Row[], section: string, windowId: WindowId): (Row | PhantomSlot)[] {
   const d = tabDragForWindow(windowId);
   if (!d?.reorder || d.reorder.section !== section) return rows;
   const movers = dragMovers(d);
@@ -805,7 +806,7 @@ export function previewOrder(rows: any[], section: string, windowId: WindowId): 
   if (!inside) {
     // outsiders pointing into this section: one phantom slot per mover
     // previews where they would land, pushing the stationary rows aside
-    const phantoms = [...movers].map((id) => ({ id: `__phantom_${id}`, __phantom: true, sourceId: id }));
+    const phantoms = [...movers].map((id): PhantomSlot => ({ id: `__phantom_${id}`, __phantom: true, sourceId: id }));
     return [...stationary.slice(0, idx), ...phantoms, ...stationary.slice(idx)];
   }
   return [...stationary.slice(0, idx), ...moving, ...stationary.slice(idx)];

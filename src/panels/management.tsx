@@ -39,7 +39,7 @@ export function ManagementSearchHeader(props: {
           class="flex-1 h-7 px-2 text-sm rounded bg-muted text-foreground"
           placeholder={props.placeholder}
           value={props.query}
-          onChange={(e: any) => props.setQuery(e.value)}
+          onChange={(e) => props.setQuery(e.value)}
           accessibilityLabel={props.placeholder}
         />
         <Button

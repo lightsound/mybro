@@ -1,9 +1,9 @@
 // the vertical tabs panel: spaces row, pinned/normal sections, row interactions.
-import { signal, View, Text, Scroll, Image, Clipboard, type AuxClickEvent } from "nsh";
+import { signal, View, Text, Scroll, Image, Clipboard, type AuxClickEvent, type ContextMenuEvent, type PressEvent } from "nsh";
 import { faviconSrcFor } from "../favicon";
 import { Menu, type MenuItem } from "nsh/desktop";
 import { AlertDialog, Button } from "nsh/base";
-import type { TabKind } from "../store";
+import type { TabEntity, TabKind } from "../store";
 import {
   tabs, spaces, activateTab, sleepTab, tabOnScreen,
   switchSpace, createSpace, moveTabToGroup, targetGroupId, createTabsBelow, urlsOfClipboardText,
@@ -15,6 +15,7 @@ import {
   spaceDragTouchHandlers, spaceGridDragHandlers, previewOrderSpaces,
   dragRegistryForWindow, tabDragForWindow, tabDimmedByDrag, spaceDragForWindow,
 } from "../dnd";
+import { isPhantomSlot, previewRowKey, type PhantomSlot } from "../previewrow";
 import { selectRangeTo, tabRowOwnershipState } from "../uistate";
 import { mediaPlayingTabs, mutedTabs, toggleTabMuted } from "../media";
 import { cleanLinkUrl } from "../linkclean";
@@ -25,7 +26,7 @@ import type { BrowserWindowModel } from "../windows";
 // the placeholder gap for an incoming tab, rendered as the row it would
 // row favicon: the stored one, the host's /favicon.ico convention as in
 // favorites, else the host's initial — sleeping rows keep their identity
-function RowIcon(props: { tab: any }) {
+function RowIcon(props: { tab: TabEntity | undefined }) {
   const src = () => faviconSrcFor(props.tab);
   const letter = () => {
     try { return new URL(props.tab?.url ?? "").hostname.replace(/^www\./, "").charAt(0).toUpperCase() || ""; } catch { return ""; }
@@ -167,7 +168,7 @@ function moveRowToFocusedGroup(win: BrowserWindowModel, tabId: string) {
   if (g != null) moveTabToGroup(tabId, win.id, g);
 }
 
-function pressRowTitle(win: BrowserWindowModel, tabId: string, e: any) {
+function pressRowTitle(win: BrowserWindowModel, tabId: string, e: PressEvent) {
   if (e?.modifiers?.shift) {
     selectRangeTo(win, tabId);
   } else if (e?.modifiers?.platform) {
@@ -196,7 +197,7 @@ function auxClickRow(tabId: string, e: AuxClickEvent) {
 // the row's context menu assembles from the live selection, the clipboard's
 // paste-expansion urls and the window active space's close-others candidates.
 // a right-clicked row joins the selection when none is
-async function openTabRowMenu(win: BrowserWindowModel, tabId: string, e: any) {
+async function openTabRowMenu(win: BrowserWindowModel, tabId: string, e: ContextMenuEvent) {
   if (!win.selectedTabIds().has(tabId) && win.selectedTabIds().size === 0) {
     win.selectedTabIds.set(new Set([tabId]));
   }
@@ -237,7 +238,7 @@ function rowStateClass(sel: boolean, onScreen: boolean, dimmed: boolean, sleepin
 }
 
 // status glyphs ahead of the title: private, asleep, playing, muted
-function rowTitlePrefix(tt: any, tabId: string): string {
+function rowTitlePrefix(tt: TabEntity, tabId: string): string {
   return incognitoPrefix(tt) +
     (tt.sleeping ? "💤 " : "") +
     (mediaPlayingTabs().has(tabId) ? "▶ " : "") +
@@ -256,7 +257,7 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
   // list as the placeholder gap, the floating overlay carries the real one
   const dimmed = () => tabDimmedByDrag(props.tabId, win.id);
 
-  const openMenu = (e: any) => void openTabRowMenu(win, props.tabId, e);
+  const openMenu = (e: ContextMenuEvent) => void openTabRowMenu(win, props.tabId, e);
 
   const hovered = signal(false);
   const onScreen = () => tabOnScreen(props.tabId, win.id);
@@ -303,13 +304,9 @@ function TabRow(props: { tabId: string; window: BrowserWindowModel }) {
   );
 }
 
-function tabListRowKey(t: any): string {
-  return t.__phantom ? `phantom:${t.sourceId}` : t.id;
-}
-
-function tabListRow(t: () => any, win: BrowserWindowModel) {
+function tabListRow(t: () => TabEntity | PhantomSlot, win: BrowserWindowModel) {
   const row = t();
-  return row.__phantom ? <PhantomRow sourceId={row.sourceId} window={win} /> : <TabRow tabId={row.id} window={win} />;
+  return isPhantomSlot(row) ? <PhantomRow sourceId={row.sourceId} window={win} /> : <TabRow tabId={row.id} window={win} />;
 }
 
 // spaces row tile: same tile language as the favorites grid — the active
@@ -355,7 +352,7 @@ function SpaceTile(props: { spaceId: string; window: BrowserWindowModel }) {
   const win = props.window;
   const s = () => spaces().find((x) => x.id === props.spaceId);
   const dimmed = () => spaceDragForWindow(win.id)?.spaceId === props.spaceId;
-  const openMenu = (e: any) => {
+  const openMenu = (e: ContextMenuEvent) => {
     const sp = s();
     if (!sp) return;
     Menu.popup([
@@ -459,13 +456,13 @@ export function TabsPanel(props: { window: BrowserWindowModel }) {
           {pinned().length > 0 && (
             <View class="flex-col gap-0.5">
               <Text class="px-2 pt-1 text-xs text-muted-foreground">Pinned</Text>
-              <Each of={previewOrder(pinned(), "pinned", win.id)} key={tabListRowKey}>
+              <Each of={previewOrder(pinned(), "pinned", win.id)} key={previewRowKey}>
                 {(t) => tabListRow(t, win)}
               </Each>
               <View class="h-px bg-border my-1" />
             </View>
           )}
-          <Each of={previewOrder(normals(), "normal", win.id)} key={tabListRowKey}>
+          <Each of={previewOrder(normals(), "normal", win.id)} key={previewRowKey}>
             {(t) => tabListRow(t, win)}
           </Each>
         </View>

@@ -1,7 +1,7 @@
 // The persistent Downloads tool panel: active transfers first, then the
 // bounded terminal record. Record removal is metadata-only and never deletes
 // the downloaded file.
-import { signal, View, Text, List, Clipboard } from "nsh";
+import { signal, View, Text, List, Clipboard, type ContextMenuEvent } from "nsh";
 import { Button } from "nsh/base";
 import { Menu, openPath, revealPath, type MenuItem } from "nsh/desktop";
 import {
@@ -70,7 +70,7 @@ function DownloadRow(props: { record: DownloadRecord; reportError: (message: str
     }
     web.cancelDownload(current.id);
   };
-  const openMenu = (e: any) => {
+  const openMenu = (e: ContextMenuEvent) => {
     const current = record();
     const isActive = active();
     const file = hasFile();
