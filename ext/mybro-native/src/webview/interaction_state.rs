@@ -12,7 +12,10 @@
 //! as the rest of MyBro. A missing selector is just "no restorable state" and
 //! the caller falls back to the ordinary URL load.
 
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 use nsh_core::prelude::module;
 use objc2::{msg_send, rc::Retained, runtime::AnyObject, sel};
@@ -137,32 +140,26 @@ pub(super) fn interaction_state_capture_allowed(url: &str, html_source_loaded: b
     !html_source_loaded && interaction_state_restore_allowed(url)
 }
 
+/// The registry. A poisoned lock is taken anyway: a store that lost one
+/// update is still a store, and refusing it would cost every tab its state.
+fn states() -> MutexGuard<'static, MemoryStore> {
+    STATES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn insert_state(key: &str, bytes: Vec<u8>) -> bool {
-    STATES
-        .lock()
-        .expect("interaction state registry lock")
-        .insert(key, bytes)
+    states().insert(key, bytes)
 }
 
 fn take_state(key: &str) -> Option<Zeroizing<Vec<u8>>> {
-    STATES
-        .lock()
-        .expect("interaction state registry lock")
-        .take(key)
+    states().take(key)
 }
 
 fn discard_states(keys: &[String]) {
-    STATES
-        .lock()
-        .expect("interaction state registry lock")
-        .discard(keys);
+    states().discard(keys);
 }
 
 fn clear_states() {
-    STATES
-        .lock()
-        .expect("interaction state registry lock")
-        .clear();
+    states().clear();
 }
 
 /// Captures the live view's opaque interaction state under `key`. Absence of

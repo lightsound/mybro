@@ -478,7 +478,7 @@ define_class!(
             let cx = self.ivars().cx.clone();
             let decide = decide.copy();
             let prompt_origin = origin.clone();
-            dialogs::media_permission(web, &origin, kind, move |granted| {
+            dialogs::media_permission(self.mtm(), web, &origin, kind, move |granted| {
                 permissions.remember_decision(&prompt_origin, permission_kind, granted);
                 permissions.publish_decision(&cx, &prompt_origin, permission_kind, granted);
                 // WKPermissionDecisionGrant = 1, Deny = 2.
@@ -528,6 +528,7 @@ define_class!(
                 return;
             }
             dialogs::open_panel(
+                self.mtm(),
                 parameters.allows_multiple_selection(),
                 parameters.allows_directories(),
                 complete,
@@ -551,7 +552,7 @@ define_class!(
                 complete.call(());
                 return;
             }
-            dialogs::java_script_alert(web, frame, &message.to_string(), complete);
+            dialogs::java_script_alert(self.mtm(), web, frame, &message.to_string(), complete);
         }
 
         /// `confirm()`: a sheet whose answer is true only for OK.
@@ -567,7 +568,7 @@ define_class!(
                 complete.call((Bool::NO,));
                 return;
             }
-            dialogs::java_script_confirm(web, frame, &message.to_string(), complete);
+            dialogs::java_script_confirm(self.mtm(), web, frame, &message.to_string(), complete);
         }
 
         /// `prompt()`: a sheet with a text field; cancel answers `nil`.
@@ -585,6 +586,7 @@ define_class!(
                 return;
             }
             dialogs::java_script_prompt(
+                self.mtm(),
                 web,
                 frame,
                 &prompt.to_string(),
@@ -812,9 +814,9 @@ impl MyBroWebHandler {
             last_progress: Cell::new(None),
             media_capture: RefCell::new(MediaCaptureDeduper::default()),
             insecure_exceptions: RefCell::new(HashSet::new()),
-            geolocation: Geolocation::new(site_permissions.clone(), cx.clone()),
-            notifications: WebNotifications::new(site_permissions),
-            vault: Vault::new(cx),
+            geolocation: Geolocation::new(site_permissions.clone(), cx.clone(), mtm),
+            notifications: WebNotifications::new(site_permissions, mtm),
+            vault: Vault::new(cx, mtm),
             web: RefCell::new(None),
             shell_file_load: RefCell::new(None),
             shell_extension_load: RefCell::new(None),

@@ -136,9 +136,9 @@ pub(super) fn start_fixture_load(path: &str) -> Result<(), String> {
     ensure_runtime()?;
     EXTENSION_RUNTIME.with(|slot| {
         let mut slot = slot.borrow_mut();
-        let runtime = slot
-            .as_mut()
-            .expect("ensure_runtime leaves the runtime initialized");
+        let Some(runtime) = slot.as_mut() else {
+            return Err("the extension runtime is not initialized".to_owned());
+        };
         if matches!(runtime.fixture.phase, "loading" | "loaded") && runtime.fixture.path == path {
             return Ok::<(), String>(());
         }

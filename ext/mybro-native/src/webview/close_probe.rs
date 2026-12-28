@@ -164,28 +164,23 @@ pub(super) fn run_probe(web: &AnyObject, completion: impl FnOnce(ProbeVerdict) +
         }
     };
     let completion: SharedCompletion = RefCell::new(Some(Box::new(completion)));
-    let supported = class(c"WKContentWorld").is_some()
-        && {
-            // SAFETY: NSObject's documented respondsToSelector: with the selector
-            // of WebKit's documented per-world evaluation API (macOS 11+).
-            let responds: objc2::runtime::Bool = unsafe {
-                msg_send![web, respondsToSelector: sel!(evaluateJavaScript:inFrame:inContentWorld:completionHandler:)]
-            };
-            responds.as_bool()
-        };
-    if !supported {
+    let Some(world_class) = class(c"WKContentWorld") else {
+        finish(ProbeVerdict::Unsupported, &completion);
+        return;
+    };
+    // SAFETY: NSObject's documented respondsToSelector: with the selector
+    // of WebKit's documented per-world evaluation API (macOS 11+).
+    let responds: objc2::runtime::Bool = unsafe {
+        msg_send![web, respondsToSelector: sel!(evaluateJavaScript:inFrame:inContentWorld:completionHandler:)]
+    };
+    if !responds.as_bool() {
         finish(ProbeVerdict::Unsupported, &completion);
         return;
     }
     // SAFETY: WebKit's documented WKContentWorld class property. nil is
     // treated as unsupported because probing without the client world would
     // silently fall back to the monkeypatchable page world.
-    let world: Option<Retained<AnyObject>> = unsafe {
-        msg_send![
-            class(c"WKContentWorld").expect("checked above"),
-            defaultClientWorld
-        ]
-    };
+    let world: Option<Retained<AnyObject>> = unsafe { msg_send![world_class, defaultClientWorld] };
     let Some(world) = world else {
         finish(ProbeVerdict::Unsupported, &completion);
         return;

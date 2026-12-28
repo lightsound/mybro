@@ -41,9 +41,9 @@ pub(super) fn claim_pending_entry<V: LoadGeneration>(
     if current.load_generation() != generation {
         return Err("the extension load was superseded".to_owned());
     }
-    Ok(pending
+    pending
         .remove(id)
-        .expect("presence checked immediately above"))
+        .ok_or_else(|| "the extension load was superseded".to_owned())
 }
 
 /// Invalidates a pending entry only while its generation still matches —

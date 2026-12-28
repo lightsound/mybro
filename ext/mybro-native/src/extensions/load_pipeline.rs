@@ -176,9 +176,9 @@ pub(super) fn start_pending_load(
     ensure_runtime()?;
     EXTENSION_RUNTIME.with(|slot| {
         let mut borrowed = slot.borrow_mut();
-        let runtime = borrowed
-            .as_mut()
-            .expect("ensure_runtime leaves the runtime initialized");
+        let Some(runtime) = borrowed.as_mut() else {
+            return Err("the extension runtime is not initialized".to_owned());
+        };
         runtime.next_generation = runtime.next_generation.wrapping_add(1).max(1);
         let generation = runtime.next_generation;
         let url = NSURL::fileURLWithPath(&NSString::from_str(&package_dir.to_string_lossy()));

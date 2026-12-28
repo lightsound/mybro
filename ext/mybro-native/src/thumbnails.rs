@@ -18,7 +18,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
 };
 
 use nsh_core::prelude::module;
@@ -35,7 +35,9 @@ static GENERATIONS: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
 /// Advances the capture generation of one tab and answers it. Every new
 /// capture invalidates the ones still in flight for the same tab.
 pub(crate) fn next_capture_generation(tab_id: &str) -> u64 {
-    let mut generations = GENERATIONS.lock().expect("thumbnail generation lock");
+    // A poisoned lock is taken anyway: every write to the table is a single
+    // insert or remove, so it is whole even after a panic.
+    let mut generations = GENERATIONS.lock().unwrap_or_else(PoisonError::into_inner);
     let generation = generations.get(tab_id).copied().unwrap_or(0) + 1;
     generations.insert(tab_id.to_owned(), generation);
     generation
@@ -45,7 +47,7 @@ pub(crate) fn next_capture_generation(tab_id: &str) -> u64 {
 pub(crate) fn capture_generation(tab_id: &str) -> u64 {
     GENERATIONS
         .lock()
-        .expect("thumbnail generation lock")
+        .unwrap_or_else(PoisonError::into_inner)
         .get(tab_id)
         .copied()
         .unwrap_or(0)

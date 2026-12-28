@@ -9,7 +9,7 @@ use objc2::{
     runtime::{AnyClass, AnyObject, Sel},
 };
 use objc2_app_kit::NSView;
-use objc2_foundation::NSString;
+use objc2_foundation::{NSNumber, NSString};
 
 /// A system framework loaded on first use (`dlopen`). The generated WebKit
 /// bindings link WebKit eagerly, so that first-use load is now a harmless
@@ -97,11 +97,9 @@ pub(crate) fn set_draws_background_transparent(web: &AnyObject) {
         );
         return;
     }
+    let no = NSNumber::new_bool(false);
     // SAFETY: NSObject's documented KVC entry point, used with the deliberate
     // private-key exception documented above. The value is an NSNumber bool.
-    let no: Retained<AnyObject> =
-        unsafe { msg_send![class(c"NSNumber").expect("Foundation"), numberWithBool: false] };
-    // SAFETY: as above.
     let _: () = unsafe {
         msg_send![
             web,

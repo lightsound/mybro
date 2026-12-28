@@ -105,6 +105,9 @@ struct VaultInner {
     committed_origin: RefCell<Option<VaultOrigin>>,
     sequence: Cell<u64>,
     messages: RefCell<RateLimiter>,
+    /// Taken where the component was built: the proof this state lives on
+    /// the main thread.
+    mtm: MainThreadMarker,
 }
 
 /// One component instance's vault service. The object itself is cheap to
@@ -116,7 +119,7 @@ pub(super) struct Vault {
 }
 
 impl Vault {
-    pub(super) fn new(cx: ComponentContext) -> Self {
+    pub(super) fn new(cx: ComponentContext, mtm: MainThreadMarker) -> Self {
         Self {
             inner: Rc::new(VaultInner {
                 cx,
@@ -130,6 +133,7 @@ impl Vault {
                 committed_origin: RefCell::new(None),
                 sequence: Cell::new(0),
                 messages: RefCell::new(RateLimiter::new(MESSAGE_RATE_LIMIT, MESSAGE_RATE_WINDOW)),
+                mtm,
             }),
         }
     }
@@ -677,8 +681,7 @@ fn present_fill_confirmation(inner: &Rc<VaultInner>, id: u64) {
         .iter()
         .map(|username| fill_display_username(username))
         .collect::<Vec<_>>();
-    let mtm = MainThreadMarker::new().expect("fill confirmation runs on the main thread");
-    let alert = NSAlert::new(mtm);
+    let alert = NSAlert::new(inner.mtm);
     alert.setMessageText(&NSString::from_str("Fill password?"));
     let informative = if display_accounts.len() == 1 {
         format!(
@@ -709,7 +712,7 @@ fn present_fill_confirmation(inner: &Rc<VaultInner>, id: u64) {
     alert.addButtonWithTitle(&NSString::from_str("Cancel"));
     let popup = if display_accounts.len() > 1 {
         let popup = NSPopUpButton::initWithFrame_pullsDown(
-            NSPopUpButton::alloc(mtm),
+            NSPopUpButton::alloc(inner.mtm),
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(300.0, 26.0)),
             false,
         );
@@ -824,21 +827,22 @@ fn start_owner_auth(inner: &Rc<VaultInner>, id: u64, origin: VaultOrigin, userna
         }),
     );
     if test_accept {
-        let mtm = MainThreadMarker::new().expect("test owner-auth scheduling runs on main");
+        let mtm = inner.mtm;
         let completion_inner = MainThreadBound::new(Rc::clone(inner), mtm);
         let when = DispatchTime::NOW.time(60_000_000);
         let error_origin = origin.clone();
         if let Err(error) = DispatchQueue::main().after(when, move || {
             OWNER_AUTH_BUSY.store(false, Ordering::SeqCst);
-            let mtm = MainThreadMarker::new().expect("main queue");
-            let completion_inner = completion_inner.into_inner(mtm);
-            owner_auth_finished(
-                &completion_inner,
-                id,
-                OwnerAuthOutcome::Success,
-                origin,
-                username,
-            );
+            dispatch2::run_on_main(move |mtm| {
+                let completion_inner = completion_inner.into_inner(mtm);
+                owner_auth_finished(
+                    &completion_inner,
+                    id,
+                    OwnerAuthOutcome::Success,
+                    origin,
+                    username,
+                );
+            });
         }) {
             OWNER_AUTH_BUSY.store(false, Ordering::SeqCst);
             clear_fill_flow(inner);
@@ -903,7 +907,7 @@ fn evaluate_real_owner_auth(
         }
     }
     let keep_alive = OwnerAuthKeepAlive::new(context.retain());
-    let mtm = MainThreadMarker::new().expect("owner authentication starts on the main thread");
+    let mtm = inner.mtm;
     let inner_bound = Arc::new(MainThreadBound::new(Rc::clone(inner), mtm));
     let reply_origin = origin.clone();
     let reply_username = username;
@@ -925,9 +929,10 @@ fn evaluate_real_owner_auth(
         let outcome_origin = reply_origin.clone();
         let outcome_username = reply_username.clone();
         DispatchQueue::main().exec_async(move || {
-            let mtm = MainThreadMarker::new().expect("main queue");
-            let inner = Rc::clone(inner_bound.get(mtm));
-            owner_auth_finished(&inner, id, outcome, outcome_origin, outcome_username);
+            dispatch2::run_on_main(move |mtm| {
+                let inner = Rc::clone(inner_bound.get(mtm));
+                owner_auth_finished(&inner, id, outcome, outcome_origin, outcome_username);
+            });
         });
     });
     let reason = NSString::from_str(&format!("fill a password for {}", origin.canonical()));
@@ -1205,15 +1210,16 @@ fn complete_lookup(inner: &Rc<VaultInner>, result: LookupResult) {
 fn schedule_prompt(inner: &Rc<VaultInner>, id: u64) {
     let weak = Rc::downgrade(inner);
     let when = DispatchTime::NOW.time(i64::try_from(PROMPT_DELAY.as_nanos()).unwrap_or(i64::MAX));
-    let mtm = MainThreadMarker::new().expect("vault prompt scheduling runs on the main thread");
+    let mtm = inner.mtm;
     let weak = MainThreadBound::new(weak, mtm);
     if let Err(error) = DispatchQueue::main().after(when, move || {
-        let mtm = MainThreadMarker::new().expect("main queue");
-        let weak = weak.into_inner(mtm);
-        let Some(inner) = weak.upgrade() else {
-            return;
-        };
-        present_prompt(&inner, id);
+        dispatch2::run_on_main(move |mtm| {
+            let weak = weak.into_inner(mtm);
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            present_prompt(&inner, id);
+        });
     }) {
         log::warn!("mybro/webview: vault prompt could not be scheduled: {error:?}");
     }
@@ -1245,8 +1251,7 @@ fn present_prompt(inner: &Rc<VaultInner>, id: u64) {
         *inner.pending.borrow_mut() = None;
         return;
     };
-    let mtm = MainThreadMarker::new().expect("vault prompt runs on the main thread");
-    let alert = NSAlert::new(mtm);
+    let alert = NSAlert::new(inner.mtm);
     alert.setMessageText(&NSString::from_str(if update {
         "Update password?"
     } else {
@@ -1370,7 +1375,7 @@ where
     Work: Send + FnOnce() -> T + 'static,
     Done: Send + FnOnce(&Rc<VaultInner>, T) + 'static,
 {
-    let mtm = MainThreadMarker::new().expect("vault keychain jobs start on the main thread");
+    let mtm = inner.mtm;
     let inner_bound = MainThreadBound::new(Rc::clone(inner), mtm);
     let queue = DispatchQueue::global_queue(dispatch2::GlobalQueueIdentifier::QualityOfService(
         dispatch2::DispatchQoS::Default,
@@ -1378,11 +1383,12 @@ where
     queue.exec_async(move || {
         let result = work();
         DispatchQueue::main().exec_async(move || {
-            let mtm = MainThreadMarker::new().expect("main queue");
-            let inner = inner_bound.into_inner(mtm);
-            if !inner.shutdown.get() {
-                done(&inner, result);
-            }
+            dispatch2::run_on_main(move |mtm| {
+                let inner = inner_bound.into_inner(mtm);
+                if !inner.shutdown.get() {
+                    done(&inner, result);
+                }
+            });
         });
     });
 }
