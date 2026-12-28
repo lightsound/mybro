@@ -5,7 +5,7 @@ This file routes agents to the canonical operational memory. The annexes in `doc
 ## Mandatory global rules
 
 - Start with `scripts/verify.sh map` when choosing implementation and verification boundaries, then read every annex listed for the task before editing.
-- Never weaken verification: no new suppression markers or clippy allows (the list of lints `ext/mybro-native/Cargo.toml` turns off never grows, the two `.fallow-*-baseline.json` files only shrink, and the duplication ceilings in `ext/mybro-native/dupes.toml` and `.fallowrc.jsonc`'s `duplication.threshold` only go down), no `fallow --brief` as a gate, no deleting tests, and no relaxing static guardrails to make a lane pass.
+- Never weaken verification: no new suppression markers or clippy allows (the list of lints `ext/mybro-native/Cargo.toml` turns off never grows, the two `.fallow-*-baseline.json` files only shrink, the duplication ceilings in `ext/mybro-native/dupes.toml` and `.fallowrc.jsonc`'s `duplication.threshold` only go down, and so does the ceiling on `any` in tests, `MAX_TEST_ANY_LINES` in `scripts/check-static-guardrails.py`), no `fallow --brief` as a gate, no deleting tests, and no relaxing static guardrails to make a lane pass.
 - Never overclaim support, security, persistence, or harness evidence. The exact non-claims in the annexes are product boundaries.
 - Never bypass `scripts/real-harness-lock.sh` or run real macOS harnesses concurrently.
 - Treat credential-secret handling as a hard security boundary. Read the password-vault annex before touching any credential-adjacent path.
