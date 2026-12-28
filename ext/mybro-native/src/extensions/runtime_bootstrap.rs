@@ -130,7 +130,7 @@ pub(super) fn ensure_runtime() -> Result<(), String> {
     };
 
     let registry = Rc::new(TabRegistry::new());
-    let window = MyBroExtensionWindow::new(mtm, registry.clone());
+    let window = MyBroExtensionWindow::new(mtm, Rc::clone(&registry));
     let delegate = MyBroExtensionControllerDelegate::new(mtm, &window);
     controller.set_extension_delegate(&delegate);
     controller.did_open_window(&window);

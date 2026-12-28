@@ -54,7 +54,7 @@ impl Downloads {
             data_dir: RefCell::new(nsh_core::data_dir()),
             active: RefCell::new(HashMap::new()),
         });
-        let delegate = MyBroDownloadDelegate::new(mtm, state.clone());
+        let delegate = MyBroDownloadDelegate::new(mtm, Rc::clone(&state));
         Rc::new(Self { state, delegate })
     }
 

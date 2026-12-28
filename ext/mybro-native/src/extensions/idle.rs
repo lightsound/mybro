@@ -298,11 +298,10 @@ pub(super) fn dispatch(
     }
     match method {
         "queryState" => Ok(query_state(extension_id, params)),
-        "setDetectionInterval" => Ok(set_detection_interval(extension_id, params)),
-        // The shim reports listener registration so detection arms without
-        // a setDetectionInterval call — Chrome fires onStateChanged for
-        // listeners regardless of whether the interval was ever set.
-        "watch" => Ok(set_detection_interval(extension_id, params)),
+        // "watch": the shim reports listener registration so detection arms
+        // without a setDetectionInterval call — Chrome fires onStateChanged
+        // for listeners regardless of whether the interval was ever set.
+        "setDetectionInterval" | "watch" => Ok(set_detection_interval(extension_id, params)),
         _ => Err(format!("idle.{method} is not implemented")),
     }
 }

@@ -895,7 +895,10 @@ mod tests {
         .unwrap();
         assert_eq!(first, second);
         fs::write(root.path().join("controller.json"), b"bad").unwrap();
-        controller_identifier(root.path(), || unreachable!()).unwrap_err();
+        controller_identifier(root.path(), || {
+            panic!("a corrupt record must not mint an identifier")
+        })
+        .unwrap_err();
     }
 
     #[test]

@@ -45,7 +45,12 @@ impl MyBroWebView {
         let container = NSView::new(mtm);
         let evaluations = evaluations_for(&cx);
         let downloads = Downloads::new(mtm, cx.clone());
-        let handler = MyBroWebHandler::new(mtm, cx.clone(), evaluations.clone(), downloads.clone());
+        let handler = MyBroWebHandler::new(
+            mtm,
+            cx.clone(),
+            Rc::clone(&evaluations),
+            Rc::clone(&downloads),
+        );
         let observer = MyBroWebObserver::new(mtm, &handler);
         let state = Rc::new(RefCell::new(WebState {
             container: container.clone(),

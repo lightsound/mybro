@@ -216,7 +216,7 @@ impl WebNotifications {
         {
             return;
         }
-        let inner = self.inner.clone();
+        let inner = Rc::clone(&self.inner);
         let prompt_origin = origin.clone();
         let cx = cx.clone();
         dialogs::notification_permission(web, &prompt_origin, move |granted| {

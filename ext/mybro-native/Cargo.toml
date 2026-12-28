@@ -128,6 +128,10 @@ option_if_let_else = "allow"
 # Asks for `f();` inside a block where semicolon_outside_block, on below, asks
 # for `{ f() };`. msg_send! also needs the block's tail to infer its return type.
 semicolon_if_nothing_returned = "allow"
+# #[module] methods are `async` as their JavaScript signature: callers await
+# them whether or not the body awaits.
+unused_async = "allow"
+unused_async_trait_impl = "allow"
 # The duplicates are transitive (base64, bitflags, syn and others): only the
 # crates that pull them in can remove them.
 multiple_crate_versions = "allow"
@@ -178,6 +182,10 @@ try_err = "warn"
 unimplemented = "warn"
 unnecessary_safety_doc = "warn"
 unnecessary_self_imports = "warn"
+clone_on_ref_ptr = "warn"
+unreachable = "warn"
+unwrap_used = "warn"
+wildcard_enum_match_arm = "warn"
 unneeded_field_pattern = "warn"
 unused_result_ok = "warn"
 unused_trait_names = "warn"
@@ -194,9 +202,6 @@ cast_possible_truncation = "allow" # 26
 indexing_slicing = "allow" # 24
 map_err_ignore = "allow" # 22
 string_slice = "allow" # 20
-unused_async = "allow" # 19
-clone_on_ref_ptr = "allow" # 18
-unused_async_trait_impl = "allow" # 18
 too_many_lines = "allow" # 12
 unnecessary_safety_comment = "allow" # 8
 create_dir = "allow" # 5
@@ -208,7 +213,6 @@ float_cmp_const = "allow" # 3
 missing_errors_doc = "allow" # 3
 print_stdout = "allow" # 3
 too_long_first_doc_paragraph = "allow" # 3
-wildcard_enum_match_arm = "allow" # 3
 case_sensitive_file_extension_comparisons = "allow" # 2
 cast_possible_wrap = "allow" # 2
 cast_sign_loss = "allow" # 2
@@ -218,16 +222,13 @@ if_then_some_else_none = "allow" # 2
 multiple_inherent_impl = "allow" # 2
 non_send_fields_in_send_ty = "allow" # 2
 struct_excessive_bools = "allow" # 2
-unreachable = "allow" # 2
 use_debug = "allow" # 2
 branches_sharing_code = "allow" # 1
 future_not_send = "allow" # 1
 infinite_loop = "allow" # 1
 large_stack_arrays = "allow" # 1
-match_same_arms = "allow" # 1
 missing_panics_doc = "allow" # 1
 option_option = "allow" # 1
 ref_option = "allow" # 1
 significant_drop_tightening = "allow" # 1
 unnecessary_wraps = "allow" # 1
-unwrap_used = "allow" # 1
