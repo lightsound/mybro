@@ -69,9 +69,9 @@
   "duplication": {
     "enabled": true,
     "mode": "loose",
-    // Percent of lines in a clone group; 31.9 on 2026-12-28. Lower it as
+    // Percent of lines in a clone group; 30.7 on 2026-12-28. Lower it as
     // duplication falls, never raise it.
-    "threshold": 32,
+    "threshold": 31,
     "near": true,
     "minTokens": 30,
     "minLines": 4,
