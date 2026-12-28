@@ -227,19 +227,30 @@ fn read_plain_file(path: &Path, before: &fs::Metadata, limit: u64, root: &Path) 
 }
 
 /// Packs the folder `root` as a zip for `unpack`, which then holds it to the
-/// same rules as any archive. Hidden entries are left out; a link, a file
-/// that changes while it is read or anything over the limits is refused.
+/// same rules as any archive.
+///
+/// Hidden entries are left out.
+///
+/// # Errors
+///
+/// Refuses a link, a file that changes while it is read and anything over
+/// the limits. A failure to read the folder is returned as its message.
 pub fn zip_folder(root: &Path) -> Result<Vec<u8>> {
     zip_folder_capped(root, MAX_WRITTEN)
 }
 
 /// `zip_folder` with the byte cap the caller's route actually enforces at
-/// extraction: the chrome route accepts archives far larger than the scoped
-/// route's 64 MB (its own cap is 256 MB), so harness packing of real-world
-/// chrome packages must not hold the scoped cap. Nothing is weakened — the
+/// extraction.
+///
+/// The chrome route accepts archives far larger than the scoped route's
+/// 64 MB (its own cap is 256 MB), so harness packing of real-world chrome
+/// packages must not hold the scoped cap. Nothing is weakened — the
 /// extraction the package later goes through re-validates everything.
+///
+/// # Errors
+///
+/// The refusals of `zip_folder`, with `max_written` as the byte limit.
 pub fn zip_folder_capped(root: &Path, max_written: u64) -> Result<Vec<u8>> {
-    let canonical = fs::canonicalize(root).map_err(|e| e.to_string())?;
     fn add(
         zip: &mut ZipWriter<Cursor<Vec<u8>>>,
         root: &Path,
@@ -293,6 +304,7 @@ pub fn zip_folder_capped(root: &Path, max_written: u64) -> Result<Vec<u8>> {
         }
         Ok(())
     }
+    let canonical = fs::canonicalize(root).map_err(|e| e.to_string())?;
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     add(
         &mut zip,
@@ -339,7 +351,12 @@ pub(crate) fn extract_with(
     archive
         .validate_header_consistency()
         .map_err(|_| "the archive's headers disagree".to_owned())?;
-    fs::create_dir(temp).map_err(|e| e.to_string())?;
+    // Not create_dir_all: extraction must start from a folder that did not
+    // exist, so an existing `temp` is refused rather than written into.
+    fs::DirBuilder::new()
+        .recursive(false)
+        .create(temp)
+        .map_err(|e| e.to_string())?;
     let mut seen = HashSet::new();
     let mut written = 0u64;
     let mut report = Extraction::default();
@@ -501,7 +518,7 @@ pub(crate) fn tree_sha256(dir: &Path) -> std::io::Result<String> {
         hash.update((data.len() as u64).to_be_bytes());
         hash.update(&data);
     }
-    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(crate::crx::hex(&hash.finalize()))
 }
 
 fn string_array(manifest: &serde_json::Value, key: &str) -> Result<Vec<String>> {
@@ -741,15 +758,6 @@ fn string_or_array(value: Option<&serde_json::Value>) -> Vec<&str> {
 ///   and not yet implemented; silently carrying a store update endpoint is
 ///   worse than honestly dropping it.
 pub(crate) fn normalize_chrome_manifest(root: &Path) -> Result<Vec<String>> {
-    let path = root.join("manifest.json");
-    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| "manifest.json is not valid JSON".to_owned())?;
-    let Some(object) = manifest.as_object_mut() else {
-        return refuse("manifest.json must contain a JSON object");
-    };
-    let mut disclosures = Vec::new();
-
     fn rewrite_patterns(values: &mut Vec<String>, disclosures: &mut Vec<String>, where_: &str) {
         let mut out = Vec::new();
         let mut dropped_file = false;
@@ -782,6 +790,14 @@ pub(crate) fn normalize_chrome_manifest(root: &Path) -> Result<Vec<String>> {
         }
         *values = out;
     }
+    let path = root.join("manifest.json");
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| "manifest.json is not valid JSON".to_owned())?;
+    let Some(object) = manifest.as_object_mut() else {
+        return refuse("manifest.json must contain a JSON object");
+    };
+    let mut disclosures = Vec::new();
 
     for key in [
         "permissions",
@@ -961,7 +977,30 @@ fn validate_war(
 /// decides what is enforceable. What remains fail-closed here is structural:
 /// `externally_connectable` (a messaging surface mybro does not implement),
 /// document-form backgrounds, missing referenced files, malformed entries.
+///
+/// # Errors
+///
+/// Returns the refusal as the message the consent screen shows: an
+/// unreadable or malformed `manifest.json`, an unsupported manifest version,
+/// or one of the structural cases above.
 pub fn validate_tree_chrome(root: &Path) -> Result<ChromeManifestPolicy> {
+    // The chrome route classifies without an allowlist: anything hostlike is
+    // a host pattern, everything else an API permission, all disclosed.
+    fn classify_lenient(
+        values: &[String],
+        required: bool,
+        apis: &mut BTreeSet<String>,
+        hosts: &mut BTreeSet<String>,
+    ) {
+        for value in values {
+            if hostish(value) {
+                hosts.insert(value.clone());
+            } else {
+                apis.insert(value.clone());
+            }
+        }
+        let _ = required;
+    }
     let manifest_path = root.join("manifest.json");
     let meta = fs::symlink_metadata(&manifest_path)
         .map_err(|_| "manifest.json is missing or too large".to_owned())?;
@@ -1005,23 +1044,6 @@ pub fn validate_tree_chrome(root: &Path) -> Result<ChromeManifestPolicy> {
     let mut optional_apis = BTreeSet::new();
     let mut required_hosts = BTreeSet::new();
     let mut optional_hosts = BTreeSet::new();
-    // The chrome route classifies without an allowlist: anything hostlike is
-    // a host pattern, everything else an API permission, all disclosed.
-    fn classify_lenient(
-        values: &[String],
-        required: bool,
-        apis: &mut BTreeSet<String>,
-        hosts: &mut BTreeSet<String>,
-    ) {
-        for value in values {
-            if hostish(value) {
-                hosts.insert(value.clone());
-            } else {
-                apis.insert(value.clone());
-            }
-        }
-        let _ = required;
-    }
     classify_lenient(
         &string_array(&manifest, "permissions")?,
         true,
@@ -1413,7 +1435,7 @@ mod tests {
             SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
         )
         .unwrap();
-        let chunk = [0u8; 64 * 1024];
+        let chunk = vec![0u8; 64 * 1024];
         let mut remaining = zero_len;
         while remaining > 0 {
             let take = remaining.min(chunk.len());
@@ -1629,7 +1651,7 @@ mod tests {
         fs::write(folder.path().join("manifest.json"), MANIFEST.1).unwrap();
         fs::create_dir_all(folder.path().join("_locales/en")).unwrap();
         fs::write(folder.path().join("_locales/en/messages.json"), b"{}").unwrap();
-        fs::create_dir(folder.path().join(".git")).unwrap();
+        fs::create_dir_all(folder.path().join(".git")).unwrap();
         fs::write(folder.path().join(".DS_Store"), b"x").unwrap();
         let (from_folder, from_zip) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let zipped = zip_folder(folder.path()).unwrap();
@@ -1783,7 +1805,7 @@ mod tests {
         fs::create_dir_all(&deepest).unwrap();
         zip_folder(folder.path()).unwrap();
 
-        fs::create_dir(deepest.join("over")).unwrap();
+        fs::create_dir_all(deepest.join("over")).unwrap();
         assert_eq!(
             zip_folder(folder.path()).unwrap_err(),
             "the folder is nested too deeply"
@@ -2184,7 +2206,7 @@ mod tests {
         let manifest = r#"{"manifest_version":3,"name":"x","version":"1"}"#;
         write_manifest(root.path(), manifest);
         fs::write(root.path().join("three.bin"), b"abc").unwrap();
-        fs::create_dir(root.path().join("nested")).unwrap();
+        fs::create_dir_all(root.path().join("nested")).unwrap();
         fs::write(root.path().join("nested/five.bin"), b"abcde").unwrap();
         let policy = validate_tree(root.path()).unwrap();
         assert_eq!(policy.file_count, 3);

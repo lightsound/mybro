@@ -218,7 +218,7 @@ fn open_new_tab_error() -> Retained<NSError> {
 /// the completion it leads to is the token-matching tab registration, not
 /// the listener's return, so a shell that fails silently still fails closed
 /// through the timeout.
-async fn pump() {
+async fn pump() -> ! {
     loop {
         let request = std::future::poll_fn(|cx| {
             let mut channel = channel();
@@ -249,6 +249,6 @@ pub(crate) fn register_listener(listener: Callback<OpenNewTabRequest>, cx: &Call
         if started.replace(true) {
             return;
         }
-        cx.start(pump());
+        cx.start(async { pump().await });
     });
 }

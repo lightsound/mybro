@@ -43,6 +43,10 @@ impl Framework {
 
 static WEBKIT: Framework = Framework::new(c"/System/Library/Frameworks/WebKit.framework/WebKit");
 
+/// `objc_msgSend` as a bare function pointer, for the `forwarded_*` helpers
+/// to transmute to the signature of the message they send.
+const MSG_SEND: unsafe extern "C-unwind" fn() = objc2::ffi::objc_msgSend;
+
 pub(crate) fn webkit() -> bool {
     WEBKIT.get()
 }
@@ -121,7 +125,7 @@ pub(crate) fn set_draws_background_transparent(web: &AnyObject) {
 pub(super) unsafe fn forwarded_object(receiver: &AnyObject, selector: Sel) -> *mut AnyObject {
     // SAFETY: the caller guarantees this exact message signature.
     let send: unsafe extern "C-unwind" fn(&AnyObject, Sel) -> *mut AnyObject =
-        unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
+        unsafe { std::mem::transmute(MSG_SEND) };
     unsafe { send(receiver, selector) }
 }
 
@@ -133,7 +137,7 @@ pub(super) unsafe fn forwarded_object(receiver: &AnyObject, selector: Sel) -> *m
 pub(super) unsafe fn forwarded_isize(receiver: &AnyObject, selector: Sel) -> isize {
     // SAFETY: the caller guarantees this exact message signature.
     let send: unsafe extern "C-unwind" fn(&AnyObject, Sel) -> isize =
-        unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
+        unsafe { std::mem::transmute(MSG_SEND) };
     unsafe { send(receiver, selector) }
 }
 
@@ -150,6 +154,6 @@ pub(super) unsafe fn forwarded_class_object(
 ) -> *mut AnyObject {
     // SAFETY: the caller guarantees this exact message signature.
     let send: unsafe extern "C-unwind" fn(&AnyClass, Sel, *mut c_void) -> *mut AnyObject =
-        unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
+        unsafe { std::mem::transmute(MSG_SEND) };
     unsafe { send(receiver, selector, argument) }
 }

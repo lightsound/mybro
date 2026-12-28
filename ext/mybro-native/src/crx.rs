@@ -149,11 +149,18 @@ fn emit_field(number: u64, value: &[u8], out: &mut Vec<u8>) {
 }
 
 /// Packs zip bytes into a CRX3 file signed with `private_key`, reversing
-/// the exact wire format `verify` parses. Harness tooling: the chrome-route
-/// evidence harness installs probe packages through the production
-/// verification path, which requires real signatures. The publisher key is
-/// generated per probe package and thrown away; nothing about this makes
-/// verification weaker, it only produces files the verifier accepts.
+/// the exact wire format `verify` parses.
+///
+/// Harness tooling: the chrome-route evidence harness installs probe
+/// packages through the production verification path, which requires real
+/// signatures. The publisher key is generated per probe package and thrown
+/// away; nothing about this makes verification weaker, it only produces
+/// files the verifier accepts.
+///
+/// # Panics
+///
+/// Panics if `private_key` cannot encode its public half or sign, which a
+/// valid RSA key always can.
 #[must_use]
 pub fn pack_crx(zip: &[u8], private_key: &rsa::RsaPrivateKey) -> Vec<u8> {
     use rsa::pkcs8::EncodePublicKey as _;
@@ -315,8 +322,14 @@ fn claimed_id_ascii(id: &[u8]) -> String {
     out
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+/// Lowercase hex, two digits a byte.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 /// Verifies a CRX3 file and extracts its zip payload into `dest` with the
@@ -462,10 +475,6 @@ mod tests {
         let expected_zip = Sha256::digest(&zip);
         assert_eq!(verified.zip_sha256, hex(&expected_zip));
         assert_eq!(&bytes[verified.zip_offset..], zip.as_slice());
-    }
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     #[test]

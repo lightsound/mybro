@@ -124,12 +124,8 @@ fn prepare_background(
     hasher.update(SHIM_CORE.as_bytes());
     hasher.update(SHIM_WORKER.as_bytes());
     hasher.update(fs::read(&worker_file).map_err(|e| e.to_string())?);
-    let token: String = hasher
-        .finalize()
-        .iter()
-        .take(4)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let mut token = crate::crx::hex(&hasher.finalize());
+    token.truncate(8);
 
     let wrapper_relative = if worker_dir.as_os_str().is_empty() {
         WRAPPER_FILE.to_owned()
@@ -149,10 +145,9 @@ fn prepare_background(
     ))
 }
 
-fn prepare_content_scripts(scripts: &mut [serde_json::Value]) -> Result<bool> {
+fn prepare_content_scripts(scripts: &mut [serde_json::Value]) {
     let core_entry = format!("{SHIM_DIR}/{CORE_FILE}");
     let content_entry = format!("{SHIM_DIR}/{CONTENT_FILE}");
-    let mut changed = false;
     for script in scripts.iter_mut() {
         let Some(script) = script.as_object_mut() else {
             continue;
@@ -205,9 +200,7 @@ fn prepare_content_scripts(scripts: &mut [serde_json::Value]) -> Result<bool> {
                     .collect(),
             ),
         );
-        changed = true;
     }
-    Ok(changed)
 }
 
 /// Inserts the page shim as the first element of <head> so it executes
@@ -304,7 +297,7 @@ pub(crate) fn prepare_chrome_tree(root: &Path) -> Result<Vec<String>> {
         disclosures.push(disclosure);
     }
     if let Some(serde_json::Value::Array(scripts)) = object.get_mut("content_scripts") {
-        prepare_content_scripts(scripts)?;
+        prepare_content_scripts(scripts);
     }
 
     let rewritten = rewrite_html_pages(root)?;

@@ -1240,8 +1240,14 @@ mod tests {
         // Non-finite feature input is missing input and therefore receives
         // the ordinary OAuth defaults rather than a clamp artifact.
         let nonfinite = geometry(features(Some(f64::NAN), Some(f64::INFINITY), None, None));
-        assert_eq!(nonfinite.frame.width, DEFAULT_POPUP_WIDTH);
-        assert_eq!(nonfinite.frame.height, DEFAULT_POPUP_HEIGHT);
+        assert_eq!(
+            nonfinite.frame.width.to_bits(),
+            DEFAULT_POPUP_WIDTH.to_bits()
+        );
+        assert_eq!(
+            nonfinite.frame.height.to_bits(),
+            DEFAULT_POPUP_HEIGHT.to_bits()
+        );
     }
 
     #[test]

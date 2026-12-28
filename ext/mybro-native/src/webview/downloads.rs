@@ -233,7 +233,7 @@ define_class!(
                 entry.url = url;
                 entry.filename = web_download::file_name(&suggested.to_string());
                 let data_dir = self.ivars().state.data_dir.borrow().clone();
-                destination(entry, &data_dir)
+                destination(entry, data_dir.as_deref())
             };
             match decision {
                 Ok((path, file_url)) => {
@@ -372,11 +372,9 @@ fn redirect_allows_scheme(scheme: &str) -> bool {
 /// the parent is made here and an existing leaf is never chosen.
 fn destination(
     entry: &Entry,
-    data_dir: &Option<PathBuf>,
+    data_dir: Option<&Path>,
 ) -> Result<(PathBuf, Retained<NSURL>), String> {
-    let root = data_dir
-        .clone()
-        .ok_or_else(|| "the app has no data directory".to_owned())?;
+    let root = data_dir.ok_or_else(|| "the app has no data directory".to_owned())?;
     let dir = root.join("downloads").join(&entry.id);
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("cannot create `{}`: {error}", dir.display()))?;

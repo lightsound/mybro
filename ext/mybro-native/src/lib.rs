@@ -24,6 +24,9 @@ pub use ext_package::validate_tree_chrome as validate_tree_chrome_for_harness;
 pub use ext_package::zip_folder as zip_folder_for_harness;
 #[cfg(target_os = "macos")]
 pub use ext_package::zip_folder_capped as zip_folder_capped_for_harness;
+/// What `validate_tree_chrome_for_harness` returns, so a caller can name it.
+#[cfg(target_os = "macos")]
+pub use ext_package::{ChromeManifestPolicy, ManifestPolicy, WarEntry};
 #[cfg(target_os = "macos")]
 mod thumbnails;
 #[cfg(target_os = "macos")]

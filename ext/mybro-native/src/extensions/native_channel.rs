@@ -21,10 +21,10 @@ const CHANNEL_HOST: &str = "app.mybro.channel";
 /// the log it exists only in fixture mode: the channel carries extension
 /// data that must never be observable in production.
 pub(crate) fn trace(event: &str) {
+    use std::io::Write as _;
     if !super::test_fixture_configured() {
         return;
     }
-    use std::io::Write as _;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or_default(|d| d.as_secs_f64());
@@ -107,18 +107,6 @@ fn log_channel(entry: serde_json::Value) {
         ));
         return;
     }
-    let mut log = CHANNEL_LOG
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Measured in the run5-run8 silence investigation: a 100-entry cap
-    // evicts the worker measurement echoes (they land seconds into the
-    // run) under the later messaging/lifetime traffic long before the
-    // harvest reads the log, making live workers look silent. The log
-    // exists only in fixture mode, so the memory cost of a larger bound
-    // is measurement-only; eviction stays as a runaway guard.
-    if log.len() >= 4000 {
-        log.remove(0);
-    }
     let kind = entry
         .get("kind")
         .and_then(|v| v.as_str())
@@ -128,12 +116,24 @@ fn log_channel(entry: serde_json::Value) {
         .get("params")
         .and_then(|v| v.as_str())
         .is_some_and(|p| p.contains("worker-offscreen"));
-    log.push(entry);
+    // Measured in the run5-run8 silence investigation: a 100-entry cap
+    // evicts the worker measurement echoes (they land seconds into the
+    // run) under the later messaging/lifetime traffic long before the
+    // harvest reads the log, making live workers look silent. The log
+    // exists only in fixture mode, so the memory cost of a larger bound
+    // is measurement-only; eviction stays as a runaway guard.
+    let len = {
+        let mut log = CHANNEL_LOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if log.len() >= 4000 {
+            log.remove(0);
+        }
+        log.push(entry);
+        log.len()
+    };
     if is_echo || kind == "call" {
-        trace(&format!(
-            "log-written len={} kind={kind} echo={is_echo}",
-            log.len()
-        ));
+        trace(&format!("log-written len={len} kind={kind} echo={is_echo}"));
     }
 }
 

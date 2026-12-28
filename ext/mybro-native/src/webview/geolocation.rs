@@ -1159,7 +1159,10 @@ mod tests {
         })));
         assert!(options.enable_high_accuracy);
         assert_eq!(options.timeout_ms, Some(MAX_TIMEOUT_MS));
-        assert_eq!(options.maximum_age_ms, MAXIMUM_AGE_CAP_MS);
+        assert_eq!(
+            options.maximum_age_ms.to_bits(),
+            MAXIMUM_AGE_CAP_MS.to_bits()
+        );
 
         let negative = parse_options(Some(&json!({ "timeout": -10, "maximumAge": -20 })));
         assert_eq!(negative.timeout_ms, Some(0.0));
