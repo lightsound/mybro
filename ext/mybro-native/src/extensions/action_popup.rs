@@ -81,12 +81,14 @@ fn content_view() -> Option<Retained<NSView>> {
         .or_else(|| main.clone())
         .or_else(|| application.windows().firstObject());
     if let Some(window) = &window {
-        // SAFETY: `window` is a live NSWindow; every property read here is
-        // documented AppKit state, read on the main thread.
-        let (visible, miniaturized, on_space): (bool, bool, bool) = unsafe {
-            let v: objc2::runtime::Bool = msg_send![&**window, isVisible];
-            let z: objc2::runtime::Bool = msg_send![&**window, isMiniaturized];
-            let s: objc2::runtime::Bool = msg_send![&**window, isOnActiveSpace];
+        let (visible, miniaturized, on_space): (bool, bool, bool) = {
+            // SAFETY: `window` is a live NSWindow; every property read here is
+            // documented AppKit state, read on the main thread.
+            let v: objc2::runtime::Bool = unsafe { msg_send![&**window, isVisible] };
+            // SAFETY: as above.
+            let z: objc2::runtime::Bool = unsafe { msg_send![&**window, isMiniaturized] };
+            // SAFETY: as above.
+            let s: objc2::runtime::Bool = unsafe { msg_send![&**window, isOnActiveSpace] };
             (v.as_bool(), z.as_bool(), s.as_bool())
         };
         super::native_channel::trace(&format!(

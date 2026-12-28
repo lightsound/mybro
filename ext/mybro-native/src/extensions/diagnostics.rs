@@ -32,13 +32,13 @@ pub(super) fn tab_diagnostics(registry: &TabRegistry) -> Vec<serde_json::Value> 
             // evidence of why navigation events can or cannot fire.
             let controller = current_controller();
             let controller_attached: Option<bool> = web.as_ref().map(|web| {
-                // SAFETY: WKWebView.configuration and
-                // WKWebViewConfiguration.webExtensionController are documented
-                // getters; identity comparison against the live controller.
-                unsafe {
-                    let config: Retained<objc2::runtime::AnyObject> = msg_send![&**web, configuration];
+                    // SAFETY: WKWebView.configuration and
+                    // WKWebViewConfiguration.webExtensionController are documented
+                    // getters; identity comparison against the live controller.
+                    let config: Retained<objc2::runtime::AnyObject> = unsafe { msg_send![&**web, configuration] };
+                    // SAFETY: as above.
                     let attached: Option<Retained<objc2::runtime::AnyObject>> =
-                        msg_send![&config, webExtensionController];
+                        unsafe { msg_send![&config, webExtensionController] };
                     match (&attached, &controller) {
                         (Some(attached), Some(controller)) => {
                             Retained::as_ptr(attached)
@@ -47,7 +47,6 @@ pub(super) fn tab_diagnostics(registry: &TabRegistry) -> Vec<serde_json::Value> 
                         (None, _) => false,
                         (Some(_), None) => true,
                     }
-                }
             });
             json!({
                 "index": index,

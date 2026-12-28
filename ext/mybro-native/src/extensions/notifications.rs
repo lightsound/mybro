@@ -114,33 +114,39 @@ fn post_to_center(center_id: &str, title: &str, message: &str) {
     };
     // SAFETY: documented classes, properties and factory methods of the
     // UserNotifications framework; a nil trigger shows it now.
-    unsafe {
-        let content: Retained<AnyObject> = msg_send![content_class, new];
-        let () = msg_send![&*content, setTitle: &*NSString::from_str(title)];
-        let () = msg_send![&*content, setBody: &*NSString::from_str(message)];
-        // Extension notifications play no sound: Chrome notifications are
-        // silent by default and the probe surface has no sound asset.
-        let request: Retained<AnyObject> = msg_send![
+    let content: Retained<AnyObject> = unsafe { msg_send![content_class, new] };
+    // SAFETY: as above.
+    let () = unsafe { msg_send![&*content, setTitle: &*NSString::from_str(title)] };
+    // SAFETY: as above.
+    let () = unsafe { msg_send![&*content, setBody: &*NSString::from_str(message)] };
+    // Extension notifications play no sound: Chrome notifications are
+    // silent by default and the probe surface has no sound asset.
+    // SAFETY: as above.
+    let request: Retained<AnyObject> = unsafe {
+        msg_send![
             request_class,
             requestWithIdentifier: &*NSString::from_str(center_id),
             content: &*content,
             trigger: None::<&AnyObject>
-        ];
-        let done = RcBlock::new(move |error: *mut NSError| {
-            // SAFETY: an error of the call or nil.
-            if let Some(error) = error.as_ref() {
-                log::warn!(
-                    "mybro/extensions: notification not shown: {}",
-                    error.localizedDescription()
-                );
-            }
-        });
-        let () = msg_send![
+        ]
+    };
+    let done = RcBlock::new(move |error: *mut NSError| {
+        // SAFETY: an error of the call or nil.
+        if let Some(error) = unsafe { error.as_ref() } {
+            log::warn!(
+                "mybro/extensions: notification not shown: {}",
+                error.localizedDescription()
+            );
+        }
+    });
+    // SAFETY: as above.
+    let () = unsafe {
+        msg_send![
             &*center,
             addNotificationRequest: &*request,
             withCompletionHandler: &*done
-        ];
-    }
+        ]
+    };
 }
 
 /// Removes one notification, pending and delivered — Chrome's clear covers
@@ -149,10 +155,10 @@ fn remove_from_center(center_id: &str) {
     let Some(center) = center() else { return };
     let ids = NSArray::from_retained_slice(&[NSString::from_str(center_id)]);
     // SAFETY: documented methods taking an array of identifiers.
-    unsafe {
-        let () = msg_send![&*center, removePendingNotificationRequestsWithIdentifiers: &*ids];
-        let () = msg_send![&*center, removeDeliveredNotificationsWithIdentifiers: &*ids];
-    }
+    let () =
+        unsafe { msg_send![&*center, removePendingNotificationRequestsWithIdentifiers: &*ids] };
+    // SAFETY: as above.
+    let () = unsafe { msg_send![&*center, removeDeliveredNotificationsWithIdentifiers: &*ids] };
 }
 
 fn post(extension_id: &str, notification_id: &str, options: &serde_json::Value) {
@@ -348,11 +354,10 @@ pub(super) async fn delivered_ids() -> Result<String, String> {
             for notification in notifications {
                 // SAFETY: documented properties of a delivered notification's
                 // request.
-                unsafe {
-                    let request: Retained<AnyObject> = msg_send![&*notification, request];
-                    let id: Retained<NSString> = msg_send![&*request, identifier];
-                    ids.push(id.to_string());
-                }
+                let request: Retained<AnyObject> = unsafe { msg_send![&*notification, request] };
+                // SAFETY: as above.
+                let id: Retained<NSString> = unsafe { msg_send![&*request, identifier] };
+                ids.push(id.to_string());
             }
         }
         let _ = tx.send(ids);

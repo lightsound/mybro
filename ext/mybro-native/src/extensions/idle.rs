@@ -83,61 +83,70 @@ fn idle_seconds() -> u64 {
     // SAFETY: documented IOKit entry points. `IOServiceMatching` returns a
     // +1 dictionary the service call consumes; the property is +1 and
     // released after the number is read.
-    unsafe {
-        let matching = IOServiceMatching(c"IOHIDSystem".as_ptr());
-        if matching.is_null() {
-            return 0;
-        }
-        let service = IOServiceGetMatchingService(0, matching);
-        if service == 0 {
-            return 0;
-        }
-        let key = CFString::new("HIDIdleTime");
-        let raw = IORegistryEntryCreateCFProperty(
-            service,
-            key.as_concrete_TypeRef(),
-            std::ptr::null(),
-            0,
-        );
-        IOObjectRelease(service);
-        if raw.is_null() {
-            return 0;
-        }
-        // `Create` in the name is the create rule: the reference is owned
-        // and the wrapper's drop releases it.
-        let nanoseconds = {
-            let number = CFNumber::wrap_under_create_rule(raw.cast());
-            number.to_i64().unwrap_or(0)
-        };
-        (nanoseconds.max(0) as u64) / 1_000_000_000
+    let matching = unsafe { IOServiceMatching(c"IOHIDSystem".as_ptr()) };
+    if matching.is_null() {
+        return 0;
     }
+    // SAFETY: `matching` is the non-null +1 dictionary from above, which this
+    // call consumes.
+    let service = unsafe { IOServiceGetMatchingService(0, matching) };
+    if service == 0 {
+        return 0;
+    }
+    let key = CFString::new("HIDIdleTime");
+    // SAFETY: `service` is the live service found above and `key` a live
+    // CFString; a null allocator means the default one.
+    let raw = unsafe {
+        IORegistryEntryCreateCFProperty(service, key.as_concrete_TypeRef(), std::ptr::null(), 0)
+    };
+    // SAFETY: releases the one reference the lookup returned; `service` is not
+    // used again.
+    unsafe { IOObjectRelease(service) };
+    if raw.is_null() {
+        return 0;
+    }
+    // `Create` in the name is the create rule: the reference is owned
+    // and the wrapper's drop releases it.
+    let nanoseconds = {
+        // SAFETY: `raw` is the non-null property owned (+1) from above, wrapped
+        // exactly once; HIDIdleTime is a CFNumber.
+        let number = unsafe { CFNumber::wrap_under_create_rule(raw.cast()) };
+        number.to_i64().unwrap_or(0)
+    };
+    (nanoseconds.max(0) as u64) / 1_000_000_000
 }
 
 /// Whether the screen is locked right now, per the session dictionary.
 fn screen_locked() -> bool {
     // SAFETY: documented API; the dictionary is +1 and released. A missing
     // key is not-locked, the reading every unlocked session gives.
-    unsafe {
-        let raw = CGSessionCopyCurrentDictionary();
-        if raw.is_null() {
-            return false;
-        }
-        {
-            // `Copy` in the name is the create rule: owned, released on drop.
-            let dictionary: CFDictionary<CFString, core_foundation::base::CFType> =
-                CFDictionary::wrap_under_create_rule(raw);
-            let key = CFString::new("CGSSessionScreenIsLocked");
-            let value = core_foundation_sys::dictionary::CFDictionaryGetValue(
+    let raw = unsafe { CGSessionCopyCurrentDictionary() };
+    if raw.is_null() {
+        return false;
+    }
+    {
+        // `Copy` in the name is the create rule: owned, released on drop.
+        // SAFETY: `raw` is the non-null dictionary owned (+1) from above, wrapped
+        // exactly once.
+        let dictionary: CFDictionary<CFString, core_foundation::base::CFType> =
+            unsafe { CFDictionary::wrap_under_create_rule(raw) };
+        let key = CFString::new("CGSSessionScreenIsLocked");
+        // SAFETY: the dictionary and the key are both live for the call; the
+        // result is borrowed from the dictionary.
+        let value = unsafe {
+            core_foundation_sys::dictionary::CFDictionaryGetValue(
                 dictionary.as_concrete_TypeRef(),
                 key.as_concrete_TypeRef().cast(),
-            );
-            if value.is_null() {
-                false
-            } else {
-                // The key's value is a CFBoolean, which is not a CFNumber
-                // in the CF hierarchy: compare against the true singleton.
-                core_foundation::boolean::CFBoolean::wrap_under_get_rule(value.cast()).into()
-            }
+            )
+        };
+        if value.is_null() {
+            false
+        } else {
+            // The key's value is a CFBoolean, which is not a CFNumber
+            // in the CF hierarchy: compare against the true singleton.
+            // SAFETY: `value` is non-null and borrowed from the live dictionary,
+            // which is what the get rule expects.
+            unsafe { core_foundation::boolean::CFBoolean::wrap_under_get_rule(value.cast()) }.into()
         }
     }
 }

@@ -795,18 +795,20 @@ pub(super) fn create(
     let handler = MyBroPopupHandler::new(mtm, id, events.clone(), &url, window_creations);
     let observer = MyBroPopupObserver::new(mtm, &handler);
 
-    // SAFETY: WebKit's documented WKWebView initializer. The exact borrowed
-    // configuration object is passed through, as required by createWebView.
-    let web: Retained<AnyObject> = unsafe {
-        let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView")?, alloc];
-        msg_send![alloc, initWithFrame: web_frame, configuration: config]
+    let web: Retained<AnyObject> = {
+        // SAFETY: WebKit's documented WKWebView initializer. The exact borrowed
+        // configuration object is passed through, as required by createWebView.
+        let alloc: Allocated<AnyObject> = unsafe { msg_send![class(c"WKWebView")?, alloc] };
+        // SAFETY: as above.
+        unsafe { msg_send![alloc, initWithFrame: web_frame, configuration: config] }
     };
 
-    // SAFETY: delegates are main-thread objects; observation is removed in
-    // teardown before either object is released.
-    unsafe {
-        let _: () = msg_send![&web, setNavigationDelegate: &**handler];
-        let _: () = msg_send![&web, setUIDelegate: &**handler];
+    {
+        // SAFETY: delegates are main-thread objects; observation is removed in
+        // teardown before either object is released.
+        let _: () = unsafe { msg_send![&web, setNavigationDelegate: &**handler] };
+        // SAFETY: as above.
+        let _: () = unsafe { msg_send![&web, setUIDelegate: &**handler] };
         set_popup_observation(&web, &observer, true)
     };
 
@@ -882,26 +884,29 @@ pub(super) fn create(
 /// Registers or removes old-style KVO for the popup webview title.
 fn set_popup_observation(web: &AnyObject, observer: &MyBroPopupObserver, add: bool) {
     let key_path = NSString::from_str("title");
-    // SAFETY: documented NSObject KVO registration. Removal uses the same
-    // observer, key path and context as registration, before the webview and
-    // observer are dropped.
-    unsafe {
-        if add {
-            let _: () = msg_send![
+    if add {
+        // SAFETY: documented NSObject KVO registration. Removal uses the same
+        // observer, key path and context as registration, before the webview and
+        // observer are dropped.
+        let _: () = unsafe {
+            msg_send![
                 web,
                 addObserver: observer,
                 forKeyPath: &*key_path,
                 options: NSKeyValueObservingOptions::New,
                 context: popup_kvo_context()
-            ];
-        } else {
-            let _: () = msg_send![
+            ]
+        };
+    } else {
+        // SAFETY: as above.
+        let _: () = unsafe {
+            msg_send![
                 web,
                 removeObserver: observer,
                 forKeyPath: &*key_path,
                 context: popup_kvo_context()
-            ];
-        }
+            ]
+        };
     }
 }
 
@@ -1134,20 +1139,22 @@ pub(super) fn answer_close(id: usize, leave: bool) -> bool {
     let Some(alert) = alert else {
         return false;
     };
-    // SAFETY: NSAlert's documented buttons array, NSArray's objectAtIndex: and
-    // NSControl's performClick:. Buttons are Stay at 0 and Leave at 1 in the
-    // order they were added. The click drives the real dismissal path.
-    unsafe {
-        let buttons: *mut AnyObject = msg_send![&*alert, buttons];
+    {
+        // SAFETY: NSAlert's documented buttons array, NSArray's objectAtIndex: and
+        // NSControl's performClick:. Buttons are Stay at 0 and Leave at 1 in the
+        // order they were added. The click drives the real dismissal path.
+        let buttons: *mut AnyObject = unsafe { msg_send![&*alert, buttons] };
         if buttons.is_null() {
             return false;
         }
         let index: usize = usize::from(leave);
-        let button: *mut AnyObject = msg_send![buttons, objectAtIndex: index];
+        // SAFETY: as above.
+        let button: *mut AnyObject = unsafe { msg_send![buttons, objectAtIndex: index] };
         if button.is_null() {
             return false;
         }
-        let _: () = msg_send![button, performClick: button];
+        // SAFETY: as above.
+        let _: () = unsafe { msg_send![button, performClick: button] };
     }
     true
 }
@@ -1161,19 +1168,22 @@ fn teardown(id: usize, close_window: bool) {
     let events = state.handler.ivars().events.clone();
     let url = state.url.clone();
 
+    set_popup_observation(&state.web, &state.observer, false);
     // SAFETY: breaks delegate/KVO edges before ownership is released. Popup
     // creation never adds a script-message handler. WebKit's copied window.open
     // configuration can inherit the parent's user-content-controller chain,
     // but that chain is shared configuration state rather than a popup-owned
     // cycle and must not be mutated here.
-    unsafe {
-        set_popup_observation(&state.web, &state.observer, false);
-        let _: () = msg_send![&state.web, stopLoading];
-        let _: () = msg_send![&state.web, setNavigationDelegate: std::ptr::null::<AnyObject>()];
-        let _: () = msg_send![&state.web, setUIDelegate: std::ptr::null::<AnyObject>()];
-        let _: () = msg_send![&*state.window, setDelegate: std::ptr::null::<AnyObject>()];
-        let _: () = msg_send![&state.web, removeFromSuperview];
-    }
+    let _: () = unsafe { msg_send![&state.web, stopLoading] };
+    // SAFETY: as above.
+    let _: () =
+        unsafe { msg_send![&state.web, setNavigationDelegate: std::ptr::null::<AnyObject>()] };
+    // SAFETY: as above.
+    let _: () = unsafe { msg_send![&state.web, setUIDelegate: std::ptr::null::<AnyObject>()] };
+    // SAFETY: as above.
+    let _: () = unsafe { msg_send![&*state.window, setDelegate: std::ptr::null::<AnyObject>()] };
+    // SAFETY: as above.
+    let _: () = unsafe { msg_send![&state.web, removeFromSuperview] };
     state.window.setContentView(None);
     if close_window {
         state.window.close();

@@ -264,12 +264,13 @@ impl WKWebExtensionContextExt for WKWebExtensionContext {
         // hand-rolled because the generated setters type the dictionaries as
         // key/value-specific `NSDictionary` instantiations while mybro's
         // boundary deliberately passes one untyped empty dictionary.
-        unsafe {
-            let _: () = msg_send![self, setGrantedPermissions: &*empty];
-            let _: () = msg_send![self, setDeniedPermissions: &*empty];
-            let _: () = msg_send![self, setGrantedPermissionMatchPatterns: &*empty];
-            let _: () = msg_send![self, setDeniedPermissionMatchPatterns: &*empty];
-        }
+        let _: () = unsafe { msg_send![self, setGrantedPermissions: &*empty] };
+        // SAFETY: as above.
+        let _: () = unsafe { msg_send![self, setDeniedPermissions: &*empty] };
+        // SAFETY: as above.
+        let _: () = unsafe { msg_send![self, setGrantedPermissionMatchPatterns: &*empty] };
+        // SAFETY: as above.
+        let _: () = unsafe { msg_send![self, setDeniedPermissionMatchPatterns: &*empty] };
     }
 
     fn set_permission_status(&self, status: isize, permission: &NSString) {
@@ -452,15 +453,16 @@ impl WKWebExtensionControllerExt for WKWebExtensionController {
         configuration: &WKWebExtensionControllerConfiguration,
     ) -> Option<Retained<Self>> {
         let controller_class = class(c"WKWebExtensionController")?;
-        // SAFETY: `controller_class` is the live WKWebExtensionController
-        // class, `configuration` is a checked
-        // WKWebExtensionControllerConfiguration and
-        // `alloc`/`initWithConfiguration:` is the documented initializer. The
-        // result is read as a nullable AnyObject and checked-downcast rather
-        // than trusted to be the documented class.
-        let controller: Option<Retained<AnyObject>> = unsafe {
-            let alloc: Allocated<AnyObject> = msg_send![controller_class, alloc];
-            msg_send![alloc, initWithConfiguration: configuration]
+        let controller: Option<Retained<AnyObject>> = {
+            // SAFETY: `controller_class` is the live WKWebExtensionController
+            // class, `configuration` is a checked
+            // WKWebExtensionControllerConfiguration and
+            // `alloc`/`initWithConfiguration:` is the documented initializer. The
+            // result is read as a nullable AnyObject and checked-downcast rather
+            // than trusted to be the documented class.
+            let alloc: Allocated<AnyObject> = unsafe { msg_send![controller_class, alloc] };
+            // SAFETY: as above.
+            unsafe { msg_send![alloc, initWithConfiguration: configuration] }
         };
         let controller = controller?;
         controller.downcast::<Self>().ok()

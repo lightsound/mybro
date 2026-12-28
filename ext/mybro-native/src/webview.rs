@@ -134,22 +134,27 @@ impl Drop for WebState {
         self.handler.vault_shutdown();
         self.evaluations.dispose();
         self.downloads.cancel_all();
-        // SAFETY: breaks the cycle web view → configuration → content
-        // controller → handler and stops the page.
-        unsafe {
-            if let Some(web) = &self.web {
-                set_web_observation(web, &self.observer, false);
-                let _: () = msg_send![web, stopLoading];
-                let _: () = msg_send![web, setNavigationDelegate: std::ptr::null::<AnyObject>()];
-                let _: () = msg_send![web, setUIDelegate: std::ptr::null::<AnyObject>()];
-            }
-            if let Some(config) = &self.config {
-                let content: Retained<AnyObject> = msg_send![config, userContentController];
-                let _: () = msg_send![
+        if let Some(web) = &self.web {
+            set_web_observation(web, &self.observer, false);
+            // SAFETY: breaks the cycle web view → configuration → content
+            // controller → handler and stops the page.
+            let _: () = unsafe { msg_send![web, stopLoading] };
+            // SAFETY: as above.
+            let _: () =
+                unsafe { msg_send![web, setNavigationDelegate: std::ptr::null::<AnyObject>()] };
+            // SAFETY: as above.
+            let _: () = unsafe { msg_send![web, setUIDelegate: std::ptr::null::<AnyObject>()] };
+        }
+        if let Some(config) = &self.config {
+            // SAFETY: as above.
+            let content: Retained<AnyObject> = unsafe { msg_send![config, userContentController] };
+            // SAFETY: as above.
+            let _: () = unsafe {
+                msg_send![
                     &content,
                     removeScriptMessageHandlerForName: &*NSString::from_str("nsh")
-                ];
-            }
+                ]
+            };
         }
     }
 }

@@ -59,12 +59,12 @@ fn auto_dismiss_in_tests(alert: &Retained<NSAlert>, button_index: Option<usize>)
         // `objectAtIndex:` the documented NSArray accessor, and `performClick:`
         // documented NSControl API. The closure is retained until it runs on
         // the main queue, so the alert and its button tree are alive.
-        unsafe {
-            let buttons: *mut AnyObject = msg_send![&**alert, buttons];
-            let button: *mut AnyObject = msg_send![buttons, objectAtIndex: button_index];
-            if !button.is_null() {
-                let _: () = msg_send![button, performClick: button];
-            }
+        let buttons: *mut AnyObject = unsafe { msg_send![&**alert, buttons] };
+        // SAFETY: as above.
+        let button: *mut AnyObject = unsafe { msg_send![buttons, objectAtIndex: button_index] };
+        if !button.is_null() {
+            // SAFETY: as above.
+            let _: () = unsafe { msg_send![button, performClick: button] };
         }
     }) {
         log::warn!("webview dialog test dismissal could not be scheduled: {error:?}");

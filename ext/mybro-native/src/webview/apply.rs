@@ -37,62 +37,69 @@ impl WebState {
             Vec::new()
         };
         // SAFETY: WebKit's documented WKUserContentController rule-list API.
-        unsafe {
-            let content: Retained<AnyObject> = msg_send![&config, userContentController];
-            let stale: Vec<Retained<WKContentRuleList>> = self
+        let content: Retained<AnyObject> = unsafe { msg_send![&config, userContentController] };
+        let stale: Vec<Retained<WKContentRuleList>> = self
+            .content_rule_lists_attached
+            .iter()
+            .filter(|attached| !desired.iter().any(|list| ptr(list) == ptr(attached)))
+            .cloned()
+            .collect();
+        for list in &stale {
+            // SAFETY: as above.
+            let _: () = unsafe { msg_send![&content, removeContentRuleList: &**list] };
+        }
+        if !stale.is_empty() {
+            self.content_rule_lists_attached
+                .retain(|attached| desired.iter().any(|list| ptr(list) == ptr(attached)));
+        }
+        for list in desired {
+            let present = self
                 .content_rule_lists_attached
                 .iter()
-                .filter(|attached| !desired.iter().any(|list| ptr(list) == ptr(attached)))
-                .cloned()
-                .collect();
-            for list in &stale {
-                let _: () = msg_send![&content, removeContentRuleList: &**list];
-            }
-            if !stale.is_empty() {
-                self.content_rule_lists_attached
-                    .retain(|attached| desired.iter().any(|list| ptr(list) == ptr(attached)));
-            }
-            for list in desired {
-                let present = self
-                    .content_rule_lists_attached
-                    .iter()
-                    .any(|attached| ptr(attached) == ptr(&list));
-                if !present {
-                    let _: () = msg_send![&content, addContentRuleList: &*list];
-                    self.content_rule_lists_attached.push(list);
-                }
+                .any(|attached| ptr(attached) == ptr(&list));
+            if !present {
+                // SAFETY: `content` is the live user content controller read above and
+                // `list` a live compiled rule list; the method is documented.
+                let _: () = unsafe { msg_send![&content, addContentRuleList: &*list] };
+                self.content_rule_lists_attached.push(list);
             }
         }
     }
 
-    pub(super) fn install_user_scripts(&mut self) {
+    pub(super) fn install_user_scripts(&self) {
         let Some(web) = &self.web else { return };
         // SAFETY: WebKit's documented API.
-        unsafe {
-            let config: Retained<AnyObject> = msg_send![web, configuration];
-            let content: Retained<AnyObject> = msg_send![&config, userContentController];
-            let _: () = msg_send![&content, removeAllUserScripts];
-            let add = |source: &str, at_end: bool| {
-                let Some(cls) = class(c"WKUserScript") else {
-                    return;
-                };
-                let alloc: Allocated<AnyObject> = msg_send![cls, alloc];
-                // WKUserScriptInjectionTime: 0 at document start, 1 at its end.
-                let script: Retained<AnyObject> = msg_send![
+        let config: Retained<AnyObject> = unsafe { msg_send![web, configuration] };
+        // SAFETY: as above.
+        let content: Retained<AnyObject> = unsafe { msg_send![&config, userContentController] };
+        // SAFETY: as above.
+        let _: () = unsafe { msg_send![&content, removeAllUserScripts] };
+        let add = |source: &str, at_end: bool| {
+            let Some(cls) = class(c"WKUserScript") else {
+                return;
+            };
+            // SAFETY: as above.
+            let alloc: Allocated<AnyObject> = unsafe { msg_send![cls, alloc] };
+            // WKUserScriptInjectionTime: 0 at document start, 1 at its end.
+            // SAFETY: as above.
+            let script: Retained<AnyObject> = unsafe {
+                msg_send![
                     alloc,
                     initWithSource: &*NSString::from_str(source),
                     injectionTime: isize::from(at_end),
                     forMainFrameOnly: Bool::YES
-                ];
-                let _: () = msg_send![&content, addUserScript: &*script];
+                ]
             };
-            add(BRIDGE, false);
-            if let Some(js) = &self.props.injected_java_script_before {
-                add(js, false);
-            }
-            if let Some(js) = &self.props.injected_java_script {
-                add(js, true);
-            }
+            // SAFETY: `content` is the live user content controller read above and
+            // `script` the script just created; the method is documented.
+            let _: () = unsafe { msg_send![&content, addUserScript: &*script] };
+        };
+        add(BRIDGE, false);
+        if let Some(js) = &self.props.injected_java_script_before {
+            add(js, false);
+        }
+        if let Some(js) = &self.props.injected_java_script {
+            add(js, true);
         }
     }
 
@@ -111,14 +118,16 @@ impl WebState {
             self.evaluations.scripts_disabled();
         }
         // SAFETY: WebKit's documented API.
-        unsafe {
-            let config: Retained<AnyObject> = msg_send![web, configuration];
-            let prefs: Retained<AnyObject> = msg_send![&config, defaultWebpagePreferences];
-            let _: () = msg_send![
+        let config: Retained<AnyObject> = unsafe { msg_send![web, configuration] };
+        // SAFETY: as above.
+        let prefs: Retained<AnyObject> = unsafe { msg_send![&config, defaultWebpagePreferences] };
+        // SAFETY: as above.
+        let _: () = unsafe {
+            msg_send![
                 &prefs,
                 setAllowsContentJavaScript: Bool::new(self.props.java_script_enabled)
-            ];
-        }
+            ]
+        };
     }
 
     pub(super) fn apply_back_forward_gestures(&mut self) {

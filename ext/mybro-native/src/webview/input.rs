@@ -49,32 +49,39 @@ pub(super) fn send_input(web: &AnyObject, input_json: &JsonValue) {
         return;
     };
     // SAFETY: AppKit's and WebKit's documented API, on the main thread.
-    unsafe {
-        let window: Option<Retained<NSWindow>> = msg_send![web, window];
-        let Some(window) = window else { return };
-        // Keys go to the first responder, which a click makes the web view
-        // too: it takes the keyboard focus, unless it has it already.
-        let first: Option<Retained<AnyObject>> = msg_send![&*window, firstResponder];
-        if first.as_deref().is_none_or(|f| !std::ptr::eq(f, web)) {
-            let _: objc2::runtime::Bool = msg_send![&*window, makeFirstResponder: web];
-        }
-        let time = NSProcessInfo::processInfo().systemUptime();
-        match input {
-            WebInput::Click { x, y } => {
-                // CSS pixels are points scaled by the page's zoom and magnification.
-                let zoom: f64 = msg_send![web, pageZoom];
-                let magnification: f64 = msg_send![web, magnification];
-                let scale = zoom * magnification;
-                let point: NSPoint = msg_send![
+    let window: Option<Retained<NSWindow>> = unsafe { msg_send![web, window] };
+    let Some(window) = window else { return };
+    // Keys go to the first responder, which a click makes the web view
+    // too: it takes the keyboard focus, unless it has it already.
+    // SAFETY: as above.
+    let first: Option<Retained<AnyObject>> = unsafe { msg_send![&*window, firstResponder] };
+    if first.as_deref().is_none_or(|f| !std::ptr::eq(f, web)) {
+        // SAFETY: as above.
+        let _: objc2::runtime::Bool = unsafe { msg_send![&*window, makeFirstResponder: web] };
+    }
+    let time = NSProcessInfo::processInfo().systemUptime();
+    match input {
+        WebInput::Click { x, y } => {
+            // CSS pixels are points scaled by the page's zoom and magnification.
+            // SAFETY: `web` is a live WKWebView; pageZoom is its documented property.
+            let zoom: f64 = unsafe { msg_send![web, pageZoom] };
+            // SAFETY: as for pageZoom; magnification is a documented property.
+            let magnification: f64 = unsafe { msg_send![web, magnification] };
+            let scale = zoom * magnification;
+            // SAFETY: convertPoint:toView: is NSView's documented method; a nil view
+            // means window coordinates.
+            let point: NSPoint = unsafe {
+                msg_send![
                     web,
                     convertPoint: NSPoint::new(x * scale, y * scale),
                     toView: std::ptr::null::<AnyObject>()
-                ];
-                for (kind, pressure) in [
-                    (NSEventType::LeftMouseDown, 1.0),
-                    (NSEventType::LeftMouseUp, 0.0),
-                ] {
-                    let Some(event) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                ]
+            };
+            for (kind, pressure) in [
+                (NSEventType::LeftMouseDown, 1.0),
+                (NSEventType::LeftMouseUp, 0.0),
+            ] {
+                let Some(event) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
                         kind,
                         point,
                         NSEventModifierFlags::empty(),
@@ -87,44 +94,46 @@ pub(super) fn send_input(web: &AnyObject, input_json: &JsonValue) {
                     ) else {
                         continue;
                     };
-                    if kind == NSEventType::LeftMouseDown {
-                        let _: () = msg_send![web, mouseDown: &*event];
-                    } else {
-                        let _: () = msg_send![web, mouseUp: &*event];
-                    }
+                if kind == NSEventType::LeftMouseDown {
+                    // SAFETY: `event` is the live NSEvent made above; mouseDown: is the
+                    // NSResponder method AppKit itself calls with the user's events.
+                    let _: () = unsafe { msg_send![web, mouseDown: &*event] };
+                } else {
+                    // SAFETY: as for mouseDown:.
+                    let _: () = unsafe { msg_send![web, mouseUp: &*event] };
                 }
             }
-            WebInput::Text(text) => {
-                // The US layout's key (and Shift) for each character, so the
-                // page's `KeyboardEvent.code` names the key a user would press;
-                // a line break is Return, and what no US key types (`é`, CJK,
-                // emoji) no key at all (`code` "Unidentified").
-                for c in text.chars() {
-                    let c = if c == '\n' { '\r' } else { c };
-                    let (code, shift) = us_typing_key(c).unwrap_or((NO_KEY, false));
-                    // What the key types without Shift (`a` for `A`), as AppKit's own.
-                    let plain = us_key(code).unwrap_or(c);
-                    key(
-                        web,
-                        &window,
-                        time,
-                        &c.to_string(),
-                        &plain.to_string(),
-                        code,
-                        shift,
-                    );
-                }
+        }
+        WebInput::Text(text) => {
+            // The US layout's key (and Shift) for each character, so the
+            // page's `KeyboardEvent.code` names the key a user would press;
+            // a line break is Return, and what no US key types (`é`, CJK,
+            // emoji) no key at all (`code` "Unidentified").
+            for c in text.chars() {
+                let c = if c == '\n' { '\r' } else { c };
+                let (code, shift) = us_typing_key(c).unwrap_or((NO_KEY, false));
+                // What the key types without Shift (`a` for `A`), as AppKit's own.
+                let plain = us_key(code).unwrap_or(c);
+                key(
+                    web,
+                    &window,
+                    time,
+                    &c.to_string(),
+                    &plain.to_string(),
+                    code,
+                    shift,
+                );
             }
-            WebInput::Key(name) => {
-                let (chars, code) = match name {
-                    "Enter" => ("\r", 36),
-                    "Tab" => ("\t", 48),
-                    "Escape" => ("\u{1b}", 53),
-                    "Backspace" => ("\u{7f}", 51),
-                    _ => return,
-                };
-                key(web, &window, time, chars, chars, code, false);
-            }
+        }
+        WebInput::Key(name) => {
+            let (chars, code) = match name {
+                "Enter" => ("\r", 36),
+                "Tab" => ("\t", 48),
+                "Escape" => ("\u{1b}", 53),
+                "Backspace" => ("\u{7f}", 51),
+                _ => return,
+            };
+            key(web, &window, time, chars, chars, code, false);
         }
     }
 }
@@ -156,13 +165,12 @@ fn key(
             code,
         );
         let Some(event) = event else { continue };
-        // SAFETY: NSResponder's documented API, on the main thread.
-        unsafe {
-            if kind == NSEventType::KeyDown {
-                let _: () = msg_send![web, keyDown: &*event];
-            } else {
-                let _: () = msg_send![web, keyUp: &*event];
-            }
+        if kind == NSEventType::KeyDown {
+            // SAFETY: NSResponder's documented API, on the main thread.
+            let _: () = unsafe { msg_send![web, keyDown: &*event] };
+        } else {
+            // SAFETY: as above.
+            let _: () = unsafe { msg_send![web, keyUp: &*event] };
         }
     }
 }

@@ -25,11 +25,12 @@ struct Target {
 }
 
 fn target(web: &AnyObject, data_dir: Option<&str>) -> Target {
-    // SAFETY: WKWebView's documented title and URL getters, and NSURL's
-    // documented host getter.
-    let (title, host) = unsafe {
-        let title: Option<Retained<NSString>> = msg_send![web, title];
-        let url: Option<Retained<NSURL>> = msg_send![web, URL];
+    let (title, host) = {
+        // SAFETY: WKWebView's documented title and URL getters, and NSURL's
+        // documented host getter.
+        let title: Option<Retained<NSString>> = unsafe { msg_send![web, title] };
+        // SAFETY: as above.
+        let url: Option<Retained<NSURL>> = unsafe { msg_send![web, URL] };
         let host = url
             .as_ref()
             .and_then(|url| url.host())

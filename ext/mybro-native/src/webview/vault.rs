@@ -1516,18 +1516,20 @@ fn display_username(username: &str) -> String {
 }
 
 fn click_alert_button(alert: &Retained<NSAlert>, index: usize) -> bool {
-    // SAFETY: NSAlert's documented buttons array, NSArray objectAtIndex:, and
-    // NSControl performClick:. The click drives the ordinary sheet completion.
-    unsafe {
-        let buttons: *mut AnyObject = msg_send![&**alert, buttons];
+    {
+        // SAFETY: NSAlert's documented buttons array, NSArray objectAtIndex:, and
+        // NSControl performClick:. The click drives the ordinary sheet completion.
+        let buttons: *mut AnyObject = unsafe { msg_send![&**alert, buttons] };
         if buttons.is_null() {
             return false;
         }
-        let button: *mut AnyObject = msg_send![buttons, objectAtIndex: index];
+        // SAFETY: as above.
+        let button: *mut AnyObject = unsafe { msg_send![buttons, objectAtIndex: index] };
         if button.is_null() {
             return false;
         }
-        let _: () = msg_send![button, performClick: button];
+        // SAFETY: as above.
+        let _: () = unsafe { msg_send![button, performClick: button] };
     }
     true
 }

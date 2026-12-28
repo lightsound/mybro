@@ -262,23 +262,26 @@ fn objc_to_json(object: *mut AnyObject) -> Option<serde_json::Value> {
         return None;
     }
     // SAFETY: `object` is a live autoreleased message object vended by WebKit
-    // for the duration of the handler call. isValidJSONObject gates the
-    // serialization contract.
-    unsafe {
-        let object = &*object;
-        if !NSJSONSerialization::isValidJSONObject(object) {
-            // A bare string/number message is valid in the native-messaging
-            // contract but not a valid top-level JSON object for
-            // NSJSONSerialization; wrap it.
-            return Some(serde_json::Value::Null);
-        }
-        let data = NSJSONSerialization::dataWithJSONObject_options_error(
+    // for the duration of the handler call.
+    let object = unsafe { &*object };
+    // SAFETY: `object` is the live object borrowed above; the class method only
+    // inspects it.
+    if !unsafe { NSJSONSerialization::isValidJSONObject(object) } {
+        // A bare string/number message is valid in the native-messaging
+        // contract but not a valid top-level JSON object for
+        // NSJSONSerialization; wrap it.
+        return Some(serde_json::Value::Null);
+    }
+    // SAFETY: `object` was validated as a JSON object graph just above, which
+    // is this method's precondition.
+    let data = unsafe {
+        NSJSONSerialization::dataWithJSONObject_options_error(
             object,
             objc2_foundation::NSJSONWritingOptions(0),
         )
-        .ok()?;
-        serde_json::from_slice(&data.to_vec()).ok()
     }
+    .ok()?;
+    serde_json::from_slice(&data.to_vec()).ok()
 }
 
 /// Replies on one channel port with the envelope the shim expects: the
@@ -310,10 +313,12 @@ fn send_on_port(
         if error.is_null() {
             return;
         }
-        // SAFETY: `error` is a live NSError vended by the completion;
-        // localizedDescription is its documented property.
+        // SAFETY: `error` is not null here, and the completion vends a live
+        // NSError for its duration.
+        let error = unsafe { &*error };
+        // SAFETY: localizedDescription is NSError's documented property.
         let description: Option<Retained<NSString>> =
-            unsafe { msg_send![&*error, localizedDescription] };
+            unsafe { msg_send![error, localizedDescription] };
         let text = description.map_or_default(|d| d.to_string());
         trace(&format!("send_on_port: completion error key={key}: {text}"));
     });
@@ -762,12 +767,11 @@ pub(super) fn connect_port(port: &AnyObject, context: &AnyObject) {
     let disconnect_block = RcBlock::new(move |_error: *mut AnyObject| {
         detach_channel(key);
     });
-    unsafe {
-        // SAFETY: documented copy properties of WKWebExtensionMessagePort on
-        // a live port; the blocks match the documented signatures.
-        let _: () = msg_send![port, setMessageHandler: &*message_block];
-        let _: () = msg_send![port, setDisconnectHandler: &*disconnect_block];
-    }
+    // SAFETY: documented copy properties of WKWebExtensionMessagePort on
+    // a live port; the blocks match the documented signatures.
+    let _: () = unsafe { msg_send![port, setMessageHandler: &*message_block] };
+    // SAFETY: as above.
+    let _: () = unsafe { msg_send![port, setDisconnectHandler: &*disconnect_block] };
     // The properties are documented copy: the port now owns its references
     // and the Rust-side RcBlocks release normally at scope end.
 }

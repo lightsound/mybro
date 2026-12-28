@@ -43,13 +43,12 @@ fn encoding_string(types: *const c_char) -> String {
 
 fn class_method_encoding(cls: &AnyClass, selector: Sel) -> String {
     // SAFETY: documented Objective-C runtime introspection on a live class.
-    unsafe {
-        let method = ffi::class_getInstanceMethod(cls, selector);
-        if method.is_null() {
-            return "missing".into();
-        }
-        encoding_string(ffi::method_getTypeEncoding(method))
+    let method = unsafe { ffi::class_getInstanceMethod(cls, selector) };
+    if method.is_null() {
+        return "missing".into();
     }
+    // SAFETY: `method` is the non-null Method found above.
+    encoding_string(unsafe { ffi::method_getTypeEncoding(method) })
 }
 
 fn protocol_method_encoding(protocol: &AnyProtocol, selector: Sel) -> String {

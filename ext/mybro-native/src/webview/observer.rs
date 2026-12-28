@@ -114,26 +114,29 @@ pub(super) fn set_web_observation(web: &AnyObject, observer: &MyBroWebObserver, 
             continue;
         }
         let key_path = NSString::from_str(key_path);
-        // SAFETY: documented NSObject KVO registration. Removal uses the same
-        // observer, key path, availability predicate and context as
-        // registration, before the webview and observer are dropped.
-        unsafe {
-            if add {
-                let _: () = msg_send![
+        if add {
+            // SAFETY: documented NSObject KVO registration. Removal uses the same
+            // observer, key path, availability predicate and context as
+            // registration, before the webview and observer are dropped.
+            let _: () = unsafe {
+                msg_send![
                     web,
                     addObserver: observer,
                     forKeyPath: &*key_path,
                     options: NSKeyValueObservingOptions::New,
                     context: mybro_kvo_context()
-                ];
-            } else {
-                let _: () = msg_send![
+                ]
+            };
+        } else {
+            // SAFETY: as above.
+            let _: () = unsafe {
+                msg_send![
                     web,
                     removeObserver: observer,
                     forKeyPath: &*key_path,
                     context: mybro_kvo_context()
-                ];
-            }
+                ]
+            };
         }
     }
 }

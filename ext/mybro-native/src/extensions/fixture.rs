@@ -86,13 +86,13 @@ fn unload_fixture_context(runtime: &mut ExtensionRuntime) -> Result<(), String> 
 }
 
 fn finish_fixture_load(extension_ptr: *mut AnyObject, error_ptr: *mut AnyObject) {
-    // SAFETY: WebKit's completion contract passes either a live autoreleased
-    // extension object or null, and either a live autoreleased error or null,
-    // on the main thread. Retaining the extension makes it safe to store.
-    let (extension, error) = unsafe {
+    let (extension, error) = {
+        // SAFETY: WebKit's completion contract passes either a live autoreleased
+        // extension object or null, and either a live autoreleased error or null,
+        // on the main thread. Retaining the extension makes it safe to store.
         (
-            Retained::retain(extension_ptr).and_then(WKWebExtension::downcast),
-            error_ptr.as_ref().map(object_description),
+            unsafe { Retained::retain(extension_ptr) }.and_then(WKWebExtension::downcast),
+            unsafe { error_ptr.as_ref() }.map(object_description),
         )
     };
     EXTENSION_RUNTIME.with(|slot| {

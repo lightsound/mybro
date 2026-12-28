@@ -159,13 +159,14 @@ trait WKDownloadTransportExt {
 
 impl WKDownloadTransportExt for WKDownload {
     fn set_delegate(&self, delegate: Option<&MyBroDownloadDelegate>) {
-        // SAFETY: `self` is a checked WKDownload and `setDelegate:` is its
-        // documented weak-referencing setter accepting nil; the delegate
-        // argument is this transport's live main-thread delegate object.
-        let _: () = unsafe {
+        let _: () = {
             match delegate {
-                Some(delegate) => msg_send![self, setDelegate: delegate],
-                None => msg_send![self, setDelegate: std::ptr::null::<AnyObject>()],
+                // SAFETY: `self` is a checked WKDownload and `setDelegate:` is its
+                // documented weak-referencing setter accepting nil; the delegate
+                // argument is this transport's live main-thread delegate object.
+                Some(delegate) => unsafe { msg_send![self, setDelegate: delegate] },
+                // SAFETY: as above, with nil to clear the delegate.
+                None => unsafe { msg_send![self, setDelegate: std::ptr::null::<AnyObject>()] },
             }
         };
     }

@@ -32,23 +32,26 @@ fn copy_preferences_for_extension_page(config: &AnyObject) {
     // SAFETY: `config` is a live WKWebViewConfiguration copy vended by the
     // context. `preferences` and `setPreferences:` are documented properties;
     // `copy` is NSCopying-shaped and guarded by respondsToSelector before use.
-    unsafe {
-        let preferences: Option<Retained<AnyObject>> = msg_send![config, preferences];
-        let Some(preferences) = preferences else {
-            return;
-        };
-        let copy_sel = objc2::sel!(copy);
-        let responds: bool = msg_send![&*preferences, respondsToSelector: copy_sel];
-        if !responds {
-            log::warn!(
-                "mybro/webview: extension configuration preferences are not copyable; per-component writes will be shared"
-            );
-            return;
-        }
-        let copied: Option<Retained<AnyObject>> = msg_send![&*preferences, copy];
-        if let Some(copied) = copied {
-            let _: () = msg_send![config, setPreferences: &*copied];
-        }
+    let preferences: Option<Retained<AnyObject>> = unsafe { msg_send![config, preferences] };
+    let Some(preferences) = preferences else {
+        return;
+    };
+    let copy_sel = objc2::sel!(copy);
+    // SAFETY: as above.
+    let responds: bool = unsafe { msg_send![&*preferences, respondsToSelector: copy_sel] };
+    if !responds {
+        log::warn!(
+            "mybro/webview: extension configuration preferences are not copyable; per-component writes will be shared"
+        );
+        return;
+    }
+    // SAFETY: `preferences` is the live object read above; copy is the
+    // documented NSCopying method.
+    let copied: Option<Retained<AnyObject>> = unsafe { msg_send![&*preferences, copy] };
+    if let Some(copied) = copied {
+        // SAFETY: setPreferences: is the documented setter of the live
+        // configuration, given the live copy.
+        let _: () = unsafe { msg_send![config, setPreferences: &*copied] };
     }
 }
 
@@ -64,111 +67,123 @@ pub(super) fn make_web(
     incognito: bool,
     initial_src: Option<&str>,
 ) -> Option<(Retained<WKWebViewConfiguration>, Retained<AnyObject>)> {
-    // SAFETY: WebKit's documented API, sent dynamically after WebKit is loaded.
-    unsafe {
-        (|| {
-            // An extension page can only commit in a webview created from the
-            // context's own configuration (WebKit cancels the navigation
-            // otherwise — the documented hosting contract). Selection must
-            // happen here because the configuration is immutable afterwards;
-            // incognito never qualifies because extension contexts have no
-            // private-data access. The copy WebKit vends is this component's
-            // own, but its preferences object can be shared across copies, so
-            // per-component writes below need a copied preferences object —
-            // the same contamination Lilo measured and copies away.
-            extensions::trace(&format!(
-                "make_web initial_src={} incognito={incognito}",
-                initial_src.unwrap_or("<none>")
-            ));
-            let extension_config = if incognito {
-                None
-            } else {
-                initial_src.and_then(extensions::page_configuration_for_url)
-            };
-            extensions::trace(&format!(
-                "make_web extension_config={}",
-                extension_config.is_some()
-            ));
-            // The process-wide spare is tied to the default persistent data
-            // store. Incognito components fail closed into a fresh configuration
-            // instead of reusing it; the data store is fixed at WKWebView creation.
-            let spare = if incognito || extension_config.is_some() {
-                None
-            } else {
-                prewarm::take_spare()
-                    .filter(|(config, _)| extensions::configuration_matches_controller(config))
-            };
-            let prewarm_adopted = spare.is_some();
-            let (config, web) = if let Some(spare) = spare {
-                spare
-            } else if let Some(extension_config) = extension_config {
-                copy_preferences_for_extension_page(&extension_config);
-                let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView")?, alloc];
-                let web: Retained<AnyObject> = msg_send![
+    (|| {
+        // An extension page can only commit in a webview created from the
+        // context's own configuration (WebKit cancels the navigation
+        // otherwise — the documented hosting contract). Selection must
+        // happen here because the configuration is immutable afterwards;
+        // incognito never qualifies because extension contexts have no
+        // private-data access. The copy WebKit vends is this component's
+        // own, but its preferences object can be shared across copies, so
+        // per-component writes below need a copied preferences object —
+        // the same contamination Lilo measured and copies away.
+        extensions::trace(&format!(
+            "make_web initial_src={} incognito={incognito}",
+            initial_src.unwrap_or("<none>")
+        ));
+        let extension_config = if incognito {
+            None
+        } else {
+            initial_src.and_then(extensions::page_configuration_for_url)
+        };
+        extensions::trace(&format!(
+            "make_web extension_config={}",
+            extension_config.is_some()
+        ));
+        // The process-wide spare is tied to the default persistent data
+        // store. Incognito components fail closed into a fresh configuration
+        // instead of reusing it; the data store is fixed at WKWebView creation.
+        let spare = if incognito || extension_config.is_some() {
+            None
+        } else {
+            prewarm::take_spare()
+                .filter(|(config, _)| extensions::configuration_matches_controller(config))
+        };
+        let prewarm_adopted = spare.is_some();
+        let (config, web) = if let Some(spare) = spare {
+            spare
+        } else if let Some(extension_config) = extension_config {
+            copy_preferences_for_extension_page(&extension_config);
+            // SAFETY: WebKit's documented API, sent dynamically after WebKit is loaded.
+            let alloc: Allocated<AnyObject> = unsafe { msg_send![class(c"WKWebView")?, alloc] };
+            // SAFETY: WKWebView's documented initializer, consuming the allocation
+            // above with the live configuration.
+            let web: Retained<AnyObject> = unsafe {
+                msg_send![
                     alloc,
                     initWithFrame: NSRect::ZERO,
                     configuration: &*extension_config
-                ];
-                // SAFETY for the unchecked cast: the object is contractually a
-                // WKWebViewConfiguration — webViewConfiguration is documented
-                // to vend exactly that — so the downcast cannot fail in a
-                // correct WebKit, and the typed half answers the same
-                // documented messages the creation pipeline reads back.
-                // (Not a nested unsafe block: the enclosing unsafe covers it.)
-                let typed: Retained<WKWebViewConfiguration> =
-                    Retained::cast_unchecked(extension_config);
-                (typed, web)
+                ]
+            };
+            // SAFETY: the object is contractually a WKWebViewConfiguration —
+            // webViewConfiguration is documented to vend exactly that — so
+            // the downcast cannot fail in a correct WebKit, and the typed
+            // half answers the same documented messages the creation
+            // pipeline reads back.
+            let typed: Retained<WKWebViewConfiguration> =
+                unsafe { Retained::cast_unchecked(extension_config) };
+            (typed, web)
+        } else {
+            let config = WKWebViewConfiguration::new_configuration()?;
+            prewarm::share_process_pool(&config);
+            let preferences = WKWebViewConfigurationExt::preferences(&*config);
+            preferences.set_element_fullscreen_enabled(true);
+            // Standard browser popup posture: WebKit's macOS default YES
+            // lets any page window.open() without user interaction. With
+            // NO, WebKit requires transient user activation itself, ahead
+            // of mybro's own burst budget and close protection.
+            preferences.set_java_script_can_open_windows_automatically(false);
+            if incognito {
+                // WKWebsiteDataStore.h documents +nonPersistentDataStore:
+                // "no data will be written to the file system" and it is
+                // the documented store for implementing private browsing.
+                // If it is unavailable, creation must fail rather than
+                // silently become persistent.
+                let store = WKWebsiteDataStore::non_persistent_store()?;
+                config.set_website_data_store(&store);
             } else {
-                let config = WKWebViewConfiguration::new_configuration()?;
-                prewarm::share_process_pool(&config);
-                let preferences = WKWebViewConfigurationExt::preferences(&*config);
-                preferences.set_element_fullscreen_enabled(true);
-                // Standard browser popup posture: WebKit's macOS default YES
-                // lets any page window.open() without user interaction. With
-                // NO, WebKit requires transient user activation itself, ahead
-                // of mybro's own burst budget and close protection.
-                preferences.set_java_script_can_open_windows_automatically(false);
-                if incognito {
-                    // WKWebsiteDataStore.h documents +nonPersistentDataStore:
-                    // "no data will be written to the file system" and it is
-                    // the documented store for implementing private browsing.
-                    // If it is unavailable, creation must fail rather than
-                    // silently become persistent.
-                    let store = WKWebsiteDataStore::non_persistent_store()?;
-                    config.set_website_data_store(&store);
-                } else {
-                    extensions::attach_to_configuration(&config);
-                    // Made on first use; the WKWebView would otherwise. This is
-                    // the default persistent store, left implicit as before.
-                    let _ = config.website_data_store();
-                }
-                let _ = config.process_pool_object();
-                let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView")?, alloc];
-                let web: Retained<AnyObject> = msg_send![
+                extensions::attach_to_configuration(&config);
+                // Made on first use; the WKWebView would otherwise. This is
+                // the default persistent store, left implicit as before.
+                let _ = config.website_data_store();
+            }
+            let _ = config.process_pool_object();
+            // SAFETY: the receiver is the WKWebView class.
+            let alloc: Allocated<AnyObject> = unsafe { msg_send![class(c"WKWebView")?, alloc] };
+            // SAFETY: as above.
+            let web: Retained<AnyObject> = unsafe {
+                msg_send![
                     alloc,
                     initWithFrame: NSRect::ZERO,
                     configuration: &*config
-                ];
-                (config, web)
+                ]
             };
-            handler.ivars().prewarm_adopted.set(prewarm_adopted);
-            let content = config.user_content_controller();
-            let _: () = msg_send![
+            (config, web)
+        };
+        handler.ivars().prewarm_adopted.set(prewarm_adopted);
+        let content = config.user_content_controller();
+        // SAFETY: `content` is the live user content controller and `handler` the
+        // live handler; the method is documented.
+        let _: () = unsafe {
+            msg_send![
                 &content,
                 addScriptMessageHandler: &**handler,
                 name: &*NSString::from_str("nsh")
-            ];
-            *handler.ivars().web.borrow_mut() = Some(Weak::from(&web));
-            let _: () = msg_send![&web, setNavigationDelegate: &**handler];
-            let _: () = msg_send![&web, setUIDelegate: &**handler];
-            set_web_observation(&web, observer, true);
-            // Transparent by default: a page without a background shows the
-            // view behind it, the way the node's background expects. This is
-            // the deliberate drawsBackground KVC exception documented at the
-            // helper; its private-implementation guard skips the write if a
-            // future WebKit removes the key.
-            set_draws_background_transparent(&web);
-            Some((config, web))
-        })()
-    }
+            ]
+        };
+        *handler.ivars().web.borrow_mut() = Some(Weak::from(&web));
+        // SAFETY: `web` is the view just created and `handler` is live; the
+        // documented setter holds it weakly.
+        let _: () = unsafe { msg_send![&web, setNavigationDelegate: &**handler] };
+        // SAFETY: as for the navigation delegate.
+        let _: () = unsafe { msg_send![&web, setUIDelegate: &**handler] };
+        set_web_observation(&web, observer, true);
+        // Transparent by default: a page without a background shows the
+        // view behind it, the way the node's background expects. This is
+        // the deliberate drawsBackground KVC exception documented at the
+        // helper; its private-implementation guard skips the write if a
+        // future WebKit removes the key.
+        set_draws_background_transparent(&web);
+        Some((config, web))
+    })()
 }
