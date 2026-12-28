@@ -24,7 +24,7 @@ use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use nsh_core::JsonValue;
 use nsh_platform_macos::ComponentContext;
 use objc2::{
-    MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, rc::Weak, runtime::AnyObject,
+    MainThreadMarker, MainThreadOnly as _, msg_send, rc::Retained, rc::Weak, runtime::AnyObject,
     runtime::Bool,
 };
 use objc2_app_kit::{
@@ -43,7 +43,7 @@ use crate::vault::{
 
 use super::dialogs;
 use super::webkit_types::{
-    WKFrameInfoExt, WKScriptMessage, WKScriptMessageExt, WKSecurityOriginExt,
+    WKFrameInfoExt as _, WKScriptMessage, WKScriptMessageExt as _, WKSecurityOriginExt,
 };
 
 const MESSAGE_TYPE: &str = "mybro:vaultSubmit";
@@ -99,7 +99,7 @@ struct VaultInner {
     prompt_alert: RefCell<Option<Retained<NSAlert>>>,
     fill: RefCell<Option<FillFlow>>,
     fill_alert: RefCell<Option<Retained<NSAlert>>>,
-    /// Public-delegate-tracked committed main-frame origin. WKWebView's `URL`
+    /// Public-delegate-tracked committed main-frame origin. `WKWebView`'s `URL`
     /// property alone includes provisional navigations, so fill never derives
     /// identity directly from that property outside a didCommit callback.
     committed_origin: RefCell<Option<VaultOrigin>>,
@@ -111,12 +111,12 @@ struct VaultInner {
 /// clone for delegate callbacks; all state is component-local except the
 /// process-wide non-secret never-save list and the keychain.
 #[derive(Clone)]
-pub struct Vault {
+pub(super) struct Vault {
     inner: Rc<VaultInner>,
 }
 
 impl Vault {
-    pub fn new(cx: ComponentContext) -> Self {
+    pub(super) fn new(cx: ComponentContext) -> Self {
         Self {
             inner: Rc::new(VaultInner {
                 cx,
@@ -134,7 +134,7 @@ impl Vault {
         }
     }
 
-    pub fn set_incognito(&self, incognito: bool) {
+    pub(super) fn set_incognito(&self, incognito: bool) {
         self.inner.incognito.set(incognito);
         if incognito {
             self.clear_pending();
@@ -145,7 +145,7 @@ impl Vault {
     /// Handles a page bridge body. The return value is true for every vault
     /// namespaced message, including malformed ones: vault input is consumed
     /// at the native boundary and is never forwarded as a generic message.
-    pub fn handle_script_message(
+    pub(super) fn handle_script_message(
         &self,
         web: &AnyObject,
         message: &WKScriptMessage,
@@ -215,7 +215,7 @@ impl Vault {
     /// Main-frame navigations away from the pending capture's exact origin
     /// destroy it. Downloads and cancelled/new-window actions never reach this
     /// hook because they did not navigate the document away.
-    pub fn note_navigation_target(&self, url: &str) {
+    pub(super) fn note_navigation_target(&self, url: &str) {
         let target = origin_from_url(url);
         let away = {
             let pending = self.inner.pending.borrow();
@@ -246,12 +246,12 @@ impl Vault {
     /// reports a committed main-frame document. The callback still runs the
     /// navigation-away check because a redirect can commit a different origin
     /// than the action that started it.
-    pub fn note_committed_url(&self, url: &str) {
+    pub(super) fn note_committed_url(&self, url: &str) {
         *self.inner.committed_origin.borrow_mut() = origin_from_url(url).ok();
         self.note_navigation_target(url);
     }
 
-    pub fn process_terminated(&self) {
+    pub(super) fn process_terminated(&self) {
         *self.inner.committed_origin.borrow_mut() = None;
         self.clear_pending();
         self.clear_fill();
@@ -260,13 +260,13 @@ impl Vault {
     /// Browser-generated HTML (notably an error page) has no vault-capable
     /// committed web origin. Treat its load as navigation away even when
     /// WebKit gives that replacement document no ordinary web commit.
-    pub fn note_html_load(&self) {
+    pub(super) fn note_html_load(&self) {
         *self.inner.committed_origin.borrow_mut() = None;
         self.clear_pending();
         self.clear_fill();
     }
 
-    pub fn shutdown(&self) {
+    pub(super) fn shutdown(&self) {
         self.inner.shutdown.set(true);
         self.clear_pending();
         self.clear_fill();
@@ -274,7 +274,7 @@ impl Vault {
 
     /// Answers a currently visible prompt through its real AppKit button. The
     /// command carries a choice and prompt id only, never a credential.
-    pub fn answer_save_response(&self, id: u64, choice: &str) -> bool {
+    pub(super) fn answer_save_response(&self, id: u64, choice: &str) -> bool {
         let index = match choice {
             "accept" => 0usize,
             "never" => 1,
@@ -297,7 +297,7 @@ impl Vault {
     /// Starts user-invoked fill for the webview's tracked committed origin.
     /// The command carries no arguments at all: exact origin truth is native
     /// WebKit delegate state, never anything TypeScript or the page supplies.
-    pub fn fill(&self, web: &AnyObject) {
+    pub(super) fn fill(&self, web: &AnyObject) {
         if self.inner.shutdown.get() || self.inner.incognito.get() {
             return;
         }
@@ -326,7 +326,7 @@ impl Vault {
     /// Answers the native fill picker through its real AppKit buttons. Like
     /// the save-prompt answer command, this exists so the real-machine harness
     /// can drive browser-owned chrome; it carries no credential material.
-    pub fn answer_fill_response(&self, id: u64, choice: &str) -> bool {
+    pub(super) fn answer_fill_response(&self, id: u64, choice: &str) -> bool {
         let index = match choice {
             "fill" => 0usize,
             "cancel" => 1,
@@ -349,7 +349,7 @@ impl Vault {
 
     /// Emits an attributes-only exact-origin status event: counts, booleans
     /// and origin metadata only. The scan runs off the main thread.
-    pub fn status(&self, args: &JsonValue) {
+    pub(super) fn status(&self, args: &JsonValue) {
         let Some(origin) = command_origin(args) else {
             emit_error(&self.inner.cx, "invalid-origin", None);
             return;
@@ -384,7 +384,7 @@ impl Vault {
     /// Resets one exact origin only: removes its non-secret never-save entry
     /// and deletes the vault items whose attributes exactly match that origin.
     /// There is intentionally no unscoped vault wipe command.
-    pub fn reset_origin(&self, args: &JsonValue) {
+    pub(super) fn reset_origin(&self, args: &JsonValue) {
         let Some(origin) = command_origin(args) else {
             emit_error(&self.inner.cx, "invalid-origin", None);
             return;
@@ -538,7 +538,7 @@ fn take_fill_flow(inner: &Rc<VaultInner>, id: u64, stage: FillStage) -> Option<F
 }
 
 fn fill_web(inner: &Rc<VaultInner>) -> Option<Retained<AnyObject>> {
-    inner.web.borrow().as_ref().and_then(|web| web.load())
+    inner.web.borrow().as_ref().and_then(Weak::load)
 }
 
 fn committed_fill_origin(inner: &Rc<VaultInner>) -> Option<VaultOrigin> {
@@ -568,7 +568,7 @@ fn clear_fill_flow(inner: &Rc<VaultInner>) {
 fn fill_display_username(username: &str) -> String {
     let display = display_username(username);
     if display.is_empty() {
-        "(no username)".to_string()
+        "(no username)".to_owned()
     } else {
         display
     }
@@ -579,7 +579,7 @@ fn emit_fill_no_match(inner: &Rc<VaultInner>, origin: Option<&VaultOrigin>, reas
         "vaultState",
         json!({
             "action": "fillNoMatch",
-            "origin": origin.map(|origin| origin.canonical()).unwrap_or_default(),
+            "origin": origin.map_or_default(VaultOrigin::canonical),
             "reason": reason,
         }),
     );
@@ -590,7 +590,7 @@ fn emit_fill_failed(inner: &Rc<VaultInner>, origin: Option<&VaultOrigin>, reason
         "vaultState",
         json!({
             "action": "fillFailed",
-            "origin": origin.map(|origin| origin.canonical()).unwrap_or_default(),
+            "origin": origin.map_or_default(VaultOrigin::canonical),
             "reason": reason,
         }),
     );
@@ -601,7 +601,7 @@ fn emit_fill_cancelled(inner: &Rc<VaultInner>, origin: Option<&VaultOrigin>, rea
         "vaultState",
         json!({
             "action": "fillCancelled",
-            "origin": origin.map(|origin| origin.canonical()).unwrap_or_default(),
+            "origin": origin.map_or_default(VaultOrigin::canonical),
             "reason": reason,
         }),
     );
@@ -648,8 +648,8 @@ fn complete_fill_lookup(inner: &Rc<VaultInner>, result: FillLookupResult) {
             return;
         }
         fill.accounts = accounts;
-        fill.stage = FillStage::Confirming;
-    }
+        fill.stage = FillStage::Confirming
+    };
     present_fill_confirmation(inner, result.id);
 }
 
@@ -854,8 +854,8 @@ fn start_owner_auth(inner: &Rc<VaultInner>, id: u64, origin: VaultOrigin, userna
     evaluate_real_owner_auth(inner, id, origin, username, context);
 }
 
-/// Owns the single raw strong LAContext reference an asynchronous
-/// evaluatePolicy reply requires: LocalAuthentication needs the context
+/// Owns the single raw strong `LAContext` reference an asynchronous
+/// evaluatePolicy reply requires: `LocalAuthentication` needs the context
 /// strongly referenced for the whole evaluation. The owner gives the reply
 /// block exactly one reclamation even if a malformed host invoked it twice.
 struct OwnerAuthKeepAlive {
@@ -908,7 +908,7 @@ fn evaluate_real_owner_auth(
     let mtm = MainThreadMarker::new().expect("owner authentication starts on the main thread");
     let inner_bound = Arc::new(MainThreadBound::new(inner.clone(), mtm));
     let reply_origin = origin.clone();
-    let reply_username = username.clone();
+    let reply_username = username;
     let reply = RcBlock::new(move |success: Bool, error: *mut NSError| {
         let outcome = if success.as_bool() {
             OwnerAuthOutcome::Success
@@ -974,8 +974,8 @@ fn owner_auth_finished(
                     return;
                 }
                 fill.stage = FillStage::Retrieving;
-                fill.owner_auth_context = None;
-            }
+                fill.owner_auth_context = None
+            };
             FillRetrievalJob {
                 id,
                 origin,
@@ -1031,7 +1031,7 @@ fn complete_fill_retrieval(inner: &Rc<VaultInner>, result: FillRetrievalResult) 
     // Zeroize it before dispatching that payload to WebKit.
     drop(secret);
     let weak_inner = Rc::downgrade(inner);
-    let outcome_origin = fill.origin.clone();
+    let outcome_origin = fill.origin;
     evaluate_fill_script(&web, &script, move |outcome| {
         if let Some(inner) = weak_inner.upgrade() {
             fill_script_finished(&inner, &outcome_origin, outcome);
@@ -1046,8 +1046,7 @@ fn complete_fill_retrieval(inner: &Rc<VaultInner>, result: FillRetrievalResult) 
 fn fill_username(fill: &FillFlow) -> &str {
     fill.selected
         .and_then(|selected| fill.accounts.get(selected))
-        .map(String::as_str)
-        .unwrap_or("")
+        .map_or("", String::as_str)
 }
 
 #[derive(Serialize)]
@@ -1091,7 +1090,7 @@ fn evaluate_fill_script(
         // main-thread completion callback.
         let text = unsafe { result.as_ref() }
             .and_then(|value| value.downcast_ref::<NSString>())
-            .map(|value| value.to_string());
+            .map(ToString::to_string);
         completion(text);
     });
     // SAFETY: documented WKWebView evaluateJavaScript:completionHandler:. The
@@ -1200,8 +1199,8 @@ fn complete_lookup(inner: &Rc<VaultInner>, result: LookupResult) {
             return;
         }
         pending.update = update;
-        pending.stage = PendingStage::Ready;
-    }
+        pending.stage = PendingStage::Ready
+    };
     schedule_prompt(inner, result.id);
 }
 
@@ -1435,22 +1434,20 @@ fn main_frame_message(message: &WKScriptMessage) -> bool {
     frame.is_main_frame()
 }
 
-fn message_security_origin(
-    message: &WKScriptMessage,
-) -> Result<VaultOrigin, crate::vault::OriginError> {
+fn message_security_origin(message: &WKScriptMessage) -> Result<VaultOrigin, vault::OriginError> {
     // These WebKit-owned fields are the only origin input; message JSON
     // fields are deliberately ignored.
     let Some(frame) = message.frame_info() else {
-        return Err(crate::vault::OriginError::Invalid);
+        return Err(vault::OriginError::Invalid);
     };
     let Some(origin) = frame.security_origin() else {
-        return Err(crate::vault::OriginError::Invalid);
+        return Err(vault::OriginError::Invalid);
     };
     let Some(protocol) = WKSecurityOriginExt::protocol(&*origin) else {
-        return Err(crate::vault::OriginError::Invalid);
+        return Err(vault::OriginError::Invalid);
     };
     let Some(host) = WKSecurityOriginExt::host(&*origin) else {
-        return Err(crate::vault::OriginError::Invalid);
+        return Err(vault::OriginError::Invalid);
     };
     origin_from_security_origin(
         &protocol.to_string(),
@@ -1460,9 +1457,8 @@ fn message_security_origin(
 }
 
 fn command_origin(args: &JsonValue) -> Option<VaultOrigin> {
-    args.get("origin")
-        .and_then(|origin| origin.as_str())
-        .and_then(|origin| origin_from_url(origin).ok())
+    let origin = args.get("origin").and_then(|origin| origin.as_str())?;
+    origin_from_url(origin).ok()
 }
 
 fn never_save_contains(origin: &VaultOrigin) -> bool {
@@ -1476,7 +1472,7 @@ fn forget_never_save(origin: &VaultOrigin) -> Result<bool, String> {
 fn shared_store() -> std::sync::MutexGuard<'static, vault::NeverSaveStore> {
     vault::shared_never_save()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn display_username(username: &str) -> String {
@@ -1605,7 +1601,7 @@ mod tests {
     #[test]
     fn fill_payload_is_json_escaped_inside_the_dispatch_script() {
         let origin = origin_from_url("https://EXAMPLE.com:443/login?x#y").unwrap();
-        let script = build_fill_script(&origin, "user-\u{96ea}", "p\"\\\npass".as_bytes())
+        let script = build_fill_script(&origin, "user-\u{96ea}", b"p\"\\\npass")
             .expect("valid UTF-8 credentials produce one payload script");
         assert!(script.contains("window.__mybroVaultFill"));
         let start = script.find("fill(").map(|index| index + "fill(".len());
@@ -1615,9 +1611,9 @@ mod tests {
             .and_then(|(start, end)| script.get(start..end))
             .and_then(|payload| serde_json::from_str::<serde_json::Value>(payload).ok())
             .expect("the embedded fill argument remains exactly one JSON object");
-        assert!(payload["origin"] == "https://example.com");
-        assert!(payload["username"] == "user-\u{96ea}");
-        assert!(payload["password"] == "p\"\\\npass");
+        assert_eq!(payload["origin"], "https://example.com");
+        assert_eq!(payload["username"], "user-\u{96ea}");
+        assert_eq!(payload["password"], "p\"\\\npass");
     }
 
     #[test]

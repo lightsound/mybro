@@ -94,7 +94,7 @@ thread_local! {
     static WORKER_RESPONSIVENESS: RefCell<HashMap<usize, WorkerResponsiveness>> = RefCell::new(HashMap::new());
     static WORKER_PING_COUNTER: RefCell<u64> = const { RefCell::new(0) };
     /// Last full-context recovery reload per extension. The reload is the
-    /// destructive last resort recorded at POST_KILL_VERIFY_NS, so this
+    /// destructive last resort recorded at `POST_KILL_VERIFY_NS`, so this
     /// cooldown is part of the safety contract rather than a retry policy.
     static LAST_FULL_RECOVERY_RELOAD: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::new());
 }
@@ -261,7 +261,7 @@ fn engage_worker_probe(extension_id: &str, key: usize, reason: &str) {
         ));
     }
     let extension_for_timer = extension_id.to_owned();
-    let token_for_timer = token.clone();
+    let token_for_timer = token;
     let _ = dispatch2::DispatchQueue::main().after(
         dispatch2::DispatchTime::NOW.time(WORKER_PING_DEADLINE_NS),
         move || worker_ping_deadline(&extension_for_timer, key, &token_for_timer),
@@ -399,7 +399,7 @@ pub(super) fn push_worker_event(extension_id: &str, event: &str, args: serde_jso
     false
 }
 
-/// Fixture-only unchecked variant of push_worker_event. Production pushes
+/// Fixture-only unchecked variant of `push_worker_event`. Production pushes
 /// are listener-gated so unrelated extensions are never woken for events they
 /// cannot consume; the probe's wedge control is browser-owned test equipment
 /// whose listener is registered through the shim's generic event surface,
@@ -683,7 +683,7 @@ fn verify_post_kill_restart(extension_id: &str, zombie_key: Option<usize>, start
         let result = {
             let _lifecycle = super::LIFECYCLE_LOCK
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             super::context_lifecycle::reload_extension_for_recovery(&extension_id)
         };
         match result {
@@ -998,24 +998,21 @@ pub(super) fn connect(
     // as an authoritative absence. Once THIS channel's report exists it is
     // authoritative for this generation.
     let worker_expected = !opener_is_worker
-        && match worker_key {
-            Some(key) => {
-                if native_channel::channel_listeners_settled(key) {
-                    channel_listening(key, receiver_event)
-                } else {
-                    log_port(&format!(
-                        "connect ext={extension_id}: worker listener report unknown key={key}, treating as wake candidate"
-                    ));
-                    super::has_background_content(extension_id)
-                }
+        && if let Some(key) = worker_key {
+            if native_channel::channel_listeners_settled(key) {
+                channel_listening(key, receiver_event)
+            } else {
+                log_port(&format!(
+                    "connect ext={extension_id}: worker listener report unknown key={key}, treating as wake candidate"
+                ));
+                super::has_background_content(extension_id)
             }
-            None => {
-                let worker_report =
-                    WORKER_LISTENERS.with(|slot| slot.borrow().get(extension_id).cloned());
-                match worker_report {
-                    Some(events) => events.contains(receiver_event),
-                    None => super::has_background_content(extension_id),
-                }
+        } else {
+            let worker_report =
+                WORKER_LISTENERS.with(|slot| slot.borrow().get(extension_id).cloned());
+            match worker_report {
+                Some(events) => events.contains(receiver_event),
+                None => super::has_background_content(extension_id),
             }
         };
 
@@ -1062,7 +1059,7 @@ pub(super) fn connect(
     }
 
     let mut delivered = HashSet::new();
-    for key in receivers.iter() {
+    for key in &receivers {
         if send_envelope(*key, envelope.clone()) {
             delivered.insert(*key);
         }
@@ -1074,7 +1071,7 @@ pub(super) fn connect(
             // The channel vanished between the scan and the send. Keep the
             // connect ordered behind recovery exactly as if it had been found
             // unproven in the scan.
-            enqueue_worker_event(extension_id, envelope.clone());
+            enqueue_worker_event(extension_id, envelope);
             PENDING_WORKER_PORTS.with(|slot| {
                 slot.borrow_mut()
                     .entry(extension_id.to_owned())
@@ -1148,7 +1145,7 @@ pub(super) fn port_message(
     }
 }
 
-/// A context's own disconnect(): opener loss ends the port for every
+/// A context's own `disconnect()`: opener loss ends the port for every
 /// receiver; receiver loss ends it for the opener only once the last
 /// receiver is gone — Chrome's teardown shape.
 pub(super) fn port_disconnect(port_id: &str, initiated_by: usize) {
@@ -1165,7 +1162,7 @@ pub(super) fn port_disconnect(port_id: &str, initiated_by: usize) {
             slot.borrow_mut().remove(port_id);
         });
         let envelope = disconnect_envelope(port_id);
-        for receiver in receivers.iter() {
+        for receiver in &receivers {
             send_envelope(*receiver, envelope.clone());
         }
         return;

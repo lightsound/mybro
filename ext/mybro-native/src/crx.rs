@@ -19,21 +19,21 @@
 use std::fs;
 use std::path::Path;
 
-use rsa::pkcs8::DecodePublicKey;
-use rsa::traits::PublicKeyParts;
+use rsa::pkcs8::DecodePublicKey as _;
+use rsa::traits::PublicKeyParts as _;
 use rsa::{Pkcs1v15Sign, RsaPublicKey};
-use sha2::{Digest, Sha256};
+use sha2::{Digest as _, Sha256};
 
 use crate::ext_package::{self, Extraction};
 
 /// The signed CRX input is bounded before it is parsed; the caps are
 /// generous against real store packages (Bitwarden 2026.11.2 ships a 35 MB
 /// CRX unpacking to 119 MB) while still bounding decompression work.
-pub const MAX_CRX_BYTES: u64 = 256 << 20;
-pub const MAX_CRX_WRITTEN: u64 = 256 << 20;
+pub(crate) const MAX_CRX_BYTES: u64 = 256 << 20;
+pub(crate) const MAX_CRX_WRITTEN: u64 = 256 << 20;
 const MAX_HEADER_BYTES: usize = 1 << 20;
 
-pub type Result<T> = std::result::Result<T, String>;
+pub(crate) type Result<T> = std::result::Result<T, String>;
 
 fn refuse<T>(why: impl Into<String>) -> Result<T> {
     Err(why.into())
@@ -41,7 +41,7 @@ fn refuse<T>(why: impl Into<String>) -> Result<T> {
 
 /// The verified facts of a CRX3 file. `zip_offset` indexes the input bytes.
 #[derive(Clone, Debug)]
-pub struct VerifiedCrx {
+pub(crate) struct VerifiedCrx {
     /// The Chrome extension id, 32 letters a–p.
     pub extension_id: String,
     /// SHA-256 of the zip payload — the publisher-signed bytes consent binds.
@@ -118,7 +118,7 @@ fn length_delimited_fields(buf: &[u8]) -> Result<Vec<(u64, &[u8])>> {
 
 /// The Chrome extension id of a public key: the first sixteen bytes of its
 /// SHA-256, each nibble rendered as a letter a–p.
-pub fn extension_id_of_key(public_key: &[u8]) -> String {
+pub(crate) fn extension_id_of_key(public_key: &[u8]) -> String {
     let hash = Sha256::digest(public_key);
     let mut id = String::with_capacity(32);
     for byte in &hash[..16] {
@@ -154,8 +154,9 @@ fn emit_field(number: u64, value: &[u8], out: &mut Vec<u8>) {
 /// verification path, which requires real signatures. The publisher key is
 /// generated per probe package and thrown away; nothing about this makes
 /// verification weaker, it only produces files the verifier accepts.
+#[must_use]
 pub fn pack_crx(zip: &[u8], private_key: &rsa::RsaPrivateKey) -> Vec<u8> {
-    use rsa::pkcs8::EncodePublicKey;
+    use rsa::pkcs8::EncodePublicKey as _;
     let public_der = private_key
         .to_public_key()
         .to_public_key_der()
@@ -194,7 +195,7 @@ pub fn pack_crx(zip: &[u8], private_key: &rsa::RsaPrivateKey) -> Vec<u8> {
 /// without a signed-data claim, and any package whose RSA proofs all fail
 /// either signature verification or the id binding. ECDSA proofs are
 /// tolerated but never relied on.
-pub fn verify(bytes: &[u8]) -> Result<VerifiedCrx> {
+pub(crate) fn verify(bytes: &[u8]) -> Result<VerifiedCrx> {
     if bytes.len() as u64 > MAX_CRX_BYTES {
         return refuse("the CRX package is larger than 256 MB");
     }
@@ -325,14 +326,14 @@ fn hex(bytes: &[u8]) -> String {
 /// normalizes and prepares between extraction and sealing, so it uses
 /// `extract_verified_crx` directly.
 #[cfg(test)]
-pub fn unpack_crx(bytes: &[u8], dest: &Path) -> Result<(VerifiedCrx, Extraction)> {
+pub(crate) fn unpack_crx(bytes: &[u8], dest: &Path) -> Result<(VerifiedCrx, Extraction)> {
     let parent = dest.parent().ok_or("no parent directory")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let temp = parent.join(ext_package::temporary_name());
     let done = extract_verified_crx(bytes, &temp)
         .and_then(|outcome| ext_package::seal_and_place(&temp, dest).map(|()| outcome));
     if done.is_err() {
-        ext_package::remove_tree(&temp).ok();
+        let _ = ext_package::remove_tree(&temp);
     }
     done
 }
@@ -341,7 +342,7 @@ pub fn unpack_crx(bytes: &[u8], dest: &Path) -> Result<(VerifiedCrx, Extraction)
 /// sealing or moving it: the chrome-compat staging flow normalizes and
 /// validates the tree before `ext_package::seal_and_place` finishes it.
 /// `temp` must not exist yet; on error the partial tree is removed.
-pub fn extract_verified_crx(bytes: &[u8], temp: &Path) -> Result<(VerifiedCrx, Extraction)> {
+pub(crate) fn extract_verified_crx(bytes: &[u8], temp: &Path) -> Result<(VerifiedCrx, Extraction)> {
     let verified = verify(bytes)?;
     let zip = &bytes[verified.zip_offset..];
     let outcome = ext_package::extract_with(zip, temp, MAX_CRX_WRITTEN, true)
@@ -349,7 +350,7 @@ pub fn extract_verified_crx(bytes: &[u8], temp: &Path) -> Result<(VerifiedCrx, E
     match outcome {
         Ok(report) => Ok((verified, report)),
         Err(error) => {
-            ext_package::remove_tree(temp).ok();
+            let _ = ext_package::remove_tree(temp);
             Err(error)
         }
     }
@@ -359,7 +360,7 @@ pub fn extract_verified_crx(bytes: &[u8], temp: &Path) -> Result<(VerifiedCrx, E
 mod tests {
     use super::*;
     use rsa::RsaPrivateKey;
-    use std::io::{Cursor, Write};
+    use std::io::{Cursor, Write as _};
     use zip::write::{SimpleFileOptions, ZipWriter};
 
     fn zip_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {

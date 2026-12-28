@@ -6,7 +6,7 @@
 use std::{
     collections::{HashSet, VecDeque},
     fs,
-    io::Write,
+    io::Write as _,
     net::IpAddr,
     path::PathBuf,
     sync::{Mutex, OnceLock},
@@ -15,7 +15,7 @@ use std::{
 
 use core_foundation::{
     array::CFArray,
-    base::{CFType, TCFType},
+    base::{CFType, TCFType as _},
     boolean::CFBoolean,
     data::CFData,
     dictionary::CFDictionary,
@@ -29,7 +29,12 @@ use core_foundation_sys::{
 };
 use security_framework_sys::{
     base::{errSecDuplicateItem, errSecItemNotFound, errSecSuccess},
-    item::*,
+    item::{
+        kSecAttrAccount, kSecAttrAuthenticationType, kSecAttrLabel, kSecAttrPath, kSecAttrPort,
+        kSecAttrProtocol, kSecAttrSecurityDomain, kSecAttrServer, kSecClass,
+        kSecClassInternetPassword, kSecMatchLimit, kSecMatchLimitAll, kSecReturnAttributes,
+        kSecReturnData, kSecValueData,
+    },
     keychain_item::{SecItemAdd, SecItemCopyMatching, SecItemDelete, SecItemUpdate},
 };
 use serde_json::json;
@@ -45,9 +50,9 @@ unsafe extern "C" {
     static kSecAttrAuthenticationTypeHTMLForm: CFStringRef;
 }
 
-pub const MAX_USERNAME_CHARS: usize = 512;
-pub const MAX_PASSWORD_CHARS: usize = 1024;
-pub const PENDING_TTL: Duration = Duration::from_secs(5 * 60);
+pub(crate) const MAX_USERNAME_CHARS: usize = 512;
+pub(crate) const MAX_PASSWORD_CHARS: usize = 1024;
+pub(crate) const PENDING_TTL: Duration = Duration::from_mins(5);
 
 /// The internet-password security domain is mybro's schema namespace. It is
 /// part of the keychain item identity, which keeps the vault from updating or
@@ -64,20 +69,20 @@ const NEVER_SAVE_DIR: &str = "password-vault";
 const NEVER_SAVE_FILE: &str = "never-save.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum VaultScheme {
+pub(crate) enum VaultScheme {
     Http,
     Https,
 }
 
 impl VaultScheme {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Http => "http",
             Self::Https => "https",
         }
     }
 
-    fn default_port(self) -> u16 {
+    const fn default_port(self) -> u16 {
         match self {
             Self::Http => 80,
             Self::Https => 443,
@@ -93,7 +98,7 @@ impl VaultScheme {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct VaultOrigin {
+pub(crate) struct VaultOrigin {
     scheme: VaultScheme,
     /// Canonical host text as it appears in an origin. IPv6 keeps brackets.
     host: String,
@@ -103,11 +108,11 @@ pub struct VaultOrigin {
 }
 
 impl VaultOrigin {
-    pub fn canonical(&self) -> &str {
+    pub(crate) fn canonical(&self) -> &str {
         &self.canonical
     }
 
-    pub fn scheme(&self) -> VaultScheme {
+    pub(crate) const fn scheme(&self) -> VaultScheme {
         self.scheme
     }
 
@@ -123,7 +128,7 @@ impl VaultOrigin {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OriginError {
+pub(crate) enum OriginError {
     Invalid,
     UnsupportedScheme,
     InsecureHttp,
@@ -133,7 +138,7 @@ pub enum OriginError {
 /// lowercase scheme/host, IDNA through the URL parser, trailing root dots
 /// removed, default port implicit in display, and userinfo/path/query/fragment
 /// discarded. HTTP is accepted only for loopback development origins.
-pub fn origin_from_url(input: &str) -> Result<VaultOrigin, OriginError> {
+pub(crate) fn origin_from_url(input: &str) -> Result<VaultOrigin, OriginError> {
     if input.is_empty()
         || input.len() > 2048
         || input.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -166,9 +171,9 @@ pub fn origin_from_url(input: &str) -> Result<VaultOrigin, OriginError> {
     })
 }
 
-/// Canonicalizes the trusted fields of WebKit's public WKSecurityOrigin. The
+/// Canonicalizes the trusted fields of WebKit's public `WKSecurityOrigin`. The
 /// message body is never an input to this identity.
-pub fn origin_from_security_origin(
+pub(crate) fn origin_from_security_origin(
     protocol: &str,
     host: &str,
     port: isize,
@@ -235,21 +240,21 @@ fn loopback_host(host: &str) -> bool {
 
 /// Field shape accepted for a capture. Lengths are Unicode scalar counts, not
 /// bytes, matching the user-facing bound rather than a storage encoding detail.
-pub fn valid_capture_fields(username: &str, password: &str) -> bool {
+pub(crate) fn valid_capture_fields(username: &str, password: &str) -> bool {
     !password.is_empty()
         && username.chars().count() <= MAX_USERNAME_CHARS
         && password.chars().count() <= MAX_PASSWORD_CHARS
 }
 
 /// A small sliding-window admission limiter for forged/malformed vault posts.
-pub struct RateLimiter {
+pub(crate) struct RateLimiter {
     limit: usize,
     window: Duration,
     recent: VecDeque<Instant>,
 }
 
 impl RateLimiter {
-    pub fn new(limit: usize, window: Duration) -> Self {
+    pub(crate) const fn new(limit: usize, window: Duration) -> Self {
         Self {
             limit,
             window,
@@ -257,7 +262,7 @@ impl RateLimiter {
         }
     }
 
-    pub fn admit_at(&mut self, now: Instant) -> bool {
+    pub(crate) fn admit_at(&mut self, now: Instant) -> bool {
         while self
             .recent
             .front()
@@ -273,24 +278,24 @@ impl RateLimiter {
     }
 }
 
-pub fn pending_expired(created: Instant, now: Instant) -> bool {
+pub(crate) fn pending_expired(created: Instant, now: Instant) -> bool {
     now.duration_since(created) >= PENDING_TTL
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeychainError {
+pub(crate) struct KeychainError {
     pub status: OSStatus,
 }
 
 impl KeychainError {
-    fn new(status: OSStatus) -> Self {
+    const fn new(status: OSStatus) -> Self {
         Self { status }
     }
 }
 
-pub type KeychainResult<T> = Result<T, KeychainError>;
+pub(crate) type KeychainResult<T> = Result<T, KeychainError>;
 
-fn check(status: OSStatus) -> KeychainResult<()> {
+const fn check(status: OSStatus) -> KeychainResult<()> {
     if status == errSecSuccess {
         Ok(())
     } else {
@@ -298,7 +303,7 @@ fn check(status: OSStatus) -> KeychainResult<()> {
     }
 }
 
-/// The Security.framework CFString constants this module uses as SecItem
+/// The Security.framework `CFString` constants this module uses as `SecItem`
 /// query keys and values. A closed type keeps every unsafe extern-static
 /// read behind this one conversion.
 #[derive(Clone, Copy)]
@@ -412,9 +417,9 @@ fn dictionary(pairs: &[QueryPair]) -> CFDictionary<CFString, CFType> {
     CFDictionary::from_CFType_pairs(pairs)
 }
 
-/// The outcome of one synchronous SecItemCopyMatching call: the raw status
+/// The outcome of one synchronous `SecItemCopyMatching` call: the raw status
 /// and, when the API returned an object, that create-rule result already
-/// owned as a CFType.
+/// owned as a `CFType`.
 struct CopyMatchOutcome {
     status: OSStatus,
     result: Option<CFType>,
@@ -424,7 +429,7 @@ fn copy_matching(query: &CFDictionary<CFString, CFType>) -> CopyMatchOutcome {
     let mut result: CFTypeRef = std::ptr::null();
     // SAFETY: `query` is a live query dictionary for this synchronous call
     // and `result` is a valid out-pointer.
-    let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut result) };
+    let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &raw mut result) };
     // SAFETY: a non-null result is a create-rule object owned by this call;
     // it is consumed exactly once into CFType here.
     let result = unsafe { (!result.is_null()).then(|| CFType::wrap_under_create_rule(result)) };
@@ -433,7 +438,7 @@ fn copy_matching(query: &CFDictionary<CFString, CFType>) -> CopyMatchOutcome {
 
 /// Whether an exact identity exists, using an attributes-only metadata read.
 /// No password bytes are requested here.
-pub fn keychain_item_exists(origin: &VaultOrigin, username: &str) -> KeychainResult<bool> {
+pub(crate) fn keychain_item_exists(origin: &VaultOrigin, username: &str) -> KeychainResult<bool> {
     let mut pairs = base_query(origin, username);
     pairs.push((SecConstant::ReturnAttributes.cf_string(), bool_value(true)));
     let outcome = copy_matching(&dictionary(&pairs));
@@ -447,7 +452,7 @@ pub fn keychain_item_exists(origin: &VaultOrigin, username: &str) -> KeychainRes
 /// Reads the exact item's password bytes. Callers use this only after the
 /// metadata-first existence probe or when a same-password comparison is
 /// explicitly required; the bytes are zeroized on drop.
-pub fn keychain_read_password(
+pub(crate) fn keychain_read_password(
     origin: &VaultOrigin,
     username: &str,
 ) -> KeychainResult<Option<Zeroizing<Vec<u8>>>> {
@@ -461,10 +466,7 @@ pub fn keychain_read_password(
         return Ok(None);
     }
     check(outcome.status)?;
-    let Some(data) = outcome
-        .result
-        .and_then(|result| result.downcast_into::<CFData>())
-    else {
+    let Some(data) = outcome.result.and_then(CFType::downcast_into::<CFData>) else {
         return Err(KeychainError::new(
             security_framework_sys::base::errSecParam,
         ));
@@ -475,7 +477,7 @@ pub fn keychain_read_password(
 /// Creates or updates the one item identified by exact origin+username. The
 /// only item value is the password; metadata is namespaced by the vault's
 /// security domain and never carries secret material.
-pub fn keychain_write_password(
+pub(crate) fn keychain_write_password(
     origin: &VaultOrigin,
     username: &str,
     password: &[u8],
@@ -500,7 +502,10 @@ pub fn keychain_write_password(
 
 /// Deletes exactly one vault item. Missing items are a successful no-op so
 /// cleanup can be idempotent without first reading secrets.
-pub fn keychain_delete_password(origin: &VaultOrigin, username: &str) -> KeychainResult<bool> {
+pub(crate) fn keychain_delete_password(
+    origin: &VaultOrigin,
+    username: &str,
+) -> KeychainResult<bool> {
     let query = dictionary(&base_query(origin, username));
     let status = unsafe { SecItemDelete(query.as_concrete_TypeRef()) };
     if status == errSecItemNotFound {
@@ -511,7 +516,7 @@ pub fn keychain_delete_password(origin: &VaultOrigin, username: &str) -> Keychai
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VaultItemMetadata {
+pub(crate) struct VaultItemMetadata {
     pub server: String,
     pub security_domain: String,
     pub account: String,
@@ -591,7 +596,7 @@ fn parse_attribute_dict(raw: CFTypeRef) -> Option<VaultItemMetadata> {
 
 /// Attributes-only scan of mybro's internet-password namespace. It never
 /// requests item data; metadata is used for counts and exact cleanup only.
-pub fn keychain_scan_metadata() -> KeychainResult<Vec<VaultItemMetadata>> {
+pub(crate) fn keychain_scan_metadata() -> KeychainResult<Vec<VaultItemMetadata>> {
     let pairs = vec![
         (
             SecConstant::Class.cf_string(),
@@ -628,14 +633,14 @@ pub fn keychain_scan_metadata() -> KeychainResult<Vec<VaultItemMetadata>> {
     Ok(items)
 }
 
-pub fn keychain_count_for_origin(origin: &VaultOrigin) -> KeychainResult<usize> {
+pub(crate) fn keychain_count_for_origin(origin: &VaultOrigin) -> KeychainResult<usize> {
     Ok(keychain_scan_metadata()?
         .iter()
         .filter(|item| item.matches_origin(origin))
         .count())
 }
 
-pub fn keychain_accounts_for_origin(origin: &VaultOrigin) -> KeychainResult<Vec<String>> {
+pub(crate) fn keychain_accounts_for_origin(origin: &VaultOrigin) -> KeychainResult<Vec<String>> {
     let mut accounts: Vec<String> = keychain_scan_metadata()?
         .into_iter()
         .filter(|item| item.matches_origin(origin))
@@ -649,13 +654,13 @@ pub fn keychain_accounts_for_origin(origin: &VaultOrigin) -> KeychainResult<Vec<
 /// The never-save list is non-secret metadata. It lives in a small
 /// native-managed JSON file below NSH's per-app data directory, not in NSH
 /// Storage, and contains canonical exact origins only.
-pub struct NeverSaveStore {
+pub(crate) struct NeverSaveStore {
     path: Option<PathBuf>,
     origins: HashSet<String>,
 }
 
 impl NeverSaveStore {
-    pub fn load(path: Option<PathBuf>) -> Self {
+    pub(crate) fn load(path: Option<PathBuf>) -> Self {
         let mut origins = HashSet::new();
         if let Some(path) = &path
             && let Ok(bytes) = fs::read(path)
@@ -673,11 +678,11 @@ impl NeverSaveStore {
         Self { path, origins }
     }
 
-    pub fn contains(&self, origin: &VaultOrigin) -> bool {
+    pub(crate) fn contains(&self, origin: &VaultOrigin) -> bool {
         self.origins.contains(origin.canonical())
     }
 
-    pub fn insert(&mut self, origin: &VaultOrigin) -> Result<bool, String> {
+    pub(crate) fn insert(&mut self, origin: &VaultOrigin) -> Result<bool, String> {
         let inserted = self.origins.insert(origin.canonical().to_owned());
         if inserted {
             self.persist()?;
@@ -685,7 +690,7 @@ impl NeverSaveStore {
         Ok(inserted)
     }
 
-    pub fn remove(&mut self, origin: &VaultOrigin) -> Result<bool, String> {
+    pub(crate) fn remove(&mut self, origin: &VaultOrigin) -> Result<bool, String> {
         let removed = self.origins.remove(origin.canonical());
         if removed {
             self.persist()?;
@@ -724,14 +729,14 @@ impl NeverSaveStore {
                 .map_err(|error| format!("open never-save temporary file: {error}"))?;
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
+                use std::os::unix::fs::PermissionsExt as _;
                 let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
             }
             file.write_all(&bytes)
                 .map_err(|error| format!("write never-save metadata: {error}"))?;
             file.sync_all()
-                .map_err(|error| format!("sync never-save metadata: {error}"))?;
-        }
+                .map_err(|error| format!("sync never-save metadata: {error}"))?
+        };
         fs::rename(&temporary, path)
             .map_err(|error| format!("replace never-save metadata: {error}"))?;
         Ok(())
@@ -744,7 +749,7 @@ fn default_never_save_path() -> Option<PathBuf> {
 
 static SHARED_NEVER_SAVE: OnceLock<Mutex<NeverSaveStore>> = OnceLock::new();
 
-pub fn shared_never_save() -> &'static Mutex<NeverSaveStore> {
+pub(crate) fn shared_never_save() -> &'static Mutex<NeverSaveStore> {
     SHARED_NEVER_SAVE.get_or_init(|| Mutex::new(NeverSaveStore::load(default_never_save_path())))
 }
 
@@ -792,25 +797,25 @@ mod tests {
             canonical("https://bücher.example/"),
             "https://xn--bcher-kva.example"
         );
-        assert!(origin_from_url("https://sub.example.com/").is_ok());
+        origin_from_url("https://sub.example.com/").unwrap();
         assert_ne!(
             canonical("https://sub.example.com/"),
             canonical("https://example.com/")
         );
-        assert!(origin_from_url("file:///tmp/login").is_err());
-        assert!(origin_from_url("ftp://example.com/").is_err());
-        assert!(origin_from_url("https://example.com../").is_err());
+        origin_from_url("file:///tmp/login").unwrap_err();
+        origin_from_url("ftp://example.com/").unwrap_err();
+        origin_from_url("https://example.com../").unwrap_err();
     }
 
     #[test]
     fn http_is_loopback_only() {
-        assert!(origin_from_url("http://example.com/").is_err());
-        assert!(origin_from_url("http://localhost/").is_ok());
-        assert!(origin_from_url("http://test.localhost:18080/").is_ok());
-        assert!(origin_from_url("http://127.0.0.1/").is_ok());
-        assert!(origin_from_url("http://[::1]/").is_ok());
+        origin_from_url("http://example.com/").unwrap_err();
+        origin_from_url("http://localhost/").unwrap();
+        origin_from_url("http://test.localhost:18080/").unwrap();
+        origin_from_url("http://127.0.0.1/").unwrap();
+        origin_from_url("http://[::1]/").unwrap();
         assert_eq!(canonical("http://2130706433/"), "http://127.0.0.1");
-        assert!(origin_from_url("http://10.0.0.8/").is_err());
+        origin_from_url("http://10.0.0.8/").unwrap_err();
     }
 
     #[test]
@@ -819,9 +824,9 @@ mod tests {
         assert_eq!(origin.canonical(), "https://example.com");
         let ipv6 = origin_from_security_origin("https", "::1", 8443).expect("ipv6");
         assert_eq!(ipv6.canonical(), "https://[::1]:8443");
-        assert!(origin_from_security_origin("http", "example.com", 80).is_err());
-        assert!(origin_from_security_origin("https", "", 443).is_err());
-        assert!(origin_from_security_origin("https", "example.com", 70000).is_err());
+        origin_from_security_origin("http", "example.com", 80).unwrap_err();
+        origin_from_security_origin("https", "", 443).unwrap_err();
+        origin_from_security_origin("https", "example.com", 70000).unwrap_err();
     }
 
     #[test]
@@ -856,7 +861,9 @@ mod tests {
         let start = Instant::now();
         assert!(!pending_expired(
             start,
-            start + PENDING_TTL - Duration::from_millis(1)
+            (start + PENDING_TTL)
+                .checked_sub(Duration::from_millis(1))
+                .unwrap()
         ));
         assert!(pending_expired(start, start + PENDING_TTL));
     }
@@ -882,12 +889,12 @@ mod tests {
         assert!(!text.contains("password"));
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::fs::PermissionsExt as _;
             assert_eq!(
                 fs::metadata(&path).expect("metadata").permissions().mode() & 0o777,
                 0o600
-            );
-        }
+            )
+        };
         let mut loaded = NeverSaveStore::load(Some(path.clone()));
         assert!(loaded.contains(&origin));
         assert!(loaded.remove(&origin).expect("remove"));
@@ -907,7 +914,7 @@ mod tests {
     /// signing context; the fixture is an obviously fake reserved-name origin
     /// and is deleted before and after the roundtrip, including panic paths.
     #[test]
-    #[ignore]
+    #[ignore = "needs the host's real login keychain"]
     fn keychain_fixture_roundtrip() {
         use super::{
             VaultOrigin, keychain_count_for_origin, keychain_delete_password,

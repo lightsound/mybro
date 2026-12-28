@@ -1,4 +1,4 @@
-//! WKWebView `interactionState` capture and restoration.
+//! `WKWebView` `interactionState` capture and restoration.
 //!
 //! The archived session-state object is opaque to the browser. It can contain
 //! page interaction data such as form contents, so this module keeps only the
@@ -240,13 +240,13 @@ pub(super) fn discard_interaction_state(key: Option<&str>) {
 /// silent no-ops because shell/native key correlation is part of the privacy
 /// boundary.
 #[module]
-pub struct InteractionStates;
+pub(crate) struct InteractionStates;
 
 #[module]
 impl InteractionStates {
     /// Discards the named states. Missing names are successful no-ops so
     /// deletion remains idempotent across close/reopen races.
-    pub async fn discard(keys: Vec<String>) -> Result<(), String> {
+    pub(crate) async fn discard(keys: Vec<String>) -> Result<(), String> {
         for key in &keys {
             validate_interaction_state_key(key)?;
         }
@@ -257,7 +257,7 @@ impl InteractionStates {
     /// Clears every retained interaction state. This is the native half of
     /// the browser's Clear History action; live webviews keep their own
     /// WebKit-owned back-forward lists, which are not affected.
-    pub async fn clear() -> Result<(), String> {
+    pub(crate) async fn clear() -> Result<(), String> {
         clear_states();
         Ok(())
     }
@@ -265,9 +265,9 @@ impl InteractionStates {
     /// Real-harness fixture hook: seeds the fixed invalid byte string whose
     /// text appears below, never caller-controlled state bytes, so the
     /// corrupt-state URL fallback can be measured end to end. The hook exists
-    /// only in debug builds with MYBRO_WEBVIEW_TEST_INTERACTION_STATE=1;
+    /// only in debug builds with `MYBRO_WEBVIEW_TEST_INTERACTION_STATE=1`;
     /// production and ordinary runs reject it.
-    pub async fn test_seed_invalid(key: String) -> Result<(), String> {
+    pub(crate) async fn test_seed_invalid(key: String) -> Result<(), String> {
         let enabled = cfg!(debug_assertions)
             && std::env::var_os("MYBRO_WEBVIEW_TEST_INTERACTION_STATE").is_some();
         if !enabled {
@@ -290,9 +290,9 @@ mod tests {
 
     #[test]
     fn key_validation_accepts_only_tab_id_shapes() {
-        assert!(validate_interaction_state_key("mk2v3x9-1").is_ok());
-        assert!(validate_interaction_state_key("ABCabc123-99").is_ok());
-        assert!(validate_interaction_state_key(&"a".repeat(64)).is_ok());
+        validate_interaction_state_key("mk2v3x9-1").unwrap();
+        validate_interaction_state_key("ABCabc123-99").unwrap();
+        validate_interaction_state_key(&"a".repeat(64)).unwrap();
         for bad in [
             "", "../etc", "a/b", "a\\b", "a.b", "a b", "a\0b", "..", "münchen",
         ] {

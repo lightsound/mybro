@@ -21,7 +21,6 @@ use std::thread::LocalKey;
 
 use std::{
     cell::RefCell,
-    future::Future,
     pin::Pin,
     sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll, Waker},
@@ -32,9 +31,11 @@ use nsh_core::prelude::module;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_foundation::{NSError, NSString};
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest as _, Sha256};
 
-use super::webkit_types::{WKContentRuleList, WKContentRuleListStore, WKContentRuleListStoreExt};
+use super::webkit_types::{
+    WKContentRuleList, WKContentRuleListStore, WKContentRuleListStoreExt as _,
+};
 use super::{filter_convert, webkit};
 
 const RULES_JSON: &str = include_str!("../../content-blocking-rules.json");
@@ -55,7 +56,7 @@ struct SendableContentRuleList {
 }
 
 impl SendableContentRuleList {
-    fn new(list: Retained<WKContentRuleList>) -> Self {
+    const fn new(list: Retained<WKContentRuleList>) -> Self {
         Self { list }
     }
 
@@ -92,7 +93,7 @@ struct Layer {
 
 impl Layer {
     const fn new() -> Self {
-        Layer {
+        Self {
             prepared: Prepared::Idle,
             identifier: None,
             fallback: None,
@@ -113,10 +114,10 @@ fn bundled_ruleset_identifier() -> String {
 }
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf29ce484222325_u64;
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for byte in bytes {
         hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     hash
 }
@@ -508,7 +509,7 @@ pub(crate) fn activate_downloaded(json: String, fingerprint: String) -> Activati
 /// a write-then-rename pair inside the target directory, so a reader never
 /// observes a partial file.
 #[module]
-pub struct ContentBlocking;
+pub(crate) struct ContentBlocking;
 
 /// Filter source lists are small text files; the declared source is under
 /// 2 MiB and anything beyond this cannot be legitimate input.
@@ -581,7 +582,7 @@ impl ContentBlocking {
     /// Writes a downloaded filter-list source into the cache, returning its
     /// sha256 hex. The write is content-addressed (`sources/<sha>.txt`) and
     /// atomic; an identical re-download is a no-op.
-    pub async fn write_source(cache_dir: String, text: String) -> Result<String, String> {
+    pub(crate) async fn write_source(cache_dir: String, text: String) -> Result<String, String> {
         validate_cache_dir(&cache_dir)?;
         if text.len() > MAX_SOURCE_BYTES {
             return Err(format!("source too large: {} bytes", text.len()));
@@ -604,7 +605,10 @@ impl ContentBlocking {
     /// resolves with the conversion statistics as a JSON string. Rejects on
     /// malformed input or filesystem failure; nothing outside the cache
     /// directory is touched.
-    pub async fn convert_file(cache_dir: String, source_sha256: String) -> Result<String, String> {
+    pub(crate) async fn convert_file(
+        cache_dir: String,
+        source_sha256: String,
+    ) -> Result<String, String> {
         convert_file_impl(&cache_dir, &source_sha256)
     }
 
@@ -614,7 +618,7 @@ impl ContentBlocking {
     /// compiling wrong rules. Resolves false when WebKit rejected the
     /// ruleset; the previously active downloaded ruleset stays in effect in
     /// that case.
-    pub async fn activate(
+    pub(crate) async fn activate(
         cache_dir: String,
         fingerprint: String,
         rules_sha256: String,
@@ -641,12 +645,11 @@ impl ContentBlocking {
     /// Reads the active-ruleset metadata JSON, or null when no update ever
     /// completed. Corruption is TypeScript's concern: this only bounds the
     /// read and returns the raw text.
-    pub async fn read_metadata(cache_dir: String) -> Result<Option<String>, String> {
+    pub(crate) async fn read_metadata(cache_dir: String) -> Result<Option<String>, String> {
         validate_cache_dir(&cache_dir)?;
         let path = format!("{cache_dir}/active.json");
-        let metadata = match std::fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(_) => return Ok(None),
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            return Ok(None);
         };
         if !metadata.is_file() || metadata.len() > MAX_METADATA_BYTES {
             return Ok(None);
@@ -660,7 +663,7 @@ impl ContentBlocking {
     /// Atomically writes the active-ruleset metadata JSON. This is the commit
     /// point of an update: only after it lands does a later launch activate
     /// the new ruleset.
-    pub async fn write_metadata(cache_dir: String, json: String) -> Result<(), String> {
+    pub(crate) async fn write_metadata(cache_dir: String, json: String) -> Result<(), String> {
         validate_cache_dir(&cache_dir)?;
         if json.len() as u64 > MAX_METADATA_BYTES || !json.starts_with('{') {
             return Err("invalid metadata".to_owned());
@@ -674,7 +677,7 @@ impl ContentBlocking {
     /// (`.tmp`), superseded sources and superseded rulesets. The two keep
     /// names are validated as plain file names so nothing outside the cache
     /// layout is ever touched.
-    pub async fn cleanup(
+    pub(crate) async fn cleanup(
         cache_dir: String,
         keep_source: String,
         keep_rules: String,
@@ -751,7 +754,7 @@ mod tests {
 
     #[test]
     fn ruleset_identifier_is_stable_and_content_scoped() {
-        assert_eq!(fnv1a64(b""), 0xcbf29ce484222325);
+        assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(bundled_ruleset_identifier(), bundled_ruleset_identifier());
         assert!(bundled_ruleset_identifier().starts_with("app.mybro.content-blocking.v1."));
     }

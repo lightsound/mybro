@@ -1,5 +1,5 @@
 //! Media-capture state conversion, availability probing and event de-duplication
-//! for one WKWebView. The conversion and de-duplication are pure so their exact
+//! for one `WKWebView`. The conversion and de-duplication are pure so their exact
 //! state contract is unit-testable without creating a webview.
 
 use nsh_core::JsonValue;
@@ -19,13 +19,13 @@ pub(super) struct MediaCapture {
     microphone: bool,
 }
 
-/// WKMediaCaptureStateNone is zero; every other documented or future nonzero
+/// `WKMediaCaptureStateNone` is zero; every other documented or future nonzero
 /// state still represents capture owned by the page and therefore counts as in use.
-pub(super) fn capture_state_in_use(state: isize) -> bool {
+pub(super) const fn capture_state_in_use(state: isize) -> bool {
     state != 0
 }
 
-pub(super) fn capture_snapshot(camera_state: isize, microphone_state: isize) -> MediaCapture {
+pub(super) const fn capture_snapshot(camera_state: isize, microphone_state: isize) -> MediaCapture {
     MediaCapture {
         camera: capture_state_in_use(camera_state),
         microphone: capture_state_in_use(microphone_state),
@@ -91,16 +91,14 @@ fn microphone_capture_state(web: &AnyObject) -> Option<WKMediaCaptureState> {
     Some(unsafe { msg_send![web, microphoneCaptureState] })
 }
 
-/// The raw NSInteger values of both capture states, zero for a property an
+/// The raw `NSInteger` values of both capture states, zero for a property an
 /// older WebKit does not implement. Callers still only observe keys whose own
 /// availability probe succeeded; zero here is the inert fallback, not a claim
 /// that unsupported WebKit reports None.
 pub(super) fn capture_states(web: &AnyObject) -> (isize, isize) {
     (
-        camera_capture_state(web).map(|state| state.0).unwrap_or(0),
-        microphone_capture_state(web)
-            .map(|state| state.0)
-            .unwrap_or(0),
+        camera_capture_state(web).map_or(0, |state| state.0),
+        microphone_capture_state(web).map_or(0, |state| state.0),
     )
 }
 

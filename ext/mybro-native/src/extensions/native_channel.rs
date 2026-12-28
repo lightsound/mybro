@@ -24,11 +24,10 @@ pub(crate) fn trace(event: &str) {
     if !super::test_fixture_configured() {
         return;
     }
-    use std::io::Write;
+    use std::io::Write as _;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or_default();
+        .map_or_default(|d| d.as_secs_f64());
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -110,7 +109,7 @@ fn log_channel(entry: serde_json::Value) {
     }
     let mut log = CHANNEL_LOG
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Measured in the run5-run8 silence investigation: a 100-entry cap
     // evicts the worker measurement echoes (they land seconds into the
     // run) under the later messaging/lifetime traffic long before the
@@ -150,7 +149,7 @@ pub(super) fn log_measurement(entry: serde_json::Value) {
 pub(super) fn channel_log_json() -> serde_json::Value {
     let log = CHANNEL_LOG
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     serde_json::Value::Array(log.clone())
 }
 
@@ -158,7 +157,7 @@ pub(super) fn channel_log_json() -> serde_json::Value {
 pub(super) fn channel_log_len() -> usize {
     CHANNEL_LOG
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .len()
 }
 
@@ -315,7 +314,7 @@ fn send_on_port(
         // localizedDescription is its documented property.
         let description: Option<Retained<NSString>> =
             unsafe { msg_send![&*error, localizedDescription] };
-        let text = description.map(|d| d.to_string()).unwrap_or_default();
+        let text = description.map_or_default(|d| d.to_string());
         trace(&format!("send_on_port: completion error key={key}: {text}"));
     });
     // SAFETY: `port` is a live WKWebExtensionMessagePort and `object` a
@@ -342,7 +341,7 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
         }
         if let (Some(role), Some(tag)) = (
             object.get("role").and_then(|v| v.as_str()),
-            object.get("tag").and_then(|v| v.as_f64()),
+            object.get("tag").and_then(nsh_core::JsonValue::as_f64),
         ) {
             let extension_id = CHANNELS.with(|slot| {
                 let mut borrowed = slot.borrow_mut();
@@ -419,7 +418,7 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
         }
         return;
     }
-    let Some(id) = object.get("id").and_then(|v| v.as_f64()) else {
+    let Some(id) = object.get("id").and_then(nsh_core::JsonValue::as_f64) else {
         return;
     };
     let namespace = object
@@ -497,17 +496,16 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                     let events = params
                         .get("events")
                         .and_then(|events| events.as_array())
-                        .map(|events| {
+                        .map_or_default(|events| {
                             events
                                 .iter()
                                 .filter_map(|event| event.as_str().map(str::to_owned))
                                 .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
+                        });
                     let boot_complete = params
                         .get("bootComplete")
-                        .and_then(|value| value.as_bool())
-                        .unwrap_or(role.as_deref() != Some("worker"));
+                        .and_then(nsh_core::JsonValue::as_bool)
+                        .unwrap_or_else(|| role.as_deref() != Some("worker"));
                     super::local_ports::report_listeners(
                         key,
                         &extension_id,
@@ -523,7 +521,7 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
                     let sender_url = params.get("senderUrl").and_then(|v| v.as_str());
                     let for_message = params
                         .get("forMessage")
-                        .and_then(|value| value.as_bool())
+                        .and_then(nsh_core::JsonValue::as_bool)
                         .unwrap_or(false);
                     (
                         Some(super::local_ports::connect(
@@ -590,9 +588,7 @@ fn dispatch_message(key: usize, message: &serde_json::Value) {
     let mut body = serde_json::Map::new();
     body.insert(
         "reply".to_owned(),
-        serde_json::Number::from_f64(id)
-            .map(serde_json::Value::Number)
-            .unwrap_or(serde_json::Value::Null),
+        serde_json::Number::from_f64(id).map_or(serde_json::Value::Null, serde_json::Value::Number),
     );
     match (result, error) {
         (Some(result), None) => {
@@ -627,9 +623,7 @@ pub(super) fn reply_on_channel(key: usize, id: f64, outcome: Result<serde_json::
     let mut body = serde_json::Map::new();
     body.insert(
         "reply".to_owned(),
-        serde_json::Number::from_f64(id)
-            .map(serde_json::Value::Number)
-            .unwrap_or(serde_json::Value::Null),
+        serde_json::Number::from_f64(id).map_or(serde_json::Value::Null, serde_json::Value::Number),
     );
     match outcome {
         Ok(result) => {
@@ -655,7 +649,7 @@ fn handle_port_message(key: usize, message: *mut AnyObject) {
 }
 
 /// Closes one channel at its own context's request: the shim's worker
-/// reports idle after IDLE_MS of silence (Lilo's measured shape — closing
+/// reports idle after `IDLE_MS` of silence (Lilo's measured shape — closing
 /// below Chrome's 30 s lets WebKit's first idle check unload the worker as
 /// Chrome would). The close is what lets the broker treat the worker as
 /// stopped on this WebKit, where the channel otherwise outlives the worker
@@ -710,7 +704,7 @@ pub(super) fn connect_port(port: &AnyObject, context: &AnyObject) {
         // nullable NSString property.
         msg_send![port, applicationIdentifier]
     };
-    let host = host.map(|h| h.to_string()).unwrap_or_default();
+    let host = host.map_or_default(|h| h.to_string());
 
     let key = NEXT_CHANNEL_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     trace(&format!("connect_port entered host={host} key={key}"));
@@ -734,13 +728,12 @@ pub(super) fn connect_port(port: &AnyObject, context: &AnyObject) {
         // uniqueIdentifier its documented NSString property.
         msg_send![context, uniqueIdentifier]
     };
-    let extension_id = extension_id
-        .map(|id| id.to_string())
-        .unwrap_or_else(|| "unknown".to_owned());
+    let extension_id = extension_id.map_or_else(|| "unknown".to_owned(), |id| id.to_string());
 
     // SAFETY: retaining the port for the lifetime of the channel registration;
     // WebKit vends it autoreleased for the duration of the delegate call.
-    let retained_port = unsafe { Retained::retain(port as *const AnyObject as *mut AnyObject) };
+    let retained_port =
+        unsafe { Retained::retain(std::ptr::from_ref::<AnyObject>(port).cast_mut()) };
     let Some(retained_port) = retained_port else {
         return;
     };
@@ -790,10 +783,7 @@ pub(super) fn send_one_shot(
         1,
         &NSString::from_str("MyBroWebExtensionNativeMessagingUnimplemented"),
     );
-    reply.call((
-        std::ptr::null_mut(),
-        &*error as *const NSError as *mut AnyObject,
-    ));
+    reply.call((std::ptr::null_mut(), &raw const *error as *mut AnyObject));
 }
 
 #[cfg(test)]

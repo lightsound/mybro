@@ -11,7 +11,7 @@ use super::{
     unsupported_apis::apply_unsupported_apis,
     webkit_types::{
         WKWebExtension, WKWebExtensionContext, WKWebExtensionContextExt, WKWebExtensionController,
-        WKWebExtensionControllerExt, WKWebExtensionExt,
+        WKWebExtensionControllerExt as _, WKWebExtensionExt as _,
     },
 };
 

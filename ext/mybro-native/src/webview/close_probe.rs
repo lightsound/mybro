@@ -25,7 +25,7 @@ use super::class;
 /// visits same-origin-accessible frames with a depth cap and cycle protection,
 /// counts frames it cannot enter without treating them as cancellation, and
 /// returns only a JSON string of counts plus the aggregate cancel boolean.
-pub const PROBE_SCRIPT: &str = r#"(function () {
+pub(super) const PROBE_SCRIPT: &str = r#"(function () {
   var out = { cancel: false, framesProbed: 0, inaccessibleFrames: 0, errors: 0 };
   var seen = [];
   function probeWindow(w, depth) {
@@ -67,7 +67,7 @@ pub const PROBE_SCRIPT: &str = r#"(function () {
 
 /// What the probe learned, reduced to the smallest honest verdict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProbeVerdict {
+pub(super) enum ProbeVerdict {
     /// The page or one of its accessible frames asked to stay (`cancel`), or
     /// nothing objected. Counts are clamped diagnostics, never page strings.
     Result {
@@ -155,7 +155,7 @@ type SharedCompletion = RefCell<Option<Box<dyn FnOnce(ProbeVerdict)>>>;
 /// Runs the probe in the client content world and calls `completion` exactly
 /// once with the verdict. A hung page simply never answers; callers own the
 /// timeout because there is no documented way to cancel one evaluation.
-pub fn run_probe(web: &AnyObject, completion: impl FnOnce(ProbeVerdict) + 'static) {
+pub(super) fn run_probe(web: &AnyObject, completion: impl FnOnce(ProbeVerdict) + 'static) {
     let finish = |verdict: ProbeVerdict, completion: &SharedCompletion| {
         if let Some(finish) = completion.borrow_mut().take() {
             finish(verdict);
@@ -196,7 +196,7 @@ pub fn run_probe(web: &AnyObject, completion: impl FnOnce(ProbeVerdict) + 'stati
         // SAFETY: WebKit lends its result for the duration of this callback.
         let text = unsafe { result.as_ref() }
             .and_then(|value| value.downcast_ref::<NSString>())
-            .map(|value| value.to_string());
+            .map(ToString::to_string);
         let Some(text) = text else {
             finish(ProbeVerdict::Native, &completion);
             return;
@@ -230,9 +230,9 @@ pub fn run_probe(web: &AnyObject, completion: impl FnOnce(ProbeVerdict) + 'stati
     }
 }
 
-/// Cancels a WKDownload the close guard refused, without adopting it into the
-/// downloads transport. `cancel:` is documented WKDownload API.
-pub fn cancel_download_object(download: &AnyObject) {
+/// Cancels a `WKDownload` the close guard refused, without adopting it into the
+/// downloads transport. `cancel:` is documented `WKDownload` API.
+pub(super) fn cancel_download_object(download: &AnyObject) {
     let done = block2::RcBlock::new(|_resume: *mut NSData| {});
     // SAFETY: `download` is a live WKDownload lent by WebKit; the completion
     // block holds nothing.

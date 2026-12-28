@@ -12,14 +12,14 @@ use nsh_platform_macos::ComponentContext;
 use serde_json::json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PermissionKind {
+pub(super) enum PermissionKind {
     Geolocation,
     Notification,
     Media(isize),
 }
 
 impl PermissionKind {
-    pub fn storage_name(self) -> Option<&'static str> {
+    pub(super) const fn storage_name(self) -> Option<&'static str> {
         match self {
             Self::Geolocation => Some("geolocation"),
             Self::Notification => Some("notification"),
@@ -62,7 +62,7 @@ fn valid_ipv6_host(host: &str) -> bool {
 /// Strict canonical `scheme://host[:port]` validation for the trusted TS prop
 /// and reset command. The port is explicit only when non-default, matching
 /// JavaScript's URL.origin serialization used by the TypeScript schema.
-pub fn canonical_http_origin(input: &str) -> Option<String> {
+pub(super) fn canonical_http_origin(input: &str) -> Option<String> {
     if input.is_empty() || input.len() > 2048 {
         return None;
     }
@@ -136,12 +136,12 @@ struct Inner {
 /// from the trusted prop; `session` bridges the asynchronous emission back to
 /// TypeScript and remains the only memory incognito components consult.
 #[derive(Clone)]
-pub struct SitePermissions {
+pub(super) struct SitePermissions {
     inner: Rc<Inner>,
 }
 
 impl SitePermissions {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             inner: Rc::new(Inner {
                 incognito: Cell::new(false),
@@ -151,11 +151,11 @@ impl SitePermissions {
         }
     }
 
-    pub fn set_incognito(&self, incognito: bool) {
+    pub(super) fn set_incognito(&self, incognito: bool) {
         self.inner.incognito.set(incognito);
     }
 
-    pub fn replace_persistent(&self, value: Option<&JsonValue>) {
+    pub(super) fn replace_persistent(&self, value: Option<&JsonValue>) {
         let mut parsed = HashMap::new();
         if let Some(origins) = value.and_then(|value| value.as_object()) {
             for (raw_origin, raw_permissions) in origins {
@@ -183,7 +183,7 @@ impl SitePermissions {
         *self.inner.persistent.borrow_mut() = parsed;
     }
 
-    pub fn decision(&self, origin: &str, kind: PermissionKind) -> Option<bool> {
+    pub(super) fn decision(&self, origin: &str, kind: PermissionKind) -> Option<bool> {
         let origin = memory_origin(origin);
         let key = (origin, kind);
         if self.inner.incognito.get() {
@@ -197,7 +197,7 @@ impl SitePermissions {
             .or_else(|| self.inner.session.borrow().get(&key).copied())
     }
 
-    pub fn remember_decision(&self, origin: &str, kind: PermissionKind, granted: bool) {
+    pub(super) fn remember_decision(&self, origin: &str, kind: PermissionKind, granted: bool) {
         self.inner
             .session
             .borrow_mut()
@@ -207,7 +207,7 @@ impl SitePermissions {
     /// Emits the user-visible prompt answer for TypeScript persistence. This
     /// is deliberately not a read path: future native decisions are made from
     /// props already received, as NSH's native-component contract requires.
-    pub fn publish_decision(
+    pub(super) fn publish_decision(
         &self,
         cx: &ComponentContext,
         origin: &str,
@@ -237,7 +237,7 @@ impl SitePermissions {
     /// Forgets the live memory of one canonical origin. Incognito session
     /// memory is deliberately isolated: a normal-site reset never reaches into
     /// a private component's ephemeral consent state.
-    pub fn forget_origin(&self, origin: &str) {
+    pub(super) fn forget_origin(&self, origin: &str) {
         let Some(origin) = canonical_http_origin(origin) else {
             return;
         };

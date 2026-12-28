@@ -1,4 +1,4 @@
-//! The `mybro/webview` native component: a WKWebView hosted as a registered
+//! The `mybro/webview` native component: a `WKWebView` hosted as a registered
 //! native component, with the parts of nsh's web view the browser shell uses.
 
 use std::rc::Rc;
@@ -33,7 +33,7 @@ mod vault;
 mod webkit_runtime;
 mod webkit_types;
 
-pub use component::MyBroWebView;
+pub(crate) use component::MyBroWebView;
 use downloads::Downloads;
 use handler::MyBroWebHandler;
 use loading::evaluate_javascript;

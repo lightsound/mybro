@@ -2,7 +2,7 @@ use objc2::rc::Retained;
 
 use super::{
     MyBroExtensionWindow, TAB_CHANGED_LOADING, TAB_CHANGED_TITLE, TAB_CHANGED_URL, TabRegistry,
-    WKWebExtensionContextAdapterExt, webkit_types::WKWebExtensionContext,
+    WKWebExtensionContextAdapterExt as _, webkit_types::WKWebExtensionContext,
 };
 
 /// Replays the live browser-window/tab state into a newly loaded context on

@@ -17,7 +17,7 @@ use super::{
     run_on_main,
     runtime_bootstrap::ensure_runtime,
     services::set_load_error,
-    webkit_types::{WKWebExtension, WKWebExtensionExt},
+    webkit_types::{WKWebExtension, WKWebExtensionExt as _},
 };
 use crate::extension_store::ExtensionRecord;
 
@@ -142,7 +142,7 @@ fn finish_extension_parse(
         let mut reply = None;
         if let Some(pending) = runtime.pending.get_mut(&id) {
             pending.extension = Some(extension);
-            reply = pending.reply.clone();
+            reply.clone_from(&pending.reply);
         }
         if let Some(reply) = reply {
             let _ = reply.send(Ok(()));
@@ -205,7 +205,7 @@ pub(super) fn start_pending_load(
 pub(super) fn parse_and_load(record: ExtensionRecord, package_dir: PathBuf) -> Result<(), String> {
     let (sender, receiver) = mpsc::channel();
     let parse_record = record.clone();
-    let parse_dir = package_dir.clone();
+    let parse_dir = package_dir;
     let generation =
         run_on_main(move || start_pending_load(parse_record, parse_dir, Some(sender), false))?;
     let result = finish_parse_and_load(&record.id, generation, receiver);
@@ -229,11 +229,9 @@ fn finish_parse_and_load(
         .map_err(|_| "the extension package did not finish parsing".to_owned())??;
     let wait = run_on_main(move || {
         EXTENSION_RUNTIME.with(|slot| {
-            Ok(slot
-                .borrow()
-                .as_ref()
-                .map(|runtime| fresh_controller_wait(runtime.created))
-                .unwrap_or(Duration::ZERO))
+            Ok(slot.borrow().as_ref().map_or(Duration::ZERO, |runtime| {
+                fresh_controller_wait(runtime.created)
+            }))
         })
     })?;
     if !wait.is_zero() {
@@ -244,7 +242,7 @@ fn finish_parse_and_load(
     Ok(())
 }
 
-/// Reaps a pending entry left behind by a failed parse_and_load, strictly
+/// Reaps a pending entry left behind by a failed `parse_and_load`, strictly
 /// through the generation-aware path: when the entry has already been
 /// consumed, removed or legitimately replaced, nothing happens.
 fn invalidate_pending_on_main(id: &str, generation: u64) {

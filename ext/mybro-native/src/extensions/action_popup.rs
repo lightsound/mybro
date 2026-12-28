@@ -22,7 +22,7 @@ use objc2_foundation::{MainThreadMarker, NSObject, NSPoint, NSRect, NSRectEdge, 
 /// into `perform_action`. Converted to AppKit's bottom-left origin at
 /// presentation time, exactly like Lilo's bridge rect.
 #[derive(Clone, Copy)]
-pub struct PopupAnchor {
+pub(super) struct PopupAnchor {
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -51,7 +51,8 @@ fn popup_popover(action: &AnyObject) -> Option<Retained<NSPopover>> {
     // documented nullable NSPopover property, so the downcast target matches
     // the documented class exactly.
     let popover: Option<Retained<AnyObject>> = unsafe { msg_send![action, popupPopover] };
-    popover.and_then(|object| object.downcast::<NSPopover>().ok())
+    let object = popover?;
+    object.downcast::<NSPopover>().ok()
 }
 
 fn popup_web_view(action: &AnyObject) -> Option<Retained<AnyObject>> {
@@ -64,7 +65,7 @@ fn extension_id_of(context: &AnyObject) -> String {
     // SAFETY: `context` is a live WKWebExtensionContext; uniqueIdentifier is
     // its documented NSString property.
     let identifier: Option<Retained<NSString>> = unsafe { msg_send![context, uniqueIdentifier] };
-    identifier.map(|id| id.to_string()).unwrap_or_default()
+    identifier.map_or_default(|id| id.to_string())
 }
 
 fn content_view() -> Option<Retained<NSView>> {
@@ -96,7 +97,8 @@ fn content_view() -> Option<Retained<NSView>> {
     } else {
         super::native_channel::trace("popup anchor window missing entirely");
     }
-    window.and_then(|window| window.contentView())
+    let window = window?;
+    window.contentView()
 }
 
 fn present_popover(
@@ -202,7 +204,7 @@ pub(super) fn present_popup(
     let retained_action = unsafe {
         // SAFETY: `action` is a live object vended for the delegate call;
         // retaining it keeps it valid past the autorelease pool.
-        Retained::retain(action as *const AnyObject as *mut AnyObject)
+        Retained::retain(std::ptr::from_ref::<AnyObject>(action).cast_mut())
     };
     let Some(retained_action) = retained_action else {
         completion.call((std::ptr::null_mut(),));
@@ -309,12 +311,12 @@ pub(super) fn action_state_json(action: &AnyObject) -> serde_json::Value {
     // SAFETY: contentSize is the documented NSSize property of the popover;
     // it is the auto-sizing measurement: what the popup content negotiated.
     let content_size = popover.as_ref().map(|popover| {
-        let size: objc2_foundation::NSSize = unsafe { msg_send![&**popover, contentSize] };
+        let size: NSSize = unsafe { msg_send![&**popover, contentSize] };
         (size.width, size.height)
     });
     serde_json::json!({
-        "label": label.map(|value| value.to_string()).unwrap_or_default(),
-        "badgeText": badge.map(|value| value.to_string()).unwrap_or_default(),
+        "label": label.map_or_default(|value| value.to_string()),
+        "badgeText": badge.map_or_default(|value| value.to_string()),
         "enabled": enabled.as_bool(),
         "presentsPopup": presents_popup(action),
         "popoverAvailable": popover.is_some(),

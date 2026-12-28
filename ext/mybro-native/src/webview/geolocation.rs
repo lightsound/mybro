@@ -2,7 +2,7 @@
 //!
 //! On WebKit versions without a native geolocation provider, the page-side
 //! shim posts `mybro:geolocation:*` messages and this module answers them
-//! with public CLLocationManager API. macOS 27 WebKit can instead ask for
+//! with public `CLLocationManager` API. macOS 27 WebKit can instead ask for
 //! permission itself; both paths share this module's session-only origin
 //! consent. All objects and callbacks in this module are main-thread only.
 
@@ -17,7 +17,7 @@ use std::{
 use nsh_core::JsonValue;
 use nsh_platform_macos::ComponentContext;
 use objc2::{
-    DefinedClass, Encode, Encoding, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    DefinedClass as _, Encode, Encoding, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, Bool},
 };
@@ -26,7 +26,7 @@ use serde_json::json;
 
 use super::permissions::{PermissionKind, SitePermissions};
 use super::webkit_types::{
-    Location, LocationManager, WKFrameInfoExt, WKScriptMessage, WKScriptMessageExt,
+    Location, LocationManager, WKFrameInfoExt as _, WKScriptMessage, WKScriptMessageExt as _,
     WKSecurityOrigin, WKSecurityOriginExt,
 };
 use super::{class, dialogs, evaluate_javascript};
@@ -55,7 +55,7 @@ fn corelocation() -> bool {
     !unsafe { libc::dlopen(CORELOCATION_PATH.as_ptr(), libc::RTLD_LAZY) }.is_null()
 }
 
-/// Reads one exported CLLocationAccuracy constant from CoreLocation. These
+/// Reads one exported `CLLocationAccuracy` constant from CoreLocation. These
 /// are public documented constants; dynamic lookup keeps the framework a
 /// first-use dependency of the webview rather than of the process.
 fn accuracy_constant(name: &CStr) -> Option<f64> {
@@ -107,7 +107,7 @@ struct GeoOptions {
 
 fn nonnegative_ms(value: Option<&JsonValue>, cap: f64) -> Option<f64> {
     value
-        .and_then(|value| value.as_f64())
+        .and_then(JsonValue::as_f64)
         .filter(|value| value.is_finite())
         .map(|value| value.max(0.0).min(cap))
 }
@@ -121,7 +121,7 @@ fn parse_options(value: Option<&JsonValue>) -> GeoOptions {
     GeoOptions {
         enable_high_accuracy: object
             .get("enableHighAccuracy")
-            .and_then(|value| value.as_bool())
+            .and_then(JsonValue::as_bool)
             .unwrap_or(false),
         timeout_ms: nonnegative_ms(object.get("timeout"), MAX_TIMEOUT_MS),
         maximum_age_ms: nonnegative_ms(object.get("maximumAge"), MAXIMUM_AGE_CAP_MS).unwrap_or(0.0),
@@ -188,12 +188,12 @@ struct MyBroLocationDelegateIvars {
 }
 
 define_class!(
-    /// CLLocationManagerDelegate implementation. The selectors are the
+    /// `CLLocationManagerDelegate` implementation. The selectors are the
     /// documented public methods in CoreLocation's CLLocationManagerDelegate.h:
     /// `locationManager:didUpdateLocations:` (macOS 10.9), `didFailWithError`,
     /// and `locationManagerDidChangeAuthorization:` (macOS 11).
     #[unsafe(super(NSObject))]
-    #[thread_kind = objc2::MainThreadOnly]
+    #[thread_kind = MainThreadOnly]
     #[ivars = MyBroLocationDelegateIvars]
     #[name = "MyBroLocationDelegate"]
     struct MyBroLocationDelegate;
@@ -379,12 +379,12 @@ impl Location {
 /// One component instance's geolocation service. Cloning the handle is cheap;
 /// the object graph itself is the shared main-thread `GeoInner`.
 #[derive(Clone)]
-pub struct Geolocation {
+pub(super) struct Geolocation {
     inner: Rc<GeoInner>,
 }
 
 impl Geolocation {
-    pub fn new(site_permissions: SitePermissions, cx: ComponentContext) -> Self {
+    pub(super) fn new(site_permissions: SitePermissions, cx: ComponentContext) -> Self {
         Self {
             inner: Rc::new(GeoInner {
                 web: RefCell::new(None),
@@ -407,7 +407,7 @@ impl Geolocation {
     /// Handles one script message body. Returns whether it belonged to the
     /// geolocation namespace, including malformed geolocation payloads (which
     /// are deliberately not forwarded to the browser shell).
-    pub fn handle_script_message(
+    pub(super) fn handle_script_message(
         &self,
         web: &AnyObject,
         message: &WKScriptMessage,
@@ -425,7 +425,7 @@ impl Geolocation {
         *self.inner.web.borrow_mut() = Some(objc2::rc::Weak::from(web));
         let Some(id) = value
             .get("id")
-            .and_then(|id| id.as_u64())
+            .and_then(JsonValue::as_u64)
             .and_then(|id| u32::try_from(id).ok())
             .filter(|id| *id != 0)
         else {
@@ -467,7 +467,7 @@ impl Geolocation {
     /// A main-frame navigation invalidates every page callback and every id
     /// namespace. The new document starts with no watches, exactly as a real
     /// geolocation implementation would.
-    pub fn reset_for_navigation(&self) {
+    pub(super) fn reset_for_navigation(&self) {
         self.inner.requests.borrow_mut().clear();
         // Navigation invalidates shim request ids, but not a WebKit permission
         // completion already waiting on the same alert: that completion is a
@@ -486,7 +486,7 @@ impl Geolocation {
     }
 
     /// Stops CoreLocation and breaks the delegate edge before teardown.
-    pub fn shutdown(&self) {
+    pub(super) fn shutdown(&self) {
         self.inner.shutdown.set(true);
         self.reset_for_navigation();
         if let Some(manager) = self.inner.manager.borrow().as_ref() {
@@ -523,7 +523,7 @@ impl Geolocation {
     /// session-only per-origin consent as the shim. Unlike a shim request, its
     /// answer goes straight back to WebKit; WebKit/CoreLocation then enforce
     /// the system authorization themselves.
-    pub fn request_webview_permission(
+    pub(super) fn request_webview_permission(
         &self,
         web: &AnyObject,
         origin: String,
@@ -532,7 +532,7 @@ impl Geolocation {
         self.gate_site_waiter(web, origin, SiteWaiter::Permission(Box::new(finish)));
     }
 
-    /// Per-origin session consent runs before any CLLocationManager object is
+    /// Per-origin session consent runs before any `CLLocationManager` object is
     /// touched. The origin comes from WebKit's script-message frameInfo, never
     /// from the page-controlled JSON body.
     fn gate_site(&self, web: &AnyObject, origin: String, id: u32) {
@@ -621,8 +621,8 @@ fn site_answer(inner: &Rc<GeoInner>, _origin: String, id: u32, granted: bool) {
         if request.stage != Stage::SiteGate {
             return;
         }
-        request.stage = Stage::SystemGate;
-    }
+        request.stage = Stage::SystemGate
+    };
     gate_system(inner, id);
 }
 
@@ -734,8 +734,8 @@ fn activate_request(inner: &Rc<GeoInner>, id: u32) {
         if request.stage == Stage::Active {
             return;
         }
-        request.stage = Stage::Active;
-    }
+        request.stage = Stage::Active
+    };
     reconcile_service(inner);
 }
 
@@ -819,8 +819,7 @@ fn reconcile_service(inner: &Rc<GeoInner>) {
 fn now_ms() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs_f64() * 1000.0)
-        .unwrap_or(0.0)
+        .map_or(0.0, |duration| duration.as_secs_f64() * 1000.0)
 }
 
 fn finite(value: f64) -> JsonValue {
@@ -839,7 +838,7 @@ fn finite_nonnegative(value: f64) -> JsonValue {
     }
 }
 
-/// Converts the last public CLLocation properties to the web payload shape.
+/// Converts the last public `CLLocation` properties to the web payload shape.
 /// Negative CoreLocation accuracy/course/speed sentinels become JSON null;
 /// a location with invalid coordinates or horizontal accuracy is no fix.
 fn position_payload(location: &Location) -> Option<(JsonValue, f64)> {
@@ -889,7 +888,7 @@ fn acceptable(request: &GeoRequest, timestamp_ms: f64) -> bool {
 }
 
 fn respond(inner: &Rc<GeoInner>, id: u32, payload: JsonValue) {
-    let Some(web) = inner.web.borrow().as_ref().and_then(|web| web.load()) else {
+    let Some(web) = inner.web.borrow().as_ref().and_then(objc2::rc::Weak::load) else {
         return;
     };
     let (Ok(id), Ok(payload)) = (serde_json::to_string(&id), serde_json::to_string(&payload))
@@ -1108,15 +1107,13 @@ fn timeout_request(inner: &Rc<GeoInner>, id: u32, generation: u64) {
 }
 
 /// Canonical `scheme://host[:port]` text of WebKit's documented
-/// WKSecurityOrigin object. The JSON body of a page message is page controlled
+/// `WKSecurityOrigin` object. The JSON body of a page message is page controlled
 /// and is never consulted for this key.
 pub(super) fn security_origin_string(origin: &WKSecurityOrigin) -> String {
     let protocol = WKSecurityOriginExt::protocol(origin)
-        .map(|value| value.to_string().to_lowercase())
-        .unwrap_or_default();
-    let host = WKSecurityOriginExt::host(origin)
-        .map(|value| value.to_string().to_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_string().to_lowercase());
+    let host =
+        WKSecurityOriginExt::host(origin).map_or_default(|value| value.to_string().to_lowercase());
     let port = WKSecurityOriginExt::port(origin);
     if protocol.is_empty() {
         return String::new();

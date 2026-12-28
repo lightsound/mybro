@@ -20,14 +20,14 @@ struct OffscreenDocument {
     web_view: Retained<AnyObject>,
     /// Retained: navigationDelegate is weak in WebKit, so the document owns
     /// its delegate for the webview's lifetime.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "held for its lifetime, never read")]
     delegate: Retained<MyBroOffscreenDelegate>,
     /// Retained with the document: the webview's world is valid exactly as
     /// long as the context that vended it. Teardown rides the unload hook
     /// (every install/update/disable transition routes through it), so no
     /// identity comparison at creation is needed — the document is always
     /// already gone by then (Lilo's rule, different mechanism).
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "held for its lifetime, never read")]
     context: Retained<WKWebExtensionContext>,
     url: String,
 }
@@ -40,10 +40,10 @@ thread_local! {
 }
 
 fn web_view_key(web_view: &AnyObject) -> usize {
-    web_view as *const AnyObject as usize
+    std::ptr::from_ref::<AnyObject>(web_view) as usize
 }
 
-/// The getContexts survey reads live state, so the OFFSCREEN_DOCUMENT entry
+/// The getContexts survey reads live state, so the `OFFSCREEN_DOCUMENT` entry
 /// appears and vanishes with the document itself.
 pub(super) fn document_present(extension_id: &str) -> Option<String> {
     DOCUMENTS.with(|slot| {
@@ -91,7 +91,7 @@ fn close_by_web_view(web_view: &AnyObject) {
     let extension_id = DOCUMENTS.with(|slot| {
         slot.borrow()
             .iter()
-            .find(|(_, document)| std::ptr::eq(&*document.web_view, web_view))
+            .find(|(_, document)| std::ptr::eq(&raw const *document.web_view, web_view))
             .map(|(id, _)| id.clone())
     });
     if let Some(extension_id) = extension_id {
@@ -99,7 +99,7 @@ fn close_by_web_view(web_view: &AnyObject) {
     }
 }
 
-pub struct MyBroOffscreenDelegateIvars {}
+pub(crate) struct MyBroOffscreenDelegateIvars;
 
 define_class!(
     /// Navigation and UI delegate of one offscreen document: load completion
@@ -153,9 +153,10 @@ fn error_description(error: &AnyObject) -> String {
     // SAFETY: the error is a live NSError vended by the delegate call;
     // localizedDescription is its documented NSString property.
     let description: Option<Retained<NSString>> = unsafe { msg_send![error, localizedDescription] };
-    description
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| "the offscreen document failed to load".to_owned())
+    description.map_or_else(
+        || "the offscreen document failed to load".to_owned(),
+        |value| value.to_string(),
+    )
 }
 
 /// Reads the manifest's declared permissions through the extension object,
@@ -331,16 +332,13 @@ fn create_document(channel: usize, id: f64, extension_id: &str, params: &serde_j
         answer(channel, id, Err("the extension is not loaded".to_owned()));
         return;
     };
-    let mtm = match objc2::MainThreadMarker::new() {
-        Some(marker) => marker,
-        None => {
-            answer(
-                channel,
-                id,
-                Err("offscreen creation is main-thread only".to_owned()),
-            );
-            return;
-        }
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        answer(
+            channel,
+            id,
+            Err("offscreen creation is main-thread only".to_owned()),
+        );
+        return;
     };
     unsafe {
         // SAFETY: every object touched here is a live documented-property
@@ -390,9 +388,7 @@ fn create_document(channel: usize, id: f64, extension_id: &str, params: &serde_j
         let _: () = msg_send![&*web_view, setUIDelegate: &*delegate];
 
         let url_string: Option<Retained<NSString>> = msg_send![&*url, absoluteString];
-        let url_text = url_string
-            .map(|value| value.to_string())
-            .unwrap_or_default();
+        let url_text = url_string.map_or_default(|value| value.to_string());
         DOCUMENTS.with(|slot| {
             slot.borrow_mut().insert(
                 extension_id.to_owned(),
@@ -409,12 +405,9 @@ fn create_document(channel: usize, id: f64, extension_id: &str, params: &serde_j
                 .insert(web_view_key(&web_view), (channel, id));
         });
 
-        let request_class = match crate::webview::class(c"NSURLRequest") {
-            Some(class) => class,
-            None => {
-                answer(channel, id, Err("NSURLRequest is unavailable".to_owned()));
-                return;
-            }
+        let Some(request_class) = crate::webview::class(c"NSURLRequest") else {
+            answer(channel, id, Err("NSURLRequest is unavailable".to_owned()));
+            return;
         };
         let request: Option<Retained<AnyObject>> = msg_send![request_class, requestWithURL: &*url];
         let Some(request) = request else {
@@ -433,7 +426,7 @@ fn create_document(channel: usize, id: f64, extension_id: &str, params: &serde_j
 }
 
 /// The dispatcher's offscreen branch. Replies — even the synchronous ones —
-/// ride reply_on_channel so the method set owns exactly one reply shape;
+/// ride `reply_on_channel` so the method set owns exactly one reply shape;
 /// createDocument's answer is deferred to navigation completion, the shape
 /// Chrome guarantees for a message sent right after creation.
 pub(super) fn dispatch(

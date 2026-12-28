@@ -1,6 +1,6 @@
 //! `chrome.idle` backing: machine idle state, observed and pushed. WebKit
 //! knows no such namespace, so the browser owns it, mirrored on Lilo's
-//! measured design (IdleBridgeHandler) in the shape this process allows:
+//! measured design (`IdleBridgeHandler`) in the shape this process allows:
 //!
 //! - idle seconds come from IOKit's `IOHIDSystem` `HIDIdleTime` (nanoseconds),
 //!   the same source Chrome uses on macOS;
@@ -12,7 +12,7 @@
 //!   runs while no extension listens and the poll never exceeds the need.
 //!
 //! Honest approximations the annex records: screen-saver-running is not
-//! folded into `locked` (Lilo does, through DistributedNotificationCenter;
+//! folded into `locked` (Lilo does, through `DistributedNotificationCenter`;
 //! the probe's harness never sleeps the screen, so it is untested surface),
 //! and sub-second event latency is approximated by the 1s fastest poll —
 //! immaterial for vault locking, which is the flow this exists for.
@@ -21,7 +21,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use core_foundation::base::TCFType;
+use core_foundation::base::TCFType as _;
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
@@ -106,7 +106,7 @@ fn idle_seconds() -> u64 {
         // `Create` in the name is the create rule: the reference is owned
         // and the wrapper's drop releases it.
         let nanoseconds = {
-            let number = CFNumber::wrap_under_create_rule(raw as _);
+            let number = CFNumber::wrap_under_create_rule(raw.cast());
             number.to_i64().unwrap_or(0)
         };
         (nanoseconds.max(0) as u64) / 1_000_000_000
@@ -136,7 +136,7 @@ fn screen_locked() -> bool {
             } else {
                 // The key's value is a CFBoolean, which is not a CFNumber
                 // in the CF hierarchy: compare against the true singleton.
-                core_foundation::boolean::CFBoolean::wrap_under_get_rule(value as _).into()
+                core_foundation::boolean::CFBoolean::wrap_under_get_rule(value.cast()).into()
             }
         }
     }
@@ -234,7 +234,7 @@ fn tick() {
 fn query_state(extension_id: &str, params: &serde_json::Value) -> serde_json::Value {
     let interval = params
         .get("detectionIntervalInSeconds")
-        .and_then(|v| v.as_u64())
+        .and_then(nsh_core::JsonValue::as_u64)
         .unwrap_or(DEFAULT_DETECTION_SECONDS)
         .max(MIN_DETECTION_SECONDS);
     // Chrome's rule: queryState answers for the interval asked about, but
@@ -243,8 +243,7 @@ fn query_state(extension_id: &str, params: &serde_json::Value) -> serde_json::Va
     let (state, idle, locked) = state_facts(interval);
     let at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0);
+        .map_or(0, |duration| duration.as_millis() as u64);
     // The worker's report reaches the harness minutes after the query ran.
     // Recording the machine inputs at this exact answer is what keeps the
     // harness oracle machine-relative without comparing a stale state to a
@@ -265,7 +264,7 @@ fn set_detection_interval(extension_id: &str, params: &serde_json::Value) -> ser
     let interval = params
         .get("intervalInSeconds")
         .or_else(|| params.get("detectionIntervalInSeconds"))
-        .and_then(|v| v.as_u64())
+        .and_then(nsh_core::JsonValue::as_u64)
         .unwrap_or(DEFAULT_DETECTION_SECONDS)
         .max(MIN_DETECTION_SECONDS);
     let inserted = WATCHES.with(|slot| {

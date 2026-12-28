@@ -130,16 +130,14 @@ fn read_thumbnail(data_dir: &str, tab_id: &str) -> Result<Option<String>, String
     validate_data_dir(data_dir)?;
     validate_tab_id(tab_id)?;
     let path = thumbnail_path(data_dir, tab_id);
-    let metadata = match std::fs::metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(_) => return Ok(None),
+    let Ok(metadata) = std::fs::metadata(&path) else {
+        return Ok(None);
     };
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_THUMBNAIL_BYTES as u64 {
         return Ok(None);
     }
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(_) => return Ok(None),
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Ok(None);
     };
     if !valid_jpeg_bytes(&bytes) {
         // A corrupt or replaced file is the same product condition as no
@@ -207,20 +205,20 @@ fn cleanup_thumbnails(data_dir: &str, keep: &BTreeSet<String>) -> Result<(), Str
 /// never a correctness dependency. There is deliberately no write method —
 /// only the native capture pipeline writes thumbnails.
 #[module]
-pub struct Thumbnails;
+pub(crate) struct Thumbnails;
 
 #[module]
 impl Thumbnails {
     /// Reads `<tabId>.jpg` as a `data:image/jpeg;base64,` URL, or null when
     /// the file is missing, unreadable, oversized or not a valid JPEG.
-    pub async fn read(data_dir: String, tab_id: String) -> Result<Option<String>, String> {
+    pub(crate) async fn read(data_dir: String, tab_id: String) -> Result<Option<String>, String> {
         read_thumbnail(&data_dir, &tab_id)
     }
 
     /// Removes one tab's thumbnail and invalidates any capture of it still
     /// in flight, so a completion racing close cannot recreate the file.
     /// Removing what does not exist is a success.
-    pub async fn remove(data_dir: String, tab_id: String) -> Result<(), String> {
+    pub(crate) async fn remove(data_dir: String, tab_id: String) -> Result<(), String> {
         validate_tab_id(&tab_id)?;
         invalidate_captures(&tab_id);
         remove_thumbnail_file(&data_dir, &tab_id)
@@ -229,7 +227,7 @@ impl Thumbnails {
     /// Removes thumbnail files whose tab id is not in `keep_tab_ids` and
     /// every interrupted temp file. Foreign names, directories and symlinks
     /// are left untouched. A missing store directory is a success.
-    pub async fn cleanup(data_dir: String, keep_tab_ids: Vec<String>) -> Result<(), String> {
+    pub(crate) async fn cleanup(data_dir: String, keep_tab_ids: Vec<String>) -> Result<(), String> {
         let mut keep = BTreeSet::new();
         for tab_id in &keep_tab_ids {
             validate_tab_id(tab_id)?;
@@ -249,9 +247,9 @@ mod tests {
 
     #[test]
     fn tab_id_validation_accepts_the_allocated_shape() {
-        assert!(validate_tab_id("mk2v3x9-1").is_ok());
-        assert!(validate_tab_id("ABCabc123-99").is_ok());
-        assert!(validate_tab_id(&"a".repeat(64)).is_ok());
+        validate_tab_id("mk2v3x9-1").unwrap();
+        validate_tab_id("ABCabc123-99").unwrap();
+        validate_tab_id(&"a".repeat(64)).unwrap();
     }
 
     #[test]
@@ -269,7 +267,7 @@ mod tests {
 
     #[test]
     fn data_dir_validation_requires_an_absolute_clean_root() {
-        assert!(validate_data_dir("/tmp/data").is_ok());
+        validate_data_dir("/tmp/data").unwrap();
         assert!(validate_data_dir("").is_err());
         assert!(validate_data_dir("relative/path").is_err());
         assert!(validate_data_dir("/tmp/with\0nul").is_err());
@@ -434,7 +432,7 @@ mod tests {
         let keep = BTreeSet::new();
         cleanup_thumbnails(&dir, &keep).expect("cleanup");
         // the symlink is not a plain file: it survives, and so does its target
-        assert!(store.join("dead-9.jpg").symlink_metadata().is_ok());
+        store.join("dead-9.jpg").symlink_metadata().unwrap();
         assert!(outside.exists());
     }
 

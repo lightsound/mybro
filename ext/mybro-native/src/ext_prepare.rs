@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest as _, Sha256};
 
 const SHIM_CORE: &str = include_str!("../shim/mybro-shim-core.js");
 const SHIM_WORKER: &str = include_str!("../shim/mybro-shim-worker.js");
@@ -94,8 +94,7 @@ fn prepare_background(
     }
     let worker_dir = Path::new(&worker_path)
         .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_default();
+        .map_or_default(Path::to_path_buf);
     let basename = Path::new(&worker_path)
         .file_name()
         .and_then(|name| name.to_str())
@@ -171,7 +170,7 @@ fn prepare_content_scripts(scripts: &mut [serde_json::Value]) -> Result<bool> {
         let Some(serde_json::Value::Array(js)) = script.get_mut("js") else {
             continue;
         };
-        let mut files: Vec<String> = js
+        let files: Vec<String> = js
             .iter()
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect();
@@ -181,7 +180,7 @@ fn prepare_content_scripts(scripts: &mut [serde_json::Value]) -> Result<bool> {
         // WebKit runs a file once per listing while Chrome runs it once per
         // document (Lilo's WEBKIT-GAPS 100): first occurrence wins.
         let mut deduped: Vec<String> = Vec::new();
-        for file in files.drain(..) {
+        for file in files {
             if !deduped.contains(&file) {
                 deduped.push(file);
             }
@@ -235,8 +234,7 @@ fn rewrite_html_pages(root: &Path) -> Result<usize> {
         }
         let depth = page
             .strip_prefix(root)
-            .map(|rel| rel.components().count().saturating_sub(1))
-            .unwrap_or(0);
+            .map_or(0, |rel| rel.components().count().saturating_sub(1));
         let tags = shim_tags_for(depth);
         let lower = text.to_lowercase();
         let insertion = if let Some(head) = lower.find("<head") {
@@ -282,7 +280,7 @@ fn collect_html(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 
 /// Prepares a validated chrome-route tree in place. Refuses to touch a tree
 /// that already carries mybro paths: preparation runs once per extraction.
-pub fn prepare_chrome_tree(root: &Path) -> Result<Vec<String>> {
+pub(crate) fn prepare_chrome_tree(root: &Path) -> Result<Vec<String>> {
     let shim_root = root.join(SHIM_DIR);
     write_checked(&shim_root.join(CORE_FILE), SHIM_CORE.as_bytes())?;
     write_checked(&shim_root.join(PAGE_FILE), SHIM_PAGE.as_bytes())?;

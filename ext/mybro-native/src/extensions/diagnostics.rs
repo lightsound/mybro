@@ -1,4 +1,4 @@
-use objc2::{DefinedClass, msg_send, rc::Retained};
+use objc2::{DefinedClass as _, msg_send, rc::Retained};
 use objc2_foundation::NSURL;
 use serde_json::json;
 
@@ -56,7 +56,7 @@ pub(super) fn tab_diagnostics(registry: &TabRegistry) -> Vec<serde_json::Value> 
                 "browserActive": tab.ivars().browser_active.get(),
                 "active": active
                     .as_ref()
-                    .is_some_and(|active| std::ptr::eq(&**active, &**tab)),
+                    .is_some_and(|active| std::ptr::eq(&raw const **active, &raw const **tab)),
                 "webAlive": web.is_some(),
                 "url": url.map(|url| url.absoluteString().map_or_else(String::new, |text| text.to_string())),
                 "pageZoom": zoom,
@@ -71,14 +71,13 @@ pub(super) fn store_diagnostics() -> serde_json::Value {
         let mut installs: Vec<serde_json::Value> = Vec::new();
         if let Ok(entries) = std::fs::read_dir(services.root.join("packages")) {
             for entry in entries.flatten() {
-                let mut slots: Vec<String> = std::fs::read_dir(entry.path())
-                    .map(|slots| {
+                let mut slots: Vec<String> =
+                    std::fs::read_dir(entry.path()).map_or_default(|slots| {
                         slots
                             .flatten()
                             .map(|slot| slot.file_name().to_string_lossy().into_owned())
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 slots.sort();
                 installs.push(json!({
                     "id": entry.file_name().to_string_lossy(),
@@ -88,8 +87,7 @@ pub(super) fn store_diagnostics() -> serde_json::Value {
         }
         installs.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
         let staging_entries = std::fs::read_dir(services.root.join("staging"))
-            .map(|entries| entries.flatten().count())
-            .unwrap_or(0);
+            .map_or(0, |entries| entries.flatten().count());
         json!({
             "root": services.root.to_string_lossy(),
             "installs": installs,

@@ -13,7 +13,13 @@ FORBIDDEN_MARKERS = [
     "eslint-disable",
     "fallow-ignore",
     "#[allow(clippy",
+    "#[expect(clippy",
+    "#![allow(",
 ]
+
+# ext/mybro-native/Cargo.toml turns lints off only in its [lints] tables: four
+# for good, and one line per lint that is not clean yet. That list only shrinks.
+MAX_ALLOWED_LINTS = 52
 
 violations = []
 
@@ -49,6 +55,16 @@ for path in source_files():
             violations.append(
                 f"{rel}: injected installers must use serializedInstallerSource so coverage instrumentation cannot reach the page"
             )
+
+manifest = ROOT / "ext/mybro-native/Cargo.toml"
+allowed_lints = [
+    line for line in manifest.read_text(encoding="utf-8").splitlines() if re.match(r'^[a-z_]+ = "allow"', line)
+]
+if len(allowed_lints) > MAX_ALLOWED_LINTS:
+    violations.append(
+        f"{manifest.relative_to(ROOT)}: {len(allowed_lints)} lints are allowed, the ceiling is {MAX_ALLOWED_LINTS}; "
+        "fix the code instead of allowing a lint, and lower the ceiling when a line goes"
+    )
 
 if violations:
     print("static guardrails failed:", file=sys.stderr)

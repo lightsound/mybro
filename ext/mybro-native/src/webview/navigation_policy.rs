@@ -272,7 +272,9 @@ mod tests {
         assert_eq!(recent.len(), 3);
         assert!(!admit_window_creation_at(
             &mut recent,
-            start + WINDOW_CREATION_BURST_WINDOW - Duration::from_millis(1)
+            (start + WINDOW_CREATION_BURST_WINDOW)
+                .checked_sub(Duration::from_millis(1))
+                .unwrap()
         ));
         assert!(admit_window_creation_at(
             &mut recent,

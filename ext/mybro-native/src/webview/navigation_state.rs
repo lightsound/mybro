@@ -9,13 +9,12 @@ use serde_json::json;
 
 use crate::extensions;
 
-/// The current absolute URL of a WKWebView, or an empty string.
+/// The current absolute URL of a `WKWebView`, or an empty string.
 pub(super) fn web_url(web: &AnyObject) -> String {
     // SAFETY: WKWebView's documented URL getter.
     let url: Option<Retained<NSURL>> = unsafe { msg_send![web, URL] };
     url.and_then(|u| u.absoluteString())
-        .map(|s| s.to_string())
-        .unwrap_or_default()
+        .map_or_default(|s| s.to_string())
 }
 
 /// Whether WebKit still considers the webview's main navigation in flight.
@@ -40,7 +39,7 @@ fn data_store_persistent(web: &AnyObject) -> bool {
     }
 }
 
-/// Navigation state of a WKWebView plus mybro-only creation diagnostics.
+/// Navigation state of a `WKWebView` plus mybro-only creation diagnostics.
 pub(super) fn navigation_state(web: &AnyObject, loading: bool, prewarm_adopted: bool) -> JsonValue {
     // SAFETY: WKWebView getters.
     let (title, back, forward) = unsafe {
@@ -51,7 +50,7 @@ pub(super) fn navigation_state(web: &AnyObject, loading: bool, prewarm_adopted: 
     };
     json!({
         "url": web_url(web),
-        "title": title.map(|t| t.to_string()).unwrap_or_default(),
+        "title": title.map_or_default(|t| t.to_string()),
         "loading": loading,
         "canGoBack": back,
         "canGoForward": forward,

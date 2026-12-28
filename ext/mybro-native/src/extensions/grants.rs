@@ -4,13 +4,13 @@ use super::{
     GRANTED_EXPLICITLY,
     objc_collections::{match_pattern_string, object_description, set_objects},
     webkit_types::{
-        WKWebExtension, WKWebExtensionContext, WKWebExtensionContextExt, WKWebExtensionExt,
-        WKWebExtensionMatchPattern, WKWebExtensionMatchPatternExt,
+        WKWebExtension, WKWebExtensionContext, WKWebExtensionContextExt as _,
+        WKWebExtensionExt as _, WKWebExtensionMatchPattern, WKWebExtensionMatchPatternExt as _,
     },
 };
 
 /// Grants every permission WebKit parsed from the fixture manifest on the
-/// main thread. Permission elements are NSString values; a malformed
+/// main thread. Permission elements are `NSString` values; a malformed
 /// wrong-class element is not sent to the grant call.
 pub(super) fn grant_requested_permissions(
     extension_object: &WKWebExtension,

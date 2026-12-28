@@ -12,10 +12,10 @@ const MAX_INSTALLS: usize = 32;
 pub(super) fn install_impl(token: String) -> Result<Vec<ExtensionRecord>, String> {
     let _lifecycle = LIFECYCLE_LOCK
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let inspection = consume_inspection(&token)?;
     if list_records()?.len() >= MAX_INSTALLS {
-        crate::ext_package::remove_tree(&inspection.staged_dir).ok();
+        let _ = crate::ext_package::remove_tree(&inspection.staged_dir);
         return Err(format!("MyBro holds at most {MAX_INSTALLS} extensions"));
     }
     let id = random_uuid()?;
@@ -24,7 +24,7 @@ pub(super) fn install_impl(token: String) -> Result<Vec<ExtensionRecord>, String
         extension_store::move_inspection_to_slot(&services.store, &inspection, &install_id, 1)
     })
     .inspect_err(|_error| {
-        crate::ext_package::remove_tree(&inspection.staged_dir).ok();
+        let _ = crate::ext_package::remove_tree(&inspection.staged_dir);
     })?;
 
     let now = extension_store::now_secs();
@@ -68,7 +68,7 @@ pub(super) fn install_impl(token: String) -> Result<Vec<ExtensionRecord>, String
     }
     let save = services_result_mut(|services| services.store.put_record(record.clone()));
     if let Err(error) = save {
-        unload_extension_on_main(&id).ok();
+        let _ = unload_extension_on_main(&id);
         remove_package_install_quietly(&package_dir);
         return Err(error);
     }

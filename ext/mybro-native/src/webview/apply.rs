@@ -1,5 +1,5 @@
 use objc2::{
-    DefinedClass, msg_send,
+    DefinedClass as _, msg_send,
     rc::{Allocated, Retained},
     runtime::{AnyObject, Bool},
 };
@@ -30,7 +30,7 @@ impl WebState {
         };
         // Rule-list objects are immutable and identity-stable: pointer
         // equality decides whether a list is already attached.
-        let ptr = |list: &Retained<WKContentRuleList>| &**list as *const WKContentRuleList as usize;
+        let ptr = |list: &Retained<WKContentRuleList>| &raw const **list as usize;
         let desired = if self.props.content_blocking {
             content_blocking::lists()
         } else {
@@ -81,7 +81,7 @@ impl WebState {
                 let script: Retained<AnyObject> = msg_send![
                     alloc,
                     initWithSource: &*NSString::from_str(source),
-                    injectionTime: at_end as isize,
+                    injectionTime: isize::from(at_end),
                     forMainFrameOnly: Bool::YES
                 ];
                 let _: () = msg_send![&content, addUserScript: &*script];
@@ -96,7 +96,7 @@ impl WebState {
         }
     }
 
-    pub(super) fn apply_user_agent(&mut self) {
+    pub(super) fn apply_user_agent(&self) {
         let Some(web) = &self.web else { return };
         let user_agent = self.props.user_agent.as_deref().map(NSString::from_str);
         // SAFETY: WebKit's documented API.
@@ -158,7 +158,7 @@ impl WebState {
         }
     }
 
-    fn load_src(&mut self, src: &str, interaction_key: Option<&str>) {
+    fn load_src(&self, src: &str, interaction_key: Option<&str>) {
         let Some(web) = &self.web else { return };
         self.handler.note_url_source_load();
         let restore_key = if interaction_state::interaction_state_restore_allowed(src) {

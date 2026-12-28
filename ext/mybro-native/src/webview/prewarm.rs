@@ -16,8 +16,8 @@ use objc2_foundation::{NSRect, NSString};
 use super::{
     class, content_blocking, set_draws_background_transparent, webkit,
     webkit_types::{
-        WKPreferencesExt, WKWebViewConfiguration, WKWebViewConfigurationExt, WKWebsiteDataStore,
-        WKWebsiteDataStoreExt,
+        WKPreferencesExt as _, WKWebViewConfiguration, WKWebViewConfigurationExt,
+        WKWebsiteDataStore, WKWebsiteDataStoreExt as _,
     },
 };
 use crate::extensions;

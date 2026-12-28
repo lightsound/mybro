@@ -1,5 +1,5 @@
 pub(super) fn random_uuid() -> Result<String, String> {
-    use std::io::Read;
+    use std::io::Read as _;
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut file| file.read_exact(&mut bytes))

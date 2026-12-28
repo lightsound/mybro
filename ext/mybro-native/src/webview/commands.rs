@@ -1,5 +1,5 @@
 use nsh_core::JsonValue;
-use objc2::{DefinedClass, msg_send, rc::Retained, runtime::AnyObject};
+use objc2::{DefinedClass as _, msg_send, rc::Retained, runtime::AnyObject};
 
 use super::{
     WebState,
@@ -17,7 +17,7 @@ impl WebState {
             return;
         }
         if name == "vaultSaveResponse" {
-            let id = args.get("id").and_then(|id| id.as_u64());
+            let id = args.get("id").and_then(JsonValue::as_u64);
             let choice = args.get("choice").and_then(|choice| choice.as_str());
             if let (Some(id), Some(choice)) = (id, choice) {
                 if !self.handler.ivars().vault.answer_save_response(id, choice) {
@@ -37,7 +37,7 @@ impl WebState {
             return;
         }
         if name == "vaultFillResponse" {
-            let id = args.get("id").and_then(|id| id.as_u64());
+            let id = args.get("id").and_then(JsonValue::as_u64);
             let choice = args.get("choice").and_then(|choice| choice.as_str());
             if let (Some(id), Some(choice)) = (id, choice) {
                 if !self.handler.ivars().vault.answer_fill_response(id, choice) {
@@ -65,7 +65,7 @@ impl WebState {
         if name == "closePopup" {
             let id = args
                 .get("id")
-                .and_then(|id| id.as_u64())
+                .and_then(JsonValue::as_u64)
                 .and_then(|id| usize::try_from(id).ok());
             if let Some(id) = id {
                 if !popup::close(id) {
@@ -79,12 +79,12 @@ impl WebState {
         if name == "answerPopupClose" {
             let id = args
                 .get("id")
-                .and_then(|id| id.as_u64())
+                .and_then(JsonValue::as_u64)
                 .and_then(|id| usize::try_from(id).ok());
             if let Some(id) = id {
                 let leave = args
                     .get("leave")
-                    .and_then(|value| value.as_bool())
+                    .and_then(JsonValue::as_bool)
                     .unwrap_or(false);
                 if !popup::answer_close(id, leave) {
                     log::warn!(
@@ -108,7 +108,7 @@ impl WebState {
             return;
         }
         if name == "setContentBlocking" {
-            if let Some(enabled) = args.get("enabled").and_then(|enabled| enabled.as_bool()) {
+            if let Some(enabled) = args.get("enabled").and_then(JsonValue::as_bool) {
                 self.props.content_blocking = enabled;
                 self.apply_content_blocking();
             } else {
@@ -233,10 +233,10 @@ impl WebState {
         }
     }
 
-    fn run_evaluation_command(&mut self, name: &str, args: &JsonValue) {
+    fn run_evaluation_command(&self, name: &str, args: &JsonValue) {
         let id = args
             .get("id")
-            .and_then(|id| id.as_u64())
+            .and_then(JsonValue::as_u64)
             .and_then(|id| u32::try_from(id).ok());
         let Some(id) = id else { return };
         match name {

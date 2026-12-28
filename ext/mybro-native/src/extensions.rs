@@ -1,4 +1,4 @@
-//! Process-wide WKWebExtension wiring for mybro: the persistent production
+//! Process-wide `WKWebExtension` wiring for mybro: the persistent production
 //! controller, the user-consented local package lifecycle (inspect, install,
 //! update, enable, disable, uninstall) and the adapter that maps mybro's real
 //! tab model onto WebKit's extension tab/window protocols.
@@ -83,15 +83,15 @@ use unsupported_apis::unsupported_apis_for_context;
 use update::update_impl;
 use webkit_types::{
     WKWebExtension, WKWebExtensionContext, WKWebExtensionController,
-    WKWebExtensionControllerConfiguration, WKWebExtensionControllerConfigurationExt,
+    WKWebExtensionControllerConfiguration, WKWebExtensionControllerConfigurationExt as _,
 };
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use nsh_core::prelude::*;
 use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject,
-    runtime::AnyProtocol, sel,
+    ClassType as _, DefinedClass as _, MainThreadMarker, msg_send, rc::Retained,
+    runtime::AnyObject, runtime::AnyProtocol, sel,
 };
 use objc2_foundation::NSString;
 use serde_json::json;
@@ -138,7 +138,7 @@ struct FixtureState {
 }
 
 impl FixtureState {
-    fn loading(path: String) -> Self {
+    const fn loading(path: String) -> Self {
         Self {
             path,
             phase: "loading",
@@ -152,7 +152,7 @@ impl FixtureState {
         }
     }
 
-    fn missing() -> Self {
+    const fn missing() -> Self {
         Self::loading(String::new())
     }
 }
@@ -164,14 +164,14 @@ thread_local! {
     /// The completion timestamp is the wedge signal — a zombie's load
     /// completion returns inside milliseconds because the call was a no-op,
     /// while a real boot holds it open.
-    static BACKGROUND_LOADS: std::cell::RefCell<std::collections::HashMap<String, BackgroundLoad>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static BACKGROUND_LOADS: RefCell<HashMap<String, BackgroundLoad>> =
+        RefCell::new(HashMap::new());
 }
 
 /// One load's lifecycle: when it started, and when WebKit's completion
 /// answered (if it ever did — a hung worker's never does, Lilo-measured).
 pub(super) struct BackgroundLoad {
-    pub(super) started: std::time::Instant,
+    pub(super) started: Instant,
     pub(super) completed: bool,
 }
 
@@ -200,7 +200,7 @@ pub(super) fn background_load_in_flight(extension_id: &str) -> bool {
 }
 
 /// Wakes one extension's worker through WebKit's `loadBackgroundContent`,
-/// the documented explicit-start API Lilo's BackgroundSupervisor is built
+/// the documented explicit-start API Lilo's `BackgroundSupervisor` is built
 /// on. Returns whether the wake was even attempted — a missing context or a
 /// WebKit without the selector degrades to no-wake, and the caller answers
 /// as though no receiver existed rather than pretending.
@@ -209,7 +209,7 @@ pub(super) fn load_background_content(extension_id: &str) -> bool {
         slot.borrow_mut().insert(
             extension_id.to_owned(),
             BackgroundLoad {
-                started: std::time::Instant::now(),
+                started: Instant::now(),
                 completed: false,
             },
         );
@@ -388,15 +388,12 @@ pub(super) fn manifest_declares_permission(extension_id: &str, permission: &str)
 struct LoadedExtension {
     /// The record this context was loaded for; kept so diagnostics can tell
     /// which package generation a live context belongs to.
-    #[allow(dead_code)]
     record: ExtensionRecord,
     /// The package directory the context was loaded from.
-    #[allow(dead_code)]
     package_dir: PathBuf,
     /// Retained for the context's lifetime: WebKit does not document whether
     /// a context strongly retains its extension object, and unloading must
     /// never leave a context whose extension was freed underneath it.
-    #[allow(dead_code)]
     extension: Retained<WKWebExtension>,
     context: Retained<WKWebExtensionContext>,
 }
@@ -534,11 +531,10 @@ pub(crate) fn initialize_from_environment() {
         log::error!("mybro/extensions: store initialization failed: {error}");
         return;
     }
-    services_result_mut(|services| {
+    let _ = services_result_mut(|services| {
         services.store.sweep_orphans();
         Ok(())
-    })
-    .ok();
+    });
     // Installed extensions use the same startup path in fixture mode as in
     // production: a fresh process must reload persisted enabled records
     // without any lifecycle call. The fixture autoload below is additional
@@ -590,7 +586,7 @@ fn loaded_error_census() -> serde_json::Value {
         let borrowed = slot.borrow();
         let mut out = serde_json::Map::new();
         if let Some(runtime) = borrowed.as_ref() {
-            for (id, loaded) in runtime.loaded.iter() {
+            for (id, loaded) in &runtime.loaded {
                 unsafe {
                     // SAFETY: the context is live; errors is its documented
                     // readonly NSArray property. The census reads the array's
@@ -712,11 +708,9 @@ fn status_json() -> String {
 /// navigations to the extension's base URL cancel in any webview not created
 /// with this configuration, so creation-time selection is the only correct
 /// hosting shape; it returns nil until the context is loaded.
-pub(crate) fn page_configuration_for_url(
-    url: &str,
-) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+pub(crate) fn page_configuration_for_url(url: &str) -> Option<Retained<AnyObject>> {
     use objc2::msg_send;
-    objc2::MainThreadMarker::new()?;
+    MainThreadMarker::new()?;
     let scheme_end = url.find("://")?;
     let scheme = &url[..scheme_end];
     if scheme != "chrome-extension" && scheme != "webkit-extension" {
@@ -732,11 +726,11 @@ pub(crate) fn page_configuration_for_url(
         let borrowed = slot.borrow();
         let runtime = borrowed.as_ref()?;
         let loaded = runtime.loaded.get(&host)?;
-        let context: &objc2::runtime::AnyObject = loaded.context.as_ref();
+        let context: &AnyObject = loaded.context.as_ref();
         // SAFETY: `context` is a live loaded WKWebExtensionContext and
         // webViewConfiguration is its documented Tab-purpose configuration
         // factory, returning a fresh copy the caller owns.
-        let configuration: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> =
+        let configuration: Option<Retained<AnyObject>> =
             unsafe { msg_send![context, webViewConfiguration] };
         configuration
     })
@@ -770,10 +764,9 @@ fn perform_action_on_main(id: &str, x: f64, y: f64, width: f64, height: f64) -> 
         // performActionForTab: with a nil tab is the documented default-action
         // trigger. If the action presents a popup, the delegate method fires
         // asynchronously once the popover is ready.
-        let context: &objc2::runtime::AnyObject = loaded.context.as_ref();
-        let _: () = unsafe {
-            msg_send![context, performActionForTab: std::ptr::null::<objc2::runtime::AnyObject>()]
-        };
+        let context: &AnyObject = loaded.context.as_ref();
+        let _: () =
+            unsafe { msg_send![context, performActionForTab: std::ptr::null::<AnyObject>()] };
         Ok(())
     })
 }
@@ -783,7 +776,7 @@ fn perform_action_on_main(id: &str, x: f64, y: f64, width: f64, height: f64) -> 
 /// it. Reports what it found so a harness failure stays diagnostic.
 fn order_window_front_on_main() -> Result<(), String> {
     use objc2_app_kit::NSApplication;
-    let Some(mtm) = objc2::MainThreadMarker::new() else {
+    let Some(mtm) = MainThreadMarker::new() else {
         return Err("not on the main thread".to_owned());
     };
     let application = NSApplication::sharedApplication(mtm);
@@ -804,7 +797,6 @@ fn order_window_front_on_main() -> Result<(), String> {
 /// than guessed.
 fn action_states_on_main() -> Result<String, String> {
     use objc2::msg_send;
-    use objc2::rc::Retained;
     EXTENSION_RUNTIME.with(|slot| {
         let borrowed = slot.borrow();
         let runtime = borrowed
@@ -812,15 +804,15 @@ fn action_states_on_main() -> Result<String, String> {
             .ok_or_else(|| "the extension controller is not initialized".to_owned())?;
         let mut states = serde_json::Map::new();
         for (id, loaded) in &runtime.loaded {
-            let context: &objc2::runtime::AnyObject = loaded.context.as_ref();
+            let context: &AnyObject = loaded.context.as_ref();
             // SAFETY: actionForTab: with nil is the documented default-action
             // accessor on a live loaded context.
-            let action: Option<Retained<objc2::runtime::AnyObject>> = unsafe {
-                msg_send![context, actionForTab: std::ptr::null::<objc2::runtime::AnyObject>()]
-            };
-            let state = action
-                .map(|action| action_popup::action_state_json(&action))
-                .unwrap_or_else(|| serde_json::json!({"actionMissing": true}));
+            let action: Option<Retained<AnyObject>> =
+                unsafe { msg_send![context, actionForTab: std::ptr::null::<AnyObject>()] };
+            let state = action.map_or_else(
+                || serde_json::json!({"actionMissing": true}),
+                |action| action_popup::action_state_json(&action),
+            );
             states.insert(id.clone(), state);
         }
         Ok(serde_json::Value::Object(states).to_string())
@@ -829,7 +821,7 @@ fn action_states_on_main() -> Result<String, String> {
 
 /// Local extension package management and lifecycle operations.
 #[module]
-pub struct Extensions;
+pub(crate) struct Extensions;
 
 #[module]
 impl Extensions {
@@ -837,7 +829,7 @@ impl Extensions {
     /// The picker is NSH's official Rust-only file-dialog service; validation
     /// happens after selection because one macOS dialog may legitimately
     /// return either a folder or a zip.
-    pub async fn pick_package() -> Result<Option<String>, String> {
+    pub(crate) async fn pick_package() -> Result<Option<String>, String> {
         let dialog = nsh_core::file_dialog::OpenDialog::files_and_folders()
             .title("Choose Extension")
             .button_label("Choose");
@@ -859,7 +851,7 @@ impl Extensions {
 
     /// Validates and privately stages a chosen package, returning the exact
     /// metadata any consent UI may show. Nothing is installed or loaded here.
-    pub async fn inspect(path: String) -> Result<InspectedExtension, String> {
+    pub(crate) async fn inspect(path: String) -> Result<InspectedExtension, String> {
         blocking(move || inspect_impl(path))
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
@@ -867,49 +859,52 @@ impl Extensions {
 
     /// Validates, signature-verifies and privately stages a chosen `.crx`
     /// package for the Chrome-compat route. Nothing is installed or loaded.
-    pub async fn inspect_crx(path: String) -> Result<InspectedExtension, String> {
+    pub(crate) async fn inspect_crx(path: String) -> Result<InspectedExtension, String> {
         blocking(move || inspect_crx_impl(path))
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
     }
 
     /// Discards a private staged inspection after cancelled consent.
-    pub async fn discard_inspection(token: String) -> Result<(), String> {
+    pub(crate) async fn discard_inspection(token: String) -> Result<(), String> {
         blocking(move || discard_inspection_impl(token))
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
     }
 
     /// Installs an already inspected package after explicit user consent.
-    pub async fn install(token: String) -> Result<Vec<ExtensionRecord>, String> {
+    pub(crate) async fn install(token: String) -> Result<Vec<ExtensionRecord>, String> {
         blocking(move || install_impl(token))
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
     }
 
     /// Replaces an installed package with an already inspected update after explicit user consent.
-    pub async fn update(id: String, token: String) -> Result<Vec<ExtensionRecord>, String> {
+    pub(crate) async fn update(id: String, token: String) -> Result<Vec<ExtensionRecord>, String> {
         blocking(move || update_impl(id, token))
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
     }
 
     /// Lists installed extensions and honest load errors.
-    pub async fn list() -> Result<Vec<ExtensionRecord>, String> {
+    pub(crate) async fn list() -> Result<Vec<ExtensionRecord>, String> {
         blocking(list_records)
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
     }
 
     /// Enables or disables an extension. Disabled extensions are unloaded and produce no new injection or events.
-    pub async fn set_enabled(id: String, enabled: bool) -> Result<Vec<ExtensionRecord>, String> {
+    pub(crate) async fn set_enabled(
+        id: String,
+        enabled: bool,
+    ) -> Result<Vec<ExtensionRecord>, String> {
         blocking(move || set_enabled_impl(id, enabled))
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
     }
 
     /// Unloads an extension, deletes its WebKit data records, then removes its package and metadata.
-    pub async fn uninstall(id: String) -> Result<Vec<ExtensionRecord>, String> {
+    pub(crate) async fn uninstall(id: String) -> Result<Vec<ExtensionRecord>, String> {
         blocking(move || uninstall_impl(id))
             .await
             .unwrap_or_else(|error| Err(error.to_string()))
@@ -922,7 +917,7 @@ impl Extensions {
     /// when exactly that webview registers as an extension tab, or fails
     /// closed after a bounded timeout. Registration replaces any previous
     /// listener.
-    pub fn on_open_new_tab_request(
+    pub(crate) fn on_open_new_tab_request(
         #[args(request)] listener: Callback<OpenNewTabRequest>,
         cx: CallCx<'_>,
     ) {
@@ -932,7 +927,7 @@ impl Extensions {
     /// Performs the extension's action as though the toolbar button was
     /// clicked, carrying the button's measured window rect (CSS pixels,
     /// top-left origin) so the popup can anchor to it.
-    pub async fn perform_action(
+    pub(crate) async fn perform_action(
         id: String,
         x: f64,
         y: f64,
@@ -945,17 +940,17 @@ impl Extensions {
     /// A JSON survey of every loaded extension's action state: label, badge,
     /// enabled, whether it presents a popup. Read fresh from the live action
     /// objects, so browser chrome can rerender on every query.
-    pub async fn action_states() -> Result<String, String> {
+    pub(crate) async fn action_states() -> Result<String, String> {
         run_on_main(action_states_on_main)
     }
 
     /// Fixture-only harness hook: orders the first application window key and
     /// front. A browser window is always visible when the user clicks an
-    /// action in production, and NSPopover cannot present in an invisible
+    /// action in production, and `NSPopover` cannot present in an invisible
     /// window — measured in the round-2 harness, whose host never orders its
     /// windows in — so the harness reproduces the production condition
     /// through this hook instead of weakening the presentation evidence.
-    pub async fn test_order_window_front() -> Result<(), String> {
+    pub(crate) async fn test_order_window_front() -> Result<(), String> {
         if !test_fixture_configured() {
             return Err("test_order_window_front requires the test fixture".to_owned());
         }
@@ -963,7 +958,7 @@ impl Extensions {
     }
 
     /// A JSON snapshot of controller, fixture, adapter protocol and signature state.
-    pub async fn test_status() -> Result<String, String> {
+    pub(crate) async fn test_status() -> Result<String, String> {
         if !test_fixture_configured() {
             return Ok(
                 json!({"testOnly": true, "available": web_extension_available()}).to_string(),
@@ -977,7 +972,7 @@ impl Extensions {
     /// routing leg (registry lookup, worker wake, onClicked dispatch) without
     /// physically clicking a banner — the one leg it does not measure is the
     /// center's own delivery to the delegate, which the platform owns.
-    pub async fn test_notification_press(center_id: String) -> Result<bool, String> {
+    pub(crate) async fn test_notification_press(center_id: String) -> Result<bool, String> {
         if !test_fixture_configured() {
             return Err("test_notification_press requires the test fixture".to_owned());
         }
@@ -985,12 +980,15 @@ impl Extensions {
     }
 
     /// Fixture-only harness hook: emits an idle state change through the
-    /// exact path a real transition takes (push_worker_event, wake, queue,
+    /// exact path a real transition takes (`push_worker_event`, wake, queue,
     /// flush). Synthetic only in its trigger — the state machine's own
     /// transition logic is unit-tested and the machine's real readings are
     /// measured through queryState against idleSeconds — so every leg of the
     /// security-critical path carries real evidence.
-    pub async fn test_idle_emit(extension_id: String, state: String) -> Result<bool, String> {
+    pub(crate) async fn test_idle_emit(
+        extension_id: String,
+        state: String,
+    ) -> Result<bool, String> {
         if !test_fixture_configured() {
             return Err("test_idle_emit requires the test fixture".to_owned());
         }
@@ -1002,7 +1000,7 @@ impl Extensions {
     /// use. The wedge itself lives in the probe package; this hook only
     /// delivers the browser-owned control event, so production extensions
     /// have no such listener and no such behavior.
-    pub async fn test_wedge_worker(extension_id: String) -> Result<bool, String> {
+    pub(crate) async fn test_wedge_worker(extension_id: String) -> Result<bool, String> {
         if !test_fixture_configured() {
             return Err("test_wedge_worker requires the test fixture".to_owned());
         }
@@ -1018,7 +1016,7 @@ impl Extensions {
     /// Fixture-only harness hook: the identifiers the notification center
     /// actually holds delivered right now — the ground truth of whether a
     /// post landed in the system, independent of the browser's own registry.
-    pub async fn test_delivered_notifications() -> Result<String, String> {
+    pub(crate) async fn test_delivered_notifications() -> Result<String, String> {
         if !test_fixture_configured() {
             return Err("test_delivered_notifications requires the test fixture".to_owned());
         }
