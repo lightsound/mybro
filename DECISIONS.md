@@ -383,3 +383,15 @@ fallow は TS/JS しか見ないため、コードの半分以上を占める `e
 - **結果の破棄は `let _ = ...;` に統一**: `unused_result_ok` を有効にして `.ok();` をやめた。rustc の `unused_results`・`let_underscore_drop` と clippy の `let_underscore_must_use` は、3つ揃うと結果を捨てる手段がなくなるため採用しない。
 - **未使用依存は cargo-shear**(cargo-machete ではなく): machete は正規表現、shear は rust-analyzer のパーサで解析し、置き場所違いの依存と未参照ファイルも見る。両者とも `nsh-base` を検出した。ソースから参照がなく、`nsh-platform-macos` 経由で同じ feature のまま入るので削除した。
 - **重複は cargo-dupes**(jscpd ではなく): AST を正規化して比較するので識別子違いの重複を拾える(jscpd 65 箇所 2.1% に対し、完全一致 83 グループ 5.2% + 類似 15 グループ 1.1%)。fingerprint による ignore が fallow の baseline と同じ運用になる。0.2 系の新しいツールである点は承知の上の採用で、fingerprint が環境で揺れるようなら件数の上限(`max_exact_duplicates`)に切り替える。
+
+## 2026-12-28: fallow を 4 系に上げ、最厳の設定にし直す
+
+2025-12-10 の「strictest」は fallow 3 の既定に対してのもので、実際には最厳ではなかった。fallow 4.1.0 に上げて設定し直した。
+
+- **重複モードの名前が逆だった**: fallow 3 の `strict` は「完全一致だけを拾う」最も狭いモード(4 系で `exact` に改名)。最も広い `loose`(識別子とリテラルの違いを無視)にし、テストファイルも対象に入れた。検出は 2.2% から 31.9%(1,222 グループ)に増え、全件を baseline に入れた。
+- **全ルールを明示的に `error`**: fallow 4 は多くの既定を `warn` か `off` に下げたため、既定に任せず全ルールを列挙した。新しく効くのは `test-only-export`(98)、`low-signal-test`(27)、`constant-parameter`(8) など。既存分は `.fallow-dead-code-baseline.json` に入れた。2025-12-10 の「dead code は baseline なしでゼロ」は、狭義の未使用(ファイル・export・依存)については今も成り立つ。唯一残っていた未使用 export(`src/dnd.ts` の `dragMovers`)は export を外した。
+- **テストを test entry として宣言**: fallow に NSH のプラグインはないので、`framework` に `nsh-test` を定義した。`supportEntry` のままだと fallow はテストがどのファイルも覆っていないと見なし(ファイルカバレッジ 0.0%)、CRAP の見積もりも全関数「未テスト」扱いだった。宣言後は shim の4ファイルを除く全ファイルがテストから届くと判定され、health の指摘は 735 から 290 に減った。`untested-file` と `untested-export` も実際に効くゲートになった。
+- **`ext/mybro-native` の JS も対象に**: shim(約2,000行)は Rust が `include_str!` で埋め込むだけでどこからも import されないため `dynamicallyLoaded`、テスト用拡張は test entry とした。shim は WebKit の中でしか動かず import できるテストがないので、この4ファイルだけ `untested-file` を外している。
+- **全体ゲートを追加**: これまでは `fallow audit` による差分だけだった。`dead-code`・`duplication`・`health` をプロジェクト全体に対して回し、baseline にない指摘と、指摘が消えたのに残っている baseline の両方で落とす(`--fail-on-stale-baseline`)。baseline は減る一方になる。
+- **security は差分ゲート**: `fallow security` には baseline がないため、変更行が新しい候補を足したときだけ落とす(`--gate new`)。現時点の候補5件はすべてテスト用 fixture と harness の中(`Math.random` と `postMessage(..., "*")`)。
+- **2段階で入れる**: この変更自身が「設定を緩めた」「baseline を増やした」と判定されるため、`weakened-test` は一旦 `warn` とし、`audit.failOnWeakening` と `--fail-on-baseline-growth` は次の変更で有効にする。

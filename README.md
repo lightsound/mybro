@@ -16,7 +16,7 @@ The map connects high-churn features to their TypeScript/native implementation b
 
 ```sh
 bun install
-scripts/verify.sh quick       # static guardrails, rustfmt, cargo shear/dupes, nsh check, fallow diff audit
+scripts/verify.sh quick       # static guardrails, rustfmt, cargo shear/dupes, nsh check, fallow (whole project + diff audit)
 scripts/verify.sh test        # headless behavior suite with JUnit evidence
 scripts/verify.sh coverage    # headless suite with LCOV evidence
 scripts/verify.sh ci          # the CI lane

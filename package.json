@@ -9,6 +9,6 @@
     "verify:ci": "sh scripts/verify.sh ci"
   },
   "devDependencies": {
-    "fallow": "^3.56.0"
+    "fallow": "4.1.0"
   }
 }

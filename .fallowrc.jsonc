@@ -1,47 +1,236 @@
 {
-  // mybro — strictest fallow configuration.
+  // mybro — strictest fallow configuration (fallow 4).
   // NSH is unknown to fallow's framework detection: the app is the runtime root,
   // while the standalone NSH tests are support entries that do not ship in production.
+  "minimumVersion": "4.1.0",
   "entry": ["App.tsx"],
-  // Globbed support entries make newly added NSH tests and harnesses auditable
-  // by default; only non-test fixture drivers need explicit patterns below.
-  "supportEntry": [
-    "**/*.test.ts",
-    "**/*.test.tsx",
-    "**/*.harness.tsx",
-    "**/window-open-probe.app.tsx",
-    "**/multiwindow-test-fixtures.ts"
+  // NSH's test runner has no fallow plugin, so its tests are declared here.
+  // The globs make newly added NSH tests and harnesses auditable by default,
+  // and as test entry points they are what fallow counts as covering a file.
+  "framework": [
+    {
+      "name": "nsh-test",
+      "detection": { "type": "fileExists", "pattern": "nsh.json" },
+      "entryPoints": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.harness.tsx",
+        // Helpers only tests import. A new one is reported as test-only-file
+        // until it is named here.
+        "harness-kit.tsx",
+        "property-test-utils.ts",
+        "test-persistence-seed.ts",
+        "*-property-fixtures.ts",
+        "multiwindow-test-fixtures.ts",
+        // Extension packages the real-macOS harnesses load: WebKit reads
+        // their scripts from manifest.json and the probe pages, not from an
+        // import.
+        "ext/mybro-native/test-fixtures/**/*.{js,html}"
+      ],
+      "entryPointRole": "test"
+    }
   ],
-  "ignorePatterns": [".nsh/**", "ext/**"],
+  // The fixture app a real-macOS harness launches in place of App.tsx.
+  "supportEntry": ["**/window-open-probe.app.tsx"],
+  // The compatibility shim mybro-native embeds with include_str! and writes
+  // into prepared extension packages (ext_prepare.rs). No TypeScript imports it.
+  "dynamicallyLoaded": ["ext/mybro-native/shim/*.js"],
+  // No test can import the shim: it only runs inside WebKit, where the
+  // real-macOS extension harnesses exercise it. untested-file cannot see that.
+  "overrides": [
+    {
+      "files": ["ext/mybro-native/shim/*.js"],
+      "rules": { "untested-file": "off" }
+    }
+  ],
+  "ignorePatterns": [".nsh/**", "ext/mybro-native/target/**"],
   // mybro-native is a runtime-provided package: the nsh host binary links it
   // from nsh.json's path dependency, so no package.json can or should declare
   // it. every new importer otherwise re-introduced the same structural false
   // positive; this is fallow's documented ignoreDependencies case.
   "ignoreDependencies": ["mybro-native"],
   "includeEntryExports": true,
+  "failOnParseError": true,
+  // What existed when a rule was turned on. Each file only shrinks: fix a
+  // finding and re-save, never re-save to admit a new one.
   "baselines": {
+    "deadCode": ".fallow-dead-code-baseline.json",
     "health": ".fallow-health-baseline.json",
-    "dupes": ".fallow-dupes-baseline.json"
+    "duplication": ".fallow-dupes-baseline.json"
   },
-  "duplicates": {
+  // loose is the widest mode: names and literal values do not have to match.
+  // (fallow 3 called the narrowest mode "strict"; fallow 4 renamed it "exact".)
+  // Tests and generated-output defaults are compared like everything else.
+  "duplication": {
     "enabled": true,
-    "mode": "strict",
+    "mode": "loose",
     "near": true,
     "minTokens": 30,
     "minLines": 4,
-    "threshold": 0.0
+    "ignoreSymlinks": false,
+    "ignoreDefaults": false,
+    "tests": {
+      "ignore": false
+    }
   },
   "health": {
     "maxCyclomatic": 10,
     "maxCognitive": 8,
     "maxCrap": 20.0,
-    "maxUnitSize": 40
+    "maxUnitSize": 40,
+    "maxFileLines": 500,
+    "failOnStaleThresholdOverride": true
   },
+  // fallow audit judges a change: anything it adds or makes worse fails, in
+  // test files too.
+  "audit": {
+    "gate": "new-only",
+    "worsened": "error",
+    "failOnFindings": true,
+    "gateTestFiles": true
+  },
+  "testOnlyExports": {
+    "includeTypes": true
+  },
+  // Every rule fallow 4.1 has, as an error. fallow 4 lowered many defaults to
+  // warn or off, so nothing here is left to a default. The one exception is
+  // weakened-test, at warn until the change that adds the ext/ entries above
+  // has landed: that change is itself what the rule reports.
   "rules": {
-    "unused-files": "error",
-    "unused-exports": "error",
-    "unused-types": "error",
-    "private-type-leaks": "error",
-    "deprecated-exports-in-use": "error"
+    "unused-file": "error",
+    "unused-export": "error",
+    "unused-type": "error",
+    "private-type-leak": "error",
+    "deprecated-export-in-use": "error",
+    "unused-dependency": "error",
+    "unused-dev-dependency": "error",
+    "unused-optional-dependency": "error",
+    "unused-enum-member": "error",
+    "unused-class-member": "error",
+    "unused-namespace-member": "error",
+    "unused-protected-class-member": "error",
+    "namespace-escape": "error",
+    "test-only-export": "error",
+    "test-only-file": "error",
+    "unconsumed-workspace-export": "error",
+    "unused-package-import": "error",
+    "missing-package-target": "error",
+    "low-signal-test": "error",
+    "unused-store-member": "error",
+    "unprovided-inject": "error",
+    "unrendered-component": "error",
+    "unused-component-prop": "error",
+    "absent-component-prop": "error",
+    "constant-parameter": "error",
+    "unused-component-emit": "error",
+    "unused-component-input": "error",
+    "unused-component-output": "error",
+    "unused-svelte-event": "error",
+    "unused-effect-layer": "error",
+    "unused-tagged-error": "error",
+    "unproduced-catch-tag": "error",
+    "unused-server-action": "error",
+    "unused-load-data-key": "error",
+    "prop-drilling": "error",
+    "thin-wrapper": "error",
+    "duplicate-prop-shape": "error",
+    "css-token-drift": "error",
+    "css-duplicate-block": "error",
+    "css-selector-complexity": "error",
+    "css-dead-surface": "error",
+    "css-broken-reference": "error",
+    "high-cyclomatic-complexity": "error",
+    "high-cognitive-complexity": "error",
+    "high-crap-score": "error",
+    "long-file": "error",
+    "unresolved-import": "error",
+    "unlisted-dependency": "error",
+    "unlisted-binary": "error",
+    "duplicate-export": "error",
+    "duplicate-export-alias": "error",
+    "type-only-dependency": "error",
+    "test-only-dependency": "error",
+    "dev-dependency-in-production": "error",
+    "circular-dependency": "error",
+    "re-export-cycle": "error",
+    "package-cycle": "error",
+    "boundary-violation": "error",
+    "boundary-coverage": "error",
+    "boundary-call-violation": "error",
+    "untested-file": "error",
+    "untested-export": "error",
+    "feature-flag": "error",
+    "stale-suppression": "error",
+    "code-duplication": "error",
+    "invalid-suppression-marker": "error",
+    "invalid-threshold-override": "error",
+    "missing-suppression-reason": "error",
+    "unused-catalog-entry": "error",
+    "empty-catalog-group": "error",
+    "unresolved-catalog-reference": "error",
+    "unused-dependency-override": "error",
+    "misconfigured-dependency-override": "error",
+    "policy-violation": "error",
+    "invalid-client-export": "error",
+    "mixed-client-server-barrel": "error",
+    "misplaced-directive": "error",
+    "route-collision": "error",
+    "dynamic-segment-name-conflict": "error",
+    "weakened-test": "warn",
+    "added-suppression": "error",
+    "test-only-branch": "error",
+    "diverged-clone-sibling": "error",
+    "added-dependency": "error",
+    "introduced-clone-group": "error",
+    "angular-trusted-html": "error",
+    "cleartext-transport": "error",
+    "client-server-leak": "error",
+    "code-injection": "error",
+    "command-injection": "error",
+    "dangerous-html": "error",
+    "deprecated-cipher": "error",
+    "dom-document-write": "error",
+    "dynamic-module-load": "error",
+    "dynamic-regex": "error",
+    "electron-unsafe-webpreferences": "error",
+    "hardcoded-secret": "error",
+    "header-injection": "error",
+    "insecure-cookie": "error",
+    "insecure-randomness": "error",
+    "insecure-temp-file": "error",
+    "jquery-html": "error",
+    "jwt-alg-none": "error",
+    "jwt-verify-missing-algorithms": "error",
+    "llm-call-injection": "error",
+    "mass-assignment": "error",
+    "mysql-multiple-statements": "error",
+    "nextjs-open-redirect": "error",
+    "nosql-injection": "error",
+    "open-redirect": "error",
+    "path-traversal": "error",
+    "permissive-cors": "error",
+    "postmessage-wildcard-origin": "error",
+    "prototype-pollution": "error",
+    "react-router-open-redirect": "error",
+    "redos-regex": "error",
+    "remix-open-redirect": "error",
+    "resource-amplification": "error",
+    "route-send-file": "error",
+    "secret-pii-log": "error",
+    "secret-to-network": "error",
+    "server-only-import": "error",
+    "sql-injection": "error",
+    "ssrf": "error",
+    "ssti": "error",
+    "template-escape-bypass": "error",
+    "tls-validation-disabled": "error",
+    "unsafe-buffer-alloc": "error",
+    "unsafe-deserialization": "error",
+    "weak-crypto": "error",
+    "webview-injection": "error",
+    "world-writable-permission": "error",
+    "xpath-injection": "error",
+    "xxe": "error",
+    "zip-slip": "error"
   }
 }
