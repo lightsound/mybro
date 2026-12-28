@@ -3,6 +3,7 @@
 // persisted — a restart starts empty and each live webview reports its own
 // page again.
 import { signal } from "nsh";
+import type { PageMessage } from "./injectedscript";
 
 const statesByTab = new Map<string, Record<string, boolean>>();
 const captureByTab = new Map<string, MediaCaptureState>();
@@ -82,7 +83,7 @@ function syncMediaCapture() {
 
 // one media snapshot from a tab's page. unknown payloads are ignored without
 // dropping the last good state
-export function handleMediaMessage(tabId: string, m: any): boolean {
+export function handleMediaMessage(tabId: string, m: PageMessage): boolean {
   if (m?.type !== "media") return false;
   if (!m.states || typeof m.states !== "object" || Array.isArray(m.states)) return true;
   const states = sanitizeMediaStates(m.states);

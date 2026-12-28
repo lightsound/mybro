@@ -7,23 +7,24 @@ import { Clipboard, openUrl, signal } from "nsh";
 import { Menu, type MenuItem } from "nsh/desktop";
 import { AlertDialog } from "nsh/base";
 import { openUrlInNewTab, tabs } from "./store";
-import { serializedInstallerSource } from "./injectedscript";
+import { fieldOf, serializedInstallerSource, type PageMessage, type PageObject } from "./injectedscript";
 import { cleanLinkUrl } from "./linkclean";
+import type { ContextMenuReport, NavElement, NavEvent, NavWindow } from "./navpage";
 
 // runs before the page's own scripts on every document. the guard keeps a
 // second run in the same window (a document the engine revisits) from
 // stacking listeners; window.nsh may land a beat after the script, so the
 // install retries briefly before giving up. the body stays self-contained
 // because the injected source below is its compiled .toString()
-export function installNavBridge(win: any): void {
+export function installNavBridge(win: NavWindow): void {
   if (win.__mybroNav) return;
   win.__mybroNav = true;
   var install = function() {
-    var post = function(m: any) {
-      try { win.nsh.postMessage(JSON.stringify(m)); } catch (e) {}
+    var post = function(m: PageObject) {
+      try { win.nsh!.postMessage!(JSON.stringify(m)); } catch (e) {}
     };
     var SCHEME = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
-    var BLOCKED: any = { javascript: 1, data: 1, file: 1, blob: 1, vbscript: 1, filesystem: 1, about: 1, chrome: 1, "chrome-extension": 1 };
+    var BLOCKED: Record<string, number> = { javascript: 1, data: 1, file: 1, blob: 1, vbscript: 1, filesystem: 1, about: 1, chrome: 1, "chrome-extension": 1 };
     var schemeOf = function(url: string) {
       var m = SCHEME.exec(url);
       return m ? m[1].toLowerCase() : "";
@@ -31,17 +32,17 @@ export function installNavBridge(win: any): void {
     var isWeb = function(url: string) { var s = schemeOf(url); return s === "http" || s === "https"; };
     var isExternal = function(url: string) { var s = schemeOf(url); return !!s && !isWeb(url) && !BLOCKED[s]; };
     // SVG links expose href/target as SVGAnimatedString, not strings
-    var hrefOf = function(a: any) {
+    var hrefOf = function(a: NavElement) {
       var h = a.href;
       return typeof h === "string" ? h : (h && h.baseVal) || "";
     };
-    var closestOf = function(t: any, selector: string) {
+    var closestOf = function(t: NavElement | null | undefined, selector: string) {
       if (!t || !t.closest) return null;
       try { return t.closest(selector); } catch (e) { return null; }
     };
-    var anchorOf = function(t: any) { return closestOf(t, "a[href],area[href]"); };
-    var imageOf = function(t: any) { return closestOf(t, "img"); };
-    var editableOf = function(t: any) { return closestOf(t, "input,textarea,[contenteditable]"); };
+    var anchorOf = function(t: NavElement | null | undefined) { return closestOf(t, "a[href],area[href]"); };
+    var imageOf = function(t: NavElement | null | undefined) { return closestOf(t, "img"); };
+    var editableOf = function(t: NavElement | null | undefined) { return closestOf(t, "input,textarea,[contenteditable]"); };
     var selectionHasText = function() {
       try {
         var selection = win.getSelection && win.getSelection();
@@ -55,7 +56,7 @@ export function installNavBridge(win: any): void {
     // the status overlay's page-side state: only transitions across the
     // link/no-link boundary (or between different urls) are worth a post
     var hoverUrl = "";
-    var usableHoverUrl = function(t: any) {
+    var usableHoverUrl = function(t: NavElement | null | undefined) {
       var a = anchorOf(t);
       if (!a) return "";
       var url = hrefOf(a);
@@ -67,17 +68,17 @@ export function installNavBridge(win: any): void {
       if (url) post({ type: "mybro:hover", url: url });
       else post({ type: "mybro:hover" });
     };
-    var onHoverOver = function(e: any) {
+    var onHoverOver = function(e: NavEvent) {
       postHover(usableHoverUrl(e.target));
     };
-    var onHoverOut = function(e: any) {
+    var onHoverOut = function(e: NavEvent) {
       if (!anchorOf(e.target)) return;
       // the related target is where the pointer actually went: inside the
       // same anchor this is a no-op, in another anchor it is that url once,
       // and outside anchors it clears — no clear/post pair between links
       postHover(usableHoverUrl(e.relatedTarget));
     };
-    var onAux = function(e: any) {
+    var onAux = function(e: NavEvent) {
       if (e.button !== 1) return; // middle click only; the right button is contextmenu
       var a = anchorOf(e.target);
       if (!a) return;
@@ -87,23 +88,23 @@ export function installNavBridge(win: any): void {
       e.preventDefault();
       postOpen(url, true);
     };
-    var menuImageUrlOf = function(img: any) {
+    var menuImageUrlOf = function(img: NavElement | null) {
       if (!img) return "";
       var u = img.currentSrc || img.src || "";
       return isWeb(u) || isExternal(u) ? u : "";
     };
-    var menuLinkPayloadOf = function(a: any) {
+    var menuLinkPayloadOf = function(a: NavElement | null) {
       var url = a ? hrefOf(a) : "";
       if (!url || !(isWeb(url) || isExternal(url))) return null;
-      return { url: url, text: ((a.textContent || "").replace(/\s+/g, " ")).trim().slice(0, 200) };
+      return { url: url, text: ((a!.textContent || "").replace(/\s+/g, " ")).trim().slice(0, 200) };
     };
-    var onMenu = function(e: any) {
+    var onMenu = function(e: NavEvent) {
       if (e.defaultPrevented) return; // the page already handled its own menu
       // text editing and selected text keep the platform's own menu; other
       // page surfaces get mybro's menu so page-level actions are available
       if (editableOf(e.target) || selectionHasText()) return;
       e.preventDefault();
-      var m: any = { type: "mybro:context-menu" };
+      var m: ContextMenuReport = { type: "mybro:context-menu" };
       var link = menuLinkPayloadOf(anchorOf(e.target));
       if (link) m.link = link;
       var imgUrl = menuImageUrlOf(imageOf(e.target));
@@ -437,10 +438,6 @@ export function webMenuItems(sourceTabId: string, linkUrl: string | null, linkTe
 
 // page postMessage payloads are strings that may or may not be JSON. all
 // consumers share this non-throwing first step before looking at `type`.
-export function parsePageMessage(data: string): any | null {
-  try { return JSON.parse(data); } catch { return null; }
-}
-
 export type WebNavHooks = {
   // implemented by the viewport because only it owns the live WebViewRef
   retryErrorPage?: (nonce: unknown) => void;
@@ -465,12 +462,12 @@ export type WebNavHooks = {
 // page; the viewport hooks exact-match and consume it before acting. Without
 // that hook they are deliberately inert, so web content cannot use them as a
 // general navigation or certificate-bypass primitive.
-function routeErrorPageMessage(m: any, hooks: WebNavHooks): boolean {
-  if (m?.type === "mybro:retry-error-page") {
+function routeErrorPageMessage(m: PageMessage, hooks: WebNavHooks): boolean {
+  if (m.type === "mybro:retry-error-page") {
     hooks.retryErrorPage?.(m.nonce);
     return true;
   }
-  if (m?.type === "mybro:proceed-insecure") {
+  if (m.type === "mybro:proceed-insecure") {
     hooks.proceedInsecure?.(m.nonce);
     return true;
   }
@@ -479,16 +476,16 @@ function routeErrorPageMessage(m: any, hooks: WebNavHooks): boolean {
 
 // the hover report is display-only, but it is still page-controlled input:
 // the same absolute-url sanitizer as navigation messages decides what may be shown
-function routeHoverMessage(m: any, hooks: WebNavHooks): boolean {
-  if (m?.type !== "mybro:hover") return false;
+function routeHoverMessage(m: PageMessage, hooks: WebNavHooks): boolean {
+  if (m.type !== "mybro:hover") return false;
   const raw = typeof m.url === "string" ? m.url : "";
   const url = raw ? sanitizeNavUrl(raw) : null;
   if (!raw || url) hooks.hover?.(url);
   return true;
 }
 
-function routeOpenMessage(sourceTabId: string, m: any, hooks: WebNavHooks): boolean {
-  if (m?.type !== "mybro:open-tab" && m?.type !== "mybro:open-external") return false;
+function routeOpenMessage(sourceTabId: string, m: PageMessage, hooks: WebNavHooks): boolean {
+  if (m.type !== "mybro:open-tab" && m.type !== "mybro:open-external") return false;
   openNavUrl(m.url, sourceTabId, { background: m.background === true }, hooks.externalOpen);
   return true;
 }
@@ -511,13 +508,13 @@ function stringOrEmpty(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-function routeContextMenuMessage(sourceTabId: string, m: any, hooks: WebNavHooks): boolean {
-  if (m?.type !== "mybro:context-menu") return false;
+function routeContextMenuMessage(sourceTabId: string, m: PageMessage, hooks: WebNavHooks): boolean {
+  if (m.type !== "mybro:context-menu") return false;
   const items = webMenuItems(
     sourceTabId,
-    stringOrNull(m?.link?.url),
-    stringOrEmpty(m?.link?.text),
-    stringOrNull(m?.image?.url),
+    stringOrNull(fieldOf(m.link, "url")),
+    stringOrEmpty(fieldOf(m.link, "text")),
+    stringOrNull(fieldOf(m.image, "url")),
     contextMenuActions(hooks),
   );
   // no position: the menu opens at the pointer, where the right click was
@@ -527,7 +524,7 @@ function routeContextMenuMessage(sourceTabId: string, m: any, hooks: WebNavHooks
 
 // one "mybro:*" message from a viewport's webview. returns nothing; bad or
 // unknown payloads are dropped silently
-export function handleWebNavMessage(sourceTabId: string, m: any, hooks: WebNavHooks = {}) {
+export function handleWebNavMessage(sourceTabId: string, m: PageMessage, hooks: WebNavHooks = {}) {
   if (routeErrorPageMessage(m, hooks)) return;
   if (routeHoverMessage(m, hooks)) return;
   if (routeOpenMessage(sourceTabId, m, hooks)) return;

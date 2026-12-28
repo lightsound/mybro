@@ -3,9 +3,57 @@
 // no origin or URL fields: WebKit frameInfo is the only trusted origin source
 // on the native side. The installer body must stay self-contained because the
 // injected source is its compiled .toString().
-import { serializedInstallerSource } from "./injectedscript";
+import { serializedInstallerSource, type BridgeWindow, type PageObject } from "./injectedscript";
 
-export function installVaultCaptureBridge(win: any): void {
+// What the installer reads of a page's element. The page owns every one of
+// them, so a member may be missing or be something else than the DOM says.
+export type VaultElement = {
+  tagName?: unknown;
+  form?: VaultElement | null;
+  parentElement?: VaultElement | null;
+  closest?: (selector: string) => VaultElement | null;
+  getAttribute?: (name: string) => string | null;
+  querySelectorAll?: (selector: string) => ArrayLike<VaultElement | null | undefined>;
+  dispatchEvent: (event: object) => unknown;
+  disabled?: unknown;
+  readOnly?: unknown;
+  value?: unknown;
+  action?: unknown;
+  method?: unknown;
+};
+
+export type VaultEvent = {
+  target?: VaultElement | null;
+  key?: unknown;
+  keyCode?: unknown;
+};
+
+export type VaultWindow = BridgeWindow & {
+  __mybroVaultCapture?: boolean;
+  __mybroVaultFill?: unknown;
+  HTMLInputElement?: { prototype?: object };
+  top?: unknown;
+  location?: { protocol?: unknown; hostname?: unknown; port?: unknown };
+  document: VaultElement;
+  Event: new (type: string, init: { bubbles: boolean }) => object;
+  addEventListener: (type: string, listener: (event: VaultEvent) => void, capture: boolean) => void;
+};
+
+type UsernameBuckets = {
+  hinted: VaultElement[];
+  strong: VaultElement[];
+  ordinary: VaultElement[];
+};
+
+// What the native side passes to __mybroVaultFill. Each field is checked
+// before use: the page can call the function too.
+type VaultFillPayload = {
+  origin?: unknown;
+  username?: unknown;
+  password?: unknown;
+};
+
+export function installVaultCaptureBridge(win: VaultWindow): void {
   if (win.__mybroVaultCapture) return;
   win.__mybroVaultCapture = true;
   var install = function() {
@@ -25,17 +73,17 @@ export function installVaultCaptureBridge(win: any): void {
     } catch (e) {
       return;
     }
-    var post = function(m: any) {
-      try { win.nsh.postMessage(JSON.stringify(m)); } catch (e) {}
+    var post = function(m: PageObject) {
+      try { win.nsh!.postMessage!(JSON.stringify(m)); } catch (e) {}
     };
-    var lower = function(value: any) {
+    var lower = function(value: unknown) {
       return typeof value === "string" ? stringToLowerCase.call(value) : "";
     };
-    var elementOf = function(value: any) {
+    var elementOf = function(value: VaultElement | null | undefined) {
       if (!value || !value.tagName) return null;
       return value;
     };
-    var closestForm = function(element: any) {
+    var closestForm = function(element: VaultElement | null) {
       if (!element) return null;
       if (element.form && element.form.tagName && lower(element.form.tagName) === "form") return element.form;
       if (!element.closest) return null;
@@ -48,8 +96,8 @@ export function installVaultCaptureBridge(win: any): void {
       if (tag === "button") return !type || type === "submit" || type === "image";
       return type === "submit" || type === "image";
     };
-    var submitButton = function(element: any) {
-      var node = elementOf(element);
+    var submitButton = function(element: VaultElement | null | undefined) {
+      var node: VaultElement | null | undefined = elementOf(element);
       while (node && node.tagName) {
         var tag = lower(node.tagName);
         if (tag === "form" || tag === "body" || tag === "html") return null;
@@ -61,10 +109,10 @@ export function installVaultCaptureBridge(win: any): void {
       }
       return null;
     };
-    var passwordInputs = function(form: any) {
-      var out: any[] = [];
+    var passwordInputs = function(form: VaultElement | null) {
+      var out: VaultElement[] = [];
       if (!form || !form.querySelectorAll) return out;
-      var nodes: any;
+      var nodes: ArrayLike<VaultElement | null | undefined>;
       try {
         nodes = form.querySelectorAll('input[type="password" i]');
       } catch (e) {
@@ -77,7 +125,7 @@ export function installVaultCaptureBridge(win: any): void {
       }
       return out;
     };
-    var autocompleteHas = function(input: any, token: string) {
+    var autocompleteHas = function(input: VaultElement, token: string) {
       var value = lower(input.getAttribute && input.getAttribute("autocomplete"));
       if (!value) return false;
       var parts = value.split(/\s+/);
@@ -86,22 +134,24 @@ export function installVaultCaptureBridge(win: any): void {
       }
       return false;
     };
-    var textLike = function(input: any) {
+    var textLike = function(input: VaultElement) {
       var type = lower(input.getAttribute && input.getAttribute("type"));
       return !type || type === "text" || type === "email" || type === "tel";
     };
-    var identityText = function(input: any) {
+    // a missing attribute joins the text as "null" or "undefined", which
+    // none of the patterns the text is tested against matches.
+    var identityText = function(input: VaultElement) {
       return lower(
-        (input.getAttribute && input.getAttribute("name")) + " " +
-        (input.getAttribute && input.getAttribute("id")) + " " +
-        (input.getAttribute && input.getAttribute("placeholder")) + " " +
-        (input.getAttribute && input.getAttribute("aria-label")),
+        (input.getAttribute && input.getAttribute("name"))! + " " +
+        (input.getAttribute && input.getAttribute("id"))! + " " +
+        (input.getAttribute && input.getAttribute("placeholder"))! + " " +
+        (input.getAttribute && input.getAttribute("aria-label"))!,
       );
     };
-    var usernameInputs = function(form: any) {
-      var out: any[] = [];
+    var usernameInputs = function(form: VaultElement | null) {
+      var out: VaultElement[] = [];
       if (!form || !form.querySelectorAll) return out;
-      var nodes: any;
+      var nodes: ArrayLike<VaultElement | null | undefined>;
       try { nodes = form.querySelectorAll("input"); } catch (e) { return out; }
       for (var index = 0; index < nodes.length; index += 1) {
         var input = nodes[index];
@@ -110,17 +160,17 @@ export function installVaultCaptureBridge(win: any): void {
       }
       return out;
     };
-    var firstNonempty = function(inputs: any[]) {
+    var firstNonempty = function(inputs: VaultElement[]) {
       for (var index = 0; index < inputs.length; index += 1) {
-        if (typeof inputs[index].value === "string" && inputs[index].value) return inputs[index].value;
+        if (typeof inputs[index].value === "string" && inputs[index].value) return inputs[index].value as string;
       }
       return "";
     };
     // the shared username heuristic: an autocomplete hint always counts, a
     // one-time-code or search-like field never does, an identity-looking or
     // email-typed field is a strong candidate and everything else ordinary.
-    var usernameBucketsOf = function(inputs: any[]) {
-      var buckets: any = { hinted: [], strong: [], ordinary: [] };
+    var usernameBucketsOf = function(inputs: VaultElement[]) {
+      var buckets: UsernameBuckets = { hinted: [], strong: [], ordinary: [] };
       for (var index = 0; index < inputs.length; index += 1) {
         var input = inputs[index];
         if (autocompleteHas(input, "username")) buckets.hinted.push(input);
@@ -131,7 +181,7 @@ export function installVaultCaptureBridge(win: any): void {
       }
       return buckets;
     };
-    var plausibleUsername = function(inputs: any[]) {
+    var plausibleUsername = function(inputs: VaultElement[]) {
       var buckets = usernameBucketsOf(inputs);
       var hinted = firstNonempty(buckets.hinted);
       if (hinted) return hinted;
@@ -140,23 +190,23 @@ export function installVaultCaptureBridge(win: any): void {
       if (buckets.ordinary.length === 1 && typeof buckets.ordinary[0].value === "string") return buckets.ordinary[0].value;
       return "";
     };
-    var capturePair = function(form: any) {
+    var capturePair = function(form: VaultElement) {
       var passwords = passwordInputs(form);
-      var nonempty: any[] = [];
+      var nonempty: VaultElement[] = [];
       for (var index = 0; index < passwords.length; index += 1) {
         if (typeof passwords[index].value === "string" && passwords[index].value) nonempty.push(passwords[index]);
       }
       // Multiple password fields are usually change/reset forms rather than a
       // simple sign-in. M2 deliberately stays conservative and ignores them.
       if (nonempty.length !== 1) return null;
-      var password = nonempty[0].value;
+      var password = nonempty[0].value as string;
       var username = plausibleUsername(usernameInputs(form));
       if (!password || password.length > 1024 || username.length > 512) return null;
       return { username: username, password: password };
     };
     var lastKey = "";
     var lastAt = 0;
-    var submitCapture = function(form: any) {
+    var submitCapture = function(form: VaultElement | null) {
       if (!form) return;
       var pair = capturePair(form);
       if (!pair) return;
@@ -170,17 +220,17 @@ export function installVaultCaptureBridge(win: any): void {
       lastAt = now;
       post({ type: "mybro:vaultSubmit", username: pair.username, password: pair.password });
     };
-    var onSubmit = function(event: any) {
+    var onSubmit = function(event: VaultEvent) {
       try { submitCapture(elementOf(event.target)); } catch (e) {}
     };
-    var onClick = function(event: any) {
+    var onClick = function(event: VaultEvent) {
       try {
         var button = submitButton(event.target);
         if (!button || button.disabled) return;
         submitCapture(closestForm(button));
       } catch (e) {}
     };
-    var onKeyDown = function(event: any) {
+    var onKeyDown = function(event: VaultEvent) {
       try {
         if (event.key !== "Enter" && event.keyCode !== 13) return;
         var target = elementOf(event.target);
@@ -208,8 +258,8 @@ export function installVaultCaptureBridge(win: any): void {
       }
     };
     var fillPasswordInput = function() {
-      var current: any[] = [];
-      var ordinary: any[] = [];
+      var current: VaultElement[] = [];
+      var ordinary: VaultElement[] = [];
       var inputs = passwordInputs(win.document);
       for (var index = 0; index < inputs.length; index += 1) {
         var input = inputs[index];
@@ -221,7 +271,7 @@ export function installVaultCaptureBridge(win: any): void {
       if (current.length === 0 && ordinary.length === 1) return ordinary[0];
       return null;
     };
-    var fillUsernameInput = function(password: any) {
+    var fillUsernameInput = function(password: VaultElement) {
       var inputs = usernameInputs(closestForm(password) || win.document);
       var buckets = usernameBucketsOf(inputs);
       if (buckets.hinted.length) return buckets.hinted[0];
@@ -229,7 +279,7 @@ export function installVaultCaptureBridge(win: any): void {
       if (buckets.ordinary.length === 1) return buckets.ordinary[0];
       return null;
     };
-    var writeInput = function(input: any, value: string) {
+    var writeInput = function(input: VaultElement, value: string) {
       if (!inputValueDescriptor || !inputValueDescriptor.set) throw new Error("native input setter unavailable");
       inputValueDescriptor.set.call(input, value);
       input.dispatchEvent(new win.Event("input", { bubbles: true }));
@@ -238,7 +288,7 @@ export function installVaultCaptureBridge(win: any): void {
     // the fields a fill would write, or null when the page has no unique
     // target: one password input and, only when the payload carries a
     // username, one username input.
-    var fillTargetsFor = function(payload: any) {
+    var fillTargetsFor = function(payload: VaultFillPayload) {
       var password = fillPasswordInput();
       if (!password) return null;
       var username = typeof payload.username === "string" ? payload.username : "";
@@ -252,14 +302,14 @@ export function installVaultCaptureBridge(win: any): void {
     // The fill preconditions as one auditable chain, in exact priority order:
     // shape, then origin (a missing/empty origin is a mismatch), then password.
     // Every rejection fails closed before any field is touched.
-    var fillRejection = function(payload: any): string | null {
+    var fillRejection = function(payload: VaultFillPayload | null | undefined): string | null {
       if (!payload || typeof payload !== "object") return "fill-error";
       var expectedOrigin = typeof payload.origin === "string" ? lower(payload.origin) : "";
       if (!expectedOrigin || canonicalPageOrigin() !== expectedOrigin) return "origin-mismatch";
       if (typeof payload.password !== "string" || !payload.password) return "fill-error";
       return null;
     };
-    var fillPayload = function(payload: any) {
+    var fillPayload = function(payload: VaultFillPayload) {
       try {
         var rejection = fillRejection(payload);
         if (rejection) return rejection;
@@ -271,7 +321,7 @@ export function installVaultCaptureBridge(win: any): void {
         // writing. A mismatch fails closed without touching either field.
         if (canonicalPageOrigin() !== expectedOrigin) return "origin-mismatch";
         if (targets.user) writeInput(targets.user, targets.username);
-        writeInput(targets.password, payload.password);
+        writeInput(targets.password, payload.password as string);
         return "filled";
       } catch (e) {
         return "fill-error";

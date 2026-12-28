@@ -1,6 +1,6 @@
 // the browser viewport panel: webview + address bar + the in-page find engine.
 // the find engine lives here because its UI is part of the viewport chrome.
-import { signal, computed, linkedSignal, effect, View, Text, Image, Clipboard, keymap, type WebViewNavigation } from "nsh";
+import { signal, computed, linkedSignal, effect, View, Text, Image, Clipboard, keymap, type InputRef, type ViewRef, type WebViewNavigation } from "nsh";
 import { Menu } from "nsh/desktop";
 import { Button, Input } from "nsh/base";
 import {
@@ -14,10 +14,11 @@ import { dragRegistryForWindow } from "../dnd";
 import { handleTabDownload, clearTabDownloads, handlePdfSaved, handlePdfSaveFailed } from "../downloads";
 import { claimRecovery, resetRecovery } from "../recovery";
 import { GEOLOCATION_SCRIPT } from "../geolocation";
+import { parsePageMessage, type PageMessage } from "../injectedscript";
 import { NOTIFICATION_SCRIPT } from "../notificationshim";
 import { VAULT_CAPTURE_SCRIPT } from "../vaultcapture";
 import { handleWebNotification } from "../webnotifications";
-import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openNavUrl, parsePageMessage, requestExternalOpen, type WebNavHooks } from "../webnav";
+import { NAV_BRIDGE_SCRIPT, handleWebNavMessage, openNavUrl, requestExternalOpen, type WebNavHooks } from "../webnav";
 import { pageZoomOf } from "../zoom";
 import { MyBroWebView, type MyBroWebViewError, type MyBroWebViewMediaCapture, type MyBroWebViewRef, type MyBroWebViewVaultState } from "./mybro-webview";
 import { errorPageDecision, errorPageHtml, proceedInsecureErrorPageLoad, retryErrorPageLoad } from "../errorpage";
@@ -42,7 +43,7 @@ function interactionStateKeyForMount(tabId: string): string | undefined {
   return tabWokenPending(tabId) ? tabId : consumeReopenedInteractionStateKey(tabId);
 }
 // address bar input refs by tab id
-export const addrRefs = new Map<string, any>();
+export const addrRefs = new Map<string, InputRef>();
 // webview refs by tab id: app-level commands (back/forward/reload) reach the
 // focused viewport's page through here. the map itself lives in the webrefs
 // leaf module so closeflow can reach it without a viewport import cycle.
@@ -53,11 +54,10 @@ export function savePdfForTab(tabId: string) {
   webRefs.get(tabId)?.savePdf();
 }
 
-// a ref callback keeping a per-tab map entry in sync with a local variable:
-// registered on mount, dropped on unmount
-function keyedRef(map: Map<string, any>, tabId: string, assign: (r: any) => void) {
-  return (r: any) => {
-    assign(r);
+// a ref callback keeping a per-tab map entry: registered on mount, dropped on
+// unmount
+function keyedRef<Ref>(map: Map<string, Ref>, tabId: string) {
+  return (r: Ref | null) => {
     if (r) map.set(tabId, r);
     else map.delete(tabId);
   };
@@ -65,7 +65,7 @@ function keyedRef(map: Map<string, any>, tabId: string, assign: (r: any) => void
 
 export const findBar = signal<{ tabId: string | null; open: boolean }>({ tabId: null, open: false });
 let unbindFindKeys: (() => void) | null = null;
-let findScanTimer: any = null;
+let findScanTimer: number | null = null;
 
 // test seam, mirroring closeflow's hooks injection: production leaves this
 // unset, so operations reach the page only through injectJavaScript; the
@@ -368,11 +368,14 @@ function IconBtn(props: { label: string; onPress: () => void; dim?: boolean }) {
   );
 }
 
+// what a page report or a navigation may change of its tab
+type TabPatch = Parameters<typeof updateTab>[1];
+
 // scroll/favicon/title reports share one shape: a single entity field that
 // only patches when the value actually moved (scroll gets a noise threshold)
 // a Map, not a record: the type string is page-controlled and must never
 // resolve through the object prototype chain
-const ENTITY_PATCHERS = new Map<string, (m: any, tt: any) => Record<string, unknown> | null>([
+const ENTITY_PATCHERS = new Map<string, (m: PageMessage, tt: TabEntity) => TabPatch | null>([
   ["scroll", (m, tt) =>
     typeof m.y === "number" && Math.abs((tt.scrollY ?? 0) - m.y) > 4 ? { scrollY: m.y } : null],
   ["favicon", (m, tt) =>
@@ -381,18 +384,18 @@ const ENTITY_PATCHERS = new Map<string, (m: any, tt: any) => Record<string, unkn
     typeof m.title === "string" && tt.title !== m.title ? { title: m.title } : null],
 ]);
 
-function entityPatchFor(m: any, tt: any): Record<string, unknown> | null {
+function entityPatchFor(m: PageMessage, tt: TabEntity): TabPatch | null {
   return typeof m.type === "string" ? ENTITY_PATCHERS.get(m.type)?.(m, tt) ?? null : null;
 }
 
-function mediaMessageHandled(tabId: string, m: any, web: () => { injectJavaScript(script: string): void } | null): boolean {
+function mediaMessageHandled(tabId: string, m: PageMessage, web: () => { injectJavaScript(script: string): void } | null): boolean {
   if (m.type !== "media") return false;
   handleMediaMessage(tabId, m);
   if (mutedTabs().has(tabId)) applyTabMute(web(), true);
   return true;
 }
 
-function findCountMessageHandled(m: any, findCount: { set(v: number): void }, findPos: { set(v: number): void }): boolean {
+function findCountMessageHandled(m: PageMessage, findCount: { set(v: number): void }, findPos: { set(v: number): void }): boolean {
   if (m.type !== "findcount" || typeof m.count !== "number") return false;
   findCount.set(m.count);
   if (typeof m.pos === "number") findPos.set(m.pos);
@@ -405,7 +408,7 @@ function findCountMessageHandled(m: any, findCount: { set(v: number): void }, fi
 function handlePageMessage(
   tabId: string,
   data: string,
-  tab: () => any,
+  tab: () => TabEntity | undefined,
   web: () => { injectJavaScript(script: string): void } | null,
   findCount: { set(v: number): void },
   findPos: { set(v: number): void },
@@ -454,15 +457,15 @@ function navigationLoadError(e: MyBroWebViewError, fallbackUrl: string | undefin
   };
 }
 
-function navigationUrlPatch(n: WebViewNavigation, tt: any): Record<string, unknown> {
+function navigationUrlPatch(n: WebViewNavigation, tt: TabEntity): TabPatch {
   return n.url && n.url !== tt.url && !n.url.startsWith("about:") ? { url: n.url } : {};
 }
 
-function navigationTitlePatch(n: WebViewNavigation, tt: any): Record<string, unknown> {
+function navigationTitlePatch(n: WebViewNavigation, tt: TabEntity): TabPatch {
   return n.title && n.title !== tt.title ? { title: n.title } : {};
 }
 
-function navigationEntityPatch(n: WebViewNavigation, tt: any): Record<string, unknown> | null {
+function navigationEntityPatch(n: WebViewNavigation, tt: TabEntity | undefined): TabPatch | null {
   if (!tt) return null;
   const patch = { ...navigationUrlPatch(n, tt), ...navigationTitlePatch(n, tt) };
   return Object.keys(patch).length ? { ...patch, lastActiveAt: Date.now() } : null;
@@ -565,7 +568,7 @@ function setupWakeThumbnails(args: {
   // the data url of this wake's placeholder once read; null means no overlay
   const wakeThumb = signal<string | null>(null);
   // one debounce timer per panel: a retrigger reschedules rather than stacking
-  let thumbTimer: any = null;
+  let thumbTimer: number | null = null;
   // generation of the in-flight placeholder read; dismissal and unmount
   // invalidate it so a late promise can never resurrect the overlay
   let thumbReadGen = 0;
@@ -723,7 +726,7 @@ function VaultFillStatusRegion(props: { tabId: string; notice: () => string | nu
 // cannot transfer to a replacement webview; because native events can be
 // queued behind synchronous close/sleep cleanup, the live flag also stops a
 // late event from recreating the just-cleared exemption.
-function clearViewportRuntimeState(tabId: string, vaultNoticeTimer: any) {
+function clearViewportRuntimeState(tabId: string, vaultNoticeTimer: number | null) {
   if (vaultNoticeTimer) clearTimeout(vaultNoticeTimer);
   clearTabDownloads(tabId);
   clearTabMediaPlayback(tabId);
@@ -757,7 +760,7 @@ function setupFindInPage(args: { tabId: string; web: () => MyBroWebViewRef | nul
   const findComposing = linkedSignal(() => resetWhenFindOpenChanges(false));
   const findTextW = signal(0);
   const findFieldW = signal(240);
-  let findFieldRef: any = null;
+  let findFieldRef: ViewRef | null = null;
   // the in-page engine bootstraps itself once per page and reports count+pos
   const findExec = (op: string) => {
     findExecHook?.(op);
@@ -824,7 +827,7 @@ function setupFindInPage(args: { tabId: string; web: () => MyBroWebViewRef | nul
     findOpen, findQuery, findCount, findPos, findComposing, findTextW, findFieldW,
     doFind, stepFind, clearFind, onQueryChange, onCompositionChange,
     bindStepKeys, unbindStepKeys, submitFind, closeFind,
-    setFieldRef: (r: any) => { findFieldRef = r; },
+    setFieldRef: (r: ViewRef | null) => { findFieldRef = r; },
     fieldRef: () => findFieldRef,
   };
 }
@@ -878,7 +881,6 @@ function ViewportAddressBar(props: {
   editing: { (): string | null; set(v: string | null): void };
   web: () => MyBroWebViewRef | null;
   submit: (text: string) => void;
-  assignAddrInput: (r: any) => void;
 }) {
   const { tabId, win, nav, editing, web, submit } = props;
   return (
@@ -888,7 +890,7 @@ function ViewportAddressBar(props: {
       <ReloadOrStopButton nav={nav} web={web} />
       <View class="flex-1">
         <Input
-          ref={keyedRef(addrRefs, tabId, props.assignAddrInput)}
+          ref={keyedRef(addrRefs, tabId)}
           class="h-7 px-2 text-sm rounded-md bg-muted text-foreground"
           value={editing() ?? displayUrl(nav()?.url ?? tabs()[tabId]?.url ?? "")}
           placeholder="Search or enter address"
@@ -997,14 +999,13 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
   const tabId = props.tabId;
   const win = props.window;
   let web!: MyBroWebViewRef;
-  let addrInput!: any;
   const nav = signal<WebViewNavigation | null>(null);
   const editing = signal<string | null>(null);
   // session-only status-overlay target reported by this tab's page
   const hoverUrl = signal<string | null>(null);
   const loadProgress = signal(0);
   const vaultNotice = signal<string | null>(null);
-  let vaultNoticeTimer: any = null;
+  let vaultNoticeTimer: number | null = null;
 
   const tab = () => tabs()[tabId];
   const loadError = () => tabLoadErrors()[tabId];
@@ -1126,7 +1127,7 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
   // id, so its key is that id while the wake marker is live. A reopened closed
   // tab gets a fresh entity id and consumes its one-time correlation here.
   const interactionStateKey = interactionStateKeyForMount(tabId);
-  let rootRef!: any;
+  let rootRef: ViewRef | null = null;
   return (
     <View
       ref={(r) => {
@@ -1146,7 +1147,6 @@ export function ViewportPanel(props: { tabId: string; window: BrowserWindowModel
         editing={editing}
         web={() => web}
         submit={submit}
-        assignAddrInput={(r) => { addrInput = r; }}
       />
       {/* find bar */}
       {findOpen() && <FindInPageBar find={find} />}
