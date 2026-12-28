@@ -16,12 +16,14 @@ commands:
   build               nsh build
   rust-fmt            cargo fmt --check for the native module
   rust-clippy         cargo clippy -D warnings for the native module
+  rust-shear          cargo shear: unused or misplaced dependencies, unlinked files
+  rust-dupes          cargo dupes: duplicated Rust beyond .dupes-ignore.toml
   rust-test           cargo test for the native module
   test                headless NSH suite with JUnit evidence
   coverage            headless NSH suite with coverage evidence
   fallow              fallow audit (FALLOW_BASE overrides the base ref, default HEAD)
-  quick               guard + rust-fmt + check + fallow
-  checks              guard + rust gates + check + build + fallow
+  quick               guard + rust-fmt + rust-shear + rust-dupes + check + fallow
+  checks              guard + rust gates (fmt, shear, dupes, clippy, test) + check + build + fallow
   ci                  checks + test + coverage; CI runs the three side by side
   all                 alias for ci
   real-webview        real macOS webview/TLS/vault/content-blocking harness
@@ -147,6 +149,25 @@ rust_test() {
   run_step rust-test cargo test --manifest-path ext/mybro-native/Cargo.toml --locked
 }
 
+# Both are cargo subcommands that do not come with Rust. CI pins the versions
+# in .github/workflows/verify.yml.
+require_cargo_tool() {
+  if ! command -v "cargo-$1" >/dev/null 2>&1; then
+    echo "cargo-$1 is not installed: cargo install --locked cargo-shear cargo-dupes" >&2
+    exit 1
+  fi
+}
+
+rust_shear() {
+  require_cargo_tool shear
+  run_step rust-shear cargo shear --locked --deny-warnings --check-test-targets ext/mybro-native
+}
+
+rust_dupes() {
+  require_cargo_tool dupes
+  run_step rust-dupes cargo dupes --path ext/mybro-native check
+}
+
 check() {
   run_step check nsh check
 }
@@ -183,6 +204,8 @@ fallow_audit() {
 quick() {
   guard
   rust_fmt
+  rust_shear
+  rust_dupes
   check
   fallow_audit
 }
@@ -190,6 +213,8 @@ quick() {
 checks() {
   guard
   rust_fmt
+  rust_shear
+  rust_dupes
   check
   build
   rust_clippy
@@ -221,6 +246,8 @@ case "$command" in
   build) build ;;
   rust-fmt) rust_fmt ;;
   rust-clippy) rust_clippy ;;
+  rust-shear) rust_shear ;;
+  rust-dupes) rust_dupes ;;
   rust-test) rust_test ;;
   test) headless_test ;;
   coverage) coverage_test ;;

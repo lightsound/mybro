@@ -373,3 +373,13 @@ clone group 全件棚卸しを行い、偶発的重複3件のみ行動保存で�
 - vaultcapture 内部の input 走査形 — セキュリティクリティカルな直列化 artifact 内でリスク不見合い
 - multiwindow fixture の production 镜像 — fixture の独立性として意図的
 - vault シナリオ骨格 — 証拠叙事としての意図的反復
+
+## 2026-12-28: Rust 側も最厳の解析に揃える (clippy 全グループ・cargo-shear・cargo-dupes)
+
+fallow は TS/JS しか見ないため、コードの半分以上を占める `ext/mybro-native` は rustfmt と既定の clippy だけだった。同じ厳しさに揃えた。
+
+- **clippy**: `Cargo.toml` の `[lints]` で `all`/`pedantic`/`nursery`/`cargo` の全グループと rustc の追加 lint、`restriction` からの選抜を有効化。`restriction` 全体は有効にしない(clippy 自身が禁じている。`implicit_return` と `needless_return` のように互いに矛盾する lint を含む)。最厳設定での警告は 1,665 件。960 件を修正し、294 件は下記の採用しない lint の分で、残り 411 件(48 lint)は「Not clean yet」リストに件数つきで `allow` とした。clippy には fallow の baseline に当たる仕組みがないため、このリストが baseline の役目を持つ。減らす一方で、足さない。
+- **恒久的に外した lint は4つ**: `redundant_pub_crate`(rustc の `unreachable_pub` と正反対の要求)、`option_if_let_else`(`if let` をクロージャに書き換えさせ、かえって読みにくい)、`semicolon_if_nothing_returned`(`semicolon_outside_block` と矛盾し、`msg_send!` の戻り値型推論も壊す)、`multiple_crate_versions`(推移的依存の重複で、こちらからは直せない)。
+- **結果の破棄は `let _ = ...;` に統一**: `unused_result_ok` を有効にして `.ok();` をやめた。rustc の `unused_results`・`let_underscore_drop` と clippy の `let_underscore_must_use` は、3つ揃うと結果を捨てる手段がなくなるため採用しない。
+- **未使用依存は cargo-shear**(cargo-machete ではなく): machete は正規表現、shear は rust-analyzer のパーサで解析し、置き場所違いの依存と未参照ファイルも見る。両者とも `nsh-base` を検出した。ソースから参照がなく、`nsh-platform-macos` 経由で同じ feature のまま入るので削除した。
+- **重複は cargo-dupes**(jscpd ではなく): AST を正規化して比較するので識別子違いの重複を拾える(jscpd 65 箇所 2.1% に対し、完全一致 83 グループ 5.2% + 類似 15 グループ 1.1%)。fingerprint による ignore が fallow の baseline と同じ運用になる。0.2 系の新しいツールである点は承知の上の採用で、fingerprint が環境で揺れるようなら件数の上限(`max_exact_duplicates`)に切り替える。
