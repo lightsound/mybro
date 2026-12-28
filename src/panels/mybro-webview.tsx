@@ -15,6 +15,7 @@ import {
 import process from "process";
 import type { WebNotificationAck, WebNotificationEvent } from "../webnotifications";
 import type { SitePermissionSnapshot } from "../sitesettings";
+import { evaluationError, evaluationOutcomeOf, type Evaluation } from "./webview-evaluation";
 
 type MyBroWebViewNativeProps = {
   src?: string;
@@ -343,18 +344,6 @@ export type MyBroWebViewProps = Omit<ViewProps, "ref" | "desktop" | "children" |
     desktop?: DesktopProps & DesktopWebViewHostProps;
   };
 
-type Evaluation = {
-  resolve: (value: { value: null | boolean | number | string | unknown[] | { [key: string]: unknown } }) => void;
-  reject: (error: Error) => void;
-  timer: any;
-};
-
-function evaluationError(code: string, message: string): Error {
-  const error = new Error(message) as Error & { code?: string };
-  error.code = code;
-  return error;
-}
-
 // the custom command channel bypasses the core webview's validation, so the
 // wrapper keeps the load() contract here
 function validateHeaders(headers: Record<string, string>) {
@@ -363,14 +352,6 @@ function validateHeaders(headers: Record<string, string>) {
     if (!token.test(name)) throw new TypeError(`invalid HTTP header name: ${name}`);
     if (/[\r\n]/.test(value)) throw new TypeError(`invalid HTTP header value for ${name}`);
   }
-}
-
-// evaluation results are page-controlled JSON: keep the core's nesting bound
-function boundedJson(value: unknown, depth = 0): boolean {
-  if (depth > 64) return false;
-  if (Array.isArray(value)) return value.every((item) => boundedJson(item, depth + 1));
-  if (value && typeof value === "object") return Object.values(value).every((item) => boundedJson(item, depth + 1));
-  return true;
 }
 
 // one wrapper instance owns one native ref and its evaluation callbacks. the
@@ -455,19 +436,6 @@ export function MyBroWebView(props: MyBroWebViewProps) {
       if (options.headers) validateHeaders(options.headers);
       command("load", options);
     },
-  };
-
-  // the parsed reply's outcome: ok with a bounded value resolves, a
-  // structured error rejects with its code, anything else — missing status or
-  // an unbounded value — is the same invalid-result error malformed json is
-  const evaluationOutcomeOf = (reply: any): { value: any } | { error: Error } => {
-    if (reply?.status === "ok" && "value" in reply && boundedJson(reply.value)) {
-      return { value: reply.value };
-    }
-    if (reply?.status === "error") {
-      return { error: evaluationError(reply.code || "ERR_NSH_WEBVIEW_SCRIPT", reply.message || "WebView evaluation failed") };
-    }
-    return { error: evaluationError("ERR_NSH_WEBVIEW_SCRIPT", "the WebView returned an invalid result") };
   };
 
   const evaluationReply = (e: { id: number; data: string }) => {

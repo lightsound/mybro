@@ -821,16 +821,6 @@
           "count": 1
         }
       },
-      "src/panels/mybro-webview.tsx\u0000<file>": {
-        "file_lines_moderate": {
-          "count": 1
-        }
-      },
-      "src/panels/mybro-webview.tsx\u0000evaluationOutcomeOf": {
-        "crap_moderate": {
-          "count": 1
-        }
-      },
       "src/panels/tabs.tsx\u0000TabRow": {
         "crap_moderate": {
           "count": 1
@@ -974,16 +964,6 @@
       },
       "src/webnav.ts\u0000<file>": {
         "file_lines_moderate": {
-          "count": 1
-        }
-      },
-      "src/webnav.ts\u0000routeContextMenuMessage": {
-        "crap_moderate": {
-          "count": 1
-        }
-      },
-      "src/webnav.ts\u0000routeHoverMessage": {
-        "crap_moderate": {
           "count": 1
         }
       },
@@ -1676,16 +1656,6 @@
         "cognitive": 9,
         "lines": 13
       },
-      "src/panels/mybro-webview.tsx\u0000<file>": {
-        "cyclomatic": 0,
-        "cognitive": 0,
-        "lines": 507
-      },
-      "src/panels/mybro-webview.tsx\u0000evaluationOutcomeOf": {
-        "cyclomatic": 9,
-        "cognitive": 5,
-        "lines": 9
-      },
       "src/panels/tabs.tsx\u0000TabRow": {
         "cyclomatic": 8,
         "cognitive": 4,
@@ -1714,7 +1684,7 @@
       "src/persist.ts\u0000<file>": {
         "cyclomatic": 0,
         "cognitive": 0,
-        "lines": 513
+        "lines": 510
       },
       "src/state.ts\u0000mruFocusCandidate": {
         "cyclomatic": 8,
@@ -1809,17 +1779,7 @@
       "src/webnav.ts\u0000<file>": {
         "cyclomatic": 0,
         "cognitive": 0,
-        "lines": 535
-      },
-      "src/webnav.ts\u0000routeContextMenuMessage": {
-        "cyclomatic": 10,
-        "cognitive": 2,
-        "lines": 13
-      },
-      "src/webnav.ts\u0000routeHoverMessage": {
-        "cyclomatic": 8,
-        "cognitive": 5,
-        "lines": 7
+        "lines": 532
       },
       "src/windows.ts\u0000<file>": {
         "cyclomatic": 0,
