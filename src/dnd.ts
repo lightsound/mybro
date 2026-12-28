@@ -152,7 +152,7 @@ function selectionDragMovers(d: { tabId: string; selectedTabIds?: ReadonlySet<st
   return out;
 }
 
-export function dragMovers(d: { tabId: string; selectedTabIds?: ReadonlySet<string> }): Set<string> {
+function dragMovers(d: { tabId: string; selectedTabIds?: ReadonlySet<string> }): Set<string> {
   const t = tabs()[d.tabId];
   if (!t) return new Set([d.tabId]);
   return selectionDragMovers(d, t) ?? new Set([d.tabId]);
