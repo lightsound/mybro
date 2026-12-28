@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
-import { mwSavedSession, mwShellLayout, mwStorageOf, mwTab, mwTwoLiveSeed } from "./multiwindow-test-fixtures";
+import { mwSavedSession, mwShellLayout, mwStorageOf, mwTwoLiveSeed, mwWaitForWindowCount as waitForWindowCount } from "./multiwindow-test-fixtures";
+import { tabAt } from "./test-fixtures";
 
 const FIXTURE_PORT = 18081;
 
@@ -12,10 +13,6 @@ function openApp(storage?: Record<string, string>, clock = false) {
     ...(storage ? { storage } : {}),
     ...(clock ? { clock: {} } : {}),
   });
-}
-
-async function waitForWindowCount(app: any, count: number) {
-  await app.waitUntil(() => app.windowIds().length === count);
 }
 
 function offscreenSeed() {
@@ -32,7 +29,7 @@ function offscreenSeed() {
 
 function autoSleepSeed() {
   const old = Date.now() - 31 * 60 * 1000;
-  const tab = (id: string, spaceId: string, host: string, order: number) => mwTab(
+  const tab = (id: string, spaceId: string, host: string, order: number) => tabAt(
     id,
     `http://${host}.localhost:${FIXTURE_PORT}/simple?tab=${id}`,
     id,
@@ -102,7 +99,7 @@ test("closing a real browser window tears down its NSWindow state and screenshot
   expect(app.window("win2").state()).toBe(null);
   await expect(app.window("win2").screenshot()).rejects.toThrow();
   expect(app.window("main").state()?.visible).toBe(true);
-  expect(mwSavedSession(app).windows.map((window: any) => window.id)).toEqual(["main"]);
+  expect(mwSavedSession(app).windows.map((window) => window.id)).toEqual(["main"]);
 }, 30000);
 
 test("auto sleep unions on-screen panels across several real windows", async () => {
@@ -115,7 +112,7 @@ test("auto sleep unions on-screen panels across several real windows", async () 
   // built. Advance beyond the full 30 minute idle threshold from boot time,
   // not merely beyond the seeded timestamp, so the assertion cannot depend on
   // which rows restoration happened to touch.
-  await (app.clock as any).fastForward(31 * 60_000);
+  await app.clock!.fastForward(31 * 60_000);
   await app.waitUntil(() => {
     const saved = mwSavedSession(app);
     return saved.tabs?.idleMain?.sleeping === true

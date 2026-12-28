@@ -9,6 +9,12 @@ import {
   allGroupsInCenter, openUrlInNewTab,
 } from "./src/store";
 import { ensureMainBrowserWindow } from "./src/windows";
+import type { NavElement, NavEvent, NavWindow } from "./src/navpage";
+import { tabEntity } from "./test-fixtures";
+
+// a menu item as these tests read it: a separator has no label and no action
+type MenuRow = { type?: "separator"; label?: string; onSelect?: () => void };
+type FakeEvent = NavEvent & { defaultPrevented: boolean; button: number; metaKey: boolean; ctrlKey: boolean };
 
 test("classifyNavUrl routes web, external and blocked schemes", () => {
   expect(classifyNavUrl("https://a.example/x")).toBe("tab");
@@ -150,10 +156,7 @@ test("externalOpenPromptText names the requester, scheme and full sane url", () 
   expect(truncated.includes("…")).toBe(true);
 });
 
-const ent = (id: string, order: number) => ({
-  id, url: `https://${id}.example`, title: id, kind: "normal" as const,
-  spaceId: "s1", sleeping: false, scrollY: 0, lastActiveAt: 1, order, favicon: "",
-});
+const ent = (id: string, order: number) => tabEntity(id, { order });
 
 function mainWindow() {
   return ensureMainBrowserWindow();
@@ -173,7 +176,7 @@ function seed() {
       ],
       sizes: [null, null],
     },
-  } as any);
+  });
 }
 
 const group = (id: number) => allGroupsInCenter(mainWindow().layout()).find((g) => g.id === id);
@@ -256,7 +259,7 @@ test("handleWebNavMessage dispatches error-page actions to their viewport hooks"
 
 test("webMenuItems builds link and image sections", () => {
   const both = webMenuItems("s1", "https://a.example/x", "Example", "https://img.example/i.png");
-  expect(both.map((i: any) => i.label ?? "separator")).toEqual([
+  expect(both.map((i: MenuRow) => i.label ?? "separator")).toEqual([
     "Open Link in New Tab",
     "Open Link in Background Tab",
     "Copy Link",
@@ -267,7 +270,7 @@ test("webMenuItems builds link and image sections", () => {
     "Copy Image URL",
   ]);
   const linkOnly = webMenuItems("s1", "https://a.example/x", "", null);
-  expect(linkOnly.map((i: any) => i.label ?? "separator")).toEqual([
+  expect(linkOnly.map((i: MenuRow) => i.label ?? "separator")).toEqual([
     "Open Link in New Tab",
     "Open Link in Background Tab",
     "Copy Link",
@@ -277,7 +280,7 @@ test("webMenuItems builds link and image sections", () => {
   // external schemes have no tracker hygiene to apply, so the exact copy is
   // the only copy the menu offers
   const external = webMenuItems("s1", "mailto:a@b.c", "", null);
-  expect(external.map((i: any) => i.label ?? "separator")).toEqual([
+  expect(external.map((i: MenuRow) => i.label ?? "separator")).toEqual([
     "Open Link",
     "Copy Link",
     "Copy Link as Markdown",
@@ -289,7 +292,7 @@ test("webMenuItems adds download actions only for web file URLs", () => {
   const downloaded: string[] = [];
   const actions = { downloadFile: (url: string) => downloaded.push(url) };
   const both = webMenuItems("s1", "https://a.example/file.zip", "", "https://img.example/i.png", actions);
-  expect(both.map((i: any) => i.label ?? "separator")).toEqual([
+  expect(both.map((i: MenuRow) => i.label ?? "separator")).toEqual([
     "Open Link in New Tab",
     "Open Link in Background Tab",
     "Download Linked File",
@@ -301,12 +304,12 @@ test("webMenuItems adds download actions only for web file URLs", () => {
     "Save Image",
     "Copy Image URL",
   ]);
-  (both.find((i: any) => i.label === "Download Linked File") as any).onSelect();
-  (both.find((i: any) => i.label === "Save Image") as any).onSelect();
+  (both.find((i: MenuRow) => i.label === "Download Linked File") as MenuRow).onSelect!();
+  (both.find((i: MenuRow) => i.label === "Save Image") as MenuRow).onSelect!();
   expect(downloaded).toEqual(["https://a.example/file.zip", "https://img.example/i.png"]);
 
   const external = webMenuItems("s1", "mailto:a@b.c", "", null, actions);
-  expect(external.map((i: any) => i.label)).not.toContain("Download Linked File");
+  expect(external.map((i: MenuRow) => i.label)).not.toContain("Download Linked File");
   const blocked = webMenuItems("s1", "javascript:alert(1)", "", "data:image/png,x", actions);
   expect(blocked).toEqual([]);
 });
@@ -320,18 +323,18 @@ test("webMenuItems orders page navigation before Save Page as PDF", () => {
     savePdf: () => calls.push("pdf"),
   };
   const plain = webMenuItems("s1", null, "", null, actions);
-  expect(plain.map((i: any) => i.label ?? "separator")).toEqual([
+  expect(plain.map((i: MenuRow) => i.label ?? "separator")).toEqual([
     "Back",
     "Forward",
     "Reload",
     "separator",
     "Save Page as PDF",
   ]);
-  for (const item of plain) if (!("type" in item)) (item as any).onSelect();
+  for (const item of plain) if (!("type" in item)) (item as MenuRow).onSelect!();
   expect(calls).toEqual(["back", "forward", "reload", "pdf"]);
 
   const link = webMenuItems("s1", "https://a.example/x", "", null, actions);
-  expect(link.map((i: any) => i.label ?? "separator")).toEqual([
+  expect(link.map((i: MenuRow) => i.label ?? "separator")).toEqual([
     "Open Link in New Tab",
     "Open Link in Background Tab",
     "Copy Link",
@@ -350,12 +353,12 @@ test("webMenuItems puts Save Page as PDF in the general section", () => {
   let saves = 0;
   const actions = { savePdf: () => { saves += 1; } };
   const pageOnly = webMenuItems("s1", null, "", null, actions);
-  expect(pageOnly.map((i: any) => i.label ?? "separator")).toEqual(["Save Page as PDF"]);
-  (pageOnly[0] as any).onSelect();
+  expect(pageOnly.map((i: MenuRow) => i.label ?? "separator")).toEqual(["Save Page as PDF"]);
+  (pageOnly[0] as MenuRow).onSelect!();
   expect(saves).toBe(1);
 
   const link = webMenuItems("s1", "https://a.example/x", "", null, actions);
-  expect(link.map((i: any) => i.label ?? "separator")).toEqual([
+  expect(link.map((i: MenuRow) => i.label ?? "separator")).toEqual([
     "Open Link in New Tab",
     "Open Link in Background Tab",
     "Copy Link",
@@ -364,7 +367,7 @@ test("webMenuItems puts Save Page as PDF in the general section", () => {
     "separator",
     "Save Page as PDF",
   ]);
-  (link.find((i: any) => i.label === "Save Page as PDF") as any).onSelect();
+  (link.find((i: MenuRow) => i.label === "Save Page as PDF") as MenuRow).onSelect!();
   expect(saves).toBe(2);
 });
 
@@ -374,7 +377,7 @@ test("copy rows write the exact, cleaned and markdown urls through the copy seam
   const items = webMenuItems("s1", url, "Example", null, { copyText: (text) => written.push(text) });
   const write = (label: string) => {
     written.length = 0;
-    (items.find((i: any) => i.label === label) as any).onSelect();
+    (items.find((i: MenuRow) => i.label === label) as MenuRow).onSelect!();
     return written;
   };
   // Copy Link is the exact copy: every tracking parameter survives in it
@@ -388,11 +391,11 @@ test("copy rows leave already-clean and external urls byte-exact", () => {
   const written: string[] = [];
   const actions = { copyText: (text: string) => written.push(text) };
   const clean = webMenuItems("s1", "https://a.example/x?id=42", "", null, actions);
-  (clean.find((i: any) => i.label === "Copy Link Without Tracking") as any).onSelect();
-  (clean.find((i: any) => i.label === "Copy Link as Markdown") as any).onSelect();
+  (clean.find((i: MenuRow) => i.label === "Copy Link Without Tracking") as MenuRow).onSelect!();
+  (clean.find((i: MenuRow) => i.label === "Copy Link as Markdown") as MenuRow).onSelect!();
   const external = webMenuItems("s1", "mailto:a@b.c?utm_source=x", "", null, actions);
-  expect(external.map((i: any) => i.label)).not.toContain("Copy Link Without Tracking");
-  (external.find((i: any) => i.label === "Copy Link as Markdown") as any).onSelect();
+  expect(external.map((i: MenuRow) => i.label)).not.toContain("Copy Link Without Tracking");
+  (external.find((i: MenuRow) => i.label === "Copy Link as Markdown") as MenuRow).onSelect!();
   expect(written).toEqual([
     "https://a.example/x?id=42",
     "- [https://a.example/x?id=42](https://a.example/x?id=42)",
@@ -403,23 +406,23 @@ test("copy rows leave already-clean and external urls byte-exact", () => {
 test("copy image url writes through the same copy seam", () => {
   const written: string[] = [];
   const items = webMenuItems("s1", null, "", "https://img.example/i.png", { copyText: (text) => written.push(text) });
-  (items.find((i: any) => i.label === "Copy Image URL") as any).onSelect();
+  (items.find((i: MenuRow) => i.label === "Copy Image URL") as MenuRow).onSelect!();
   expect(written).toEqual(["https://img.example/i.png"]);
 });
 
 // the bridge against a stubbed window: listeners are captured, postMessage
 // payloads collected, clicks dispatched by hand
 function installBridge() {
-  const listeners = new Map<string, any[]>();
-  const posted: any[] = [];
-  const timeouts: any[] = [];
-  const win: any = {
-    addEventListener(type: string, fn: any) {
+  const listeners = new Map<string, Array<(event: NavEvent) => void>>();
+  const posted: unknown[] = [];
+  const timeouts: Array<{ fn: () => void; ms: number }> = [];
+  const win: NavWindow = {
+    addEventListener(type: string, fn: (event: NavEvent) => void) {
       const arr = listeners.get(type) ?? [];
       arr.push(fn);
       listeners.set(type, arr);
     },
-    setTimeout(fn: any, ms: number) {
+    setTimeout(fn: () => void, ms: number) {
       timeouts.push({ fn, ms });
       return timeouts.length;
     },
@@ -429,13 +432,13 @@ function installBridge() {
   return {
     win,
     posted,
-    fire(type: string, ev: any) {
+    fire(type: string, ev: NavEvent) {
       for (const fn of listeners.get(type) ?? []) fn(ev);
     },
   };
 }
 
-const fakeTarget = (anchor: any, img: any) => ({
+const fakeTarget = (anchor: NavElement | null, img: NavElement | null) => ({
   closest(sel: string) {
     if (sel === "a[href],area[href]") return anchor;
     if (sel === "img") return img;
@@ -443,8 +446,8 @@ const fakeTarget = (anchor: any, img: any) => ({
   },
 });
 
-const fakeEvent = (target: any, over: any = {}) => {
-  const e: any = { target, defaultPrevented: false, button: 0, metaKey: false, ctrlKey: false, ...over };
+const fakeEvent = (target: NavElement | null, over: Partial<FakeEvent> = {}) => {
+  const e = { target, defaultPrevented: false, button: 0, metaKey: false, ctrlKey: false, ...over } as FakeEvent;
   e.preventDefault = () => { e.defaultPrevented = true; };
   return e;
 };
@@ -537,8 +540,8 @@ test("nav bridge script reports page context menus but preserves editing menus",
   // editable text keeps the platform menu
   b.posted.length = 0;
   const editableTarget = {
-    closest(selector: string) {
-      return selector === "input,textarea,[contenteditable]" ? { tagName: "INPUT" } : null;
+    closest(selector: string): NavElement | null {
+      return selector === "input,textarea,[contenteditable]" ? { tagName: "INPUT" } as NavElement : null;
     },
   };
   const editable = fakeEvent(editableTarget);
@@ -547,7 +550,7 @@ test("nav bridge script reports page context menus but preserves editing menus",
   expect(b.posted).toEqual([]);
 
   // selected text keeps the platform menu
-  (b.win as any).getSelection = () => ({
+  b.win.getSelection = () => ({
     isCollapsed: false,
     toString: () => "selected text",
   });
@@ -555,7 +558,7 @@ test("nav bridge script reports page context menus but preserves editing menus",
   b.fire("contextmenu", selected);
   expect(selected.defaultPrevented).toBe(false);
   expect(b.posted).toEqual([]);
-  delete (b.win as any).getSelection;
+  delete b.win.getSelection;
 
   // a page that already handled the menu keeps it
   b.posted.length = 0;
@@ -830,7 +833,7 @@ function freeIdentifiers(source: string): string[] {
   return [...free].sort();
 }
 
-function expectSelfContained(installer: (...args: any[]) => void) {
+function expectSelfContained(installer: (...args: never[]) => void) {
   const serialized = serializedInstallerSource(installer);
   expect(serialized.length > 100).toBe(true);
   expect(freeIdentifiers(serialized)).toEqual([]);

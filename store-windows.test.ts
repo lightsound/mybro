@@ -1,6 +1,6 @@
 import { test, expect } from "nsh/test";
 import {
-  spaces, tabMru, tabs, type TabEntity,
+  spaces, tabMru, tabs,
 } from "./src/state";
 import {
   activateTab, allGroupsInCenter, autoSleepDue, closeTab, createTab, focusedActiveTabId, moveTabToGroup, openUrlInNewTab, panelKey,
@@ -10,19 +10,10 @@ import {
   browserPanelKeysInLayout, createBrowserWindowModel, ensureMainBrowserWindow, ownerOfTab, registerBrowserWindow,
   resetWindowRegistryForTests, tabOwners, unregisterBrowserWindow, windowModels,
 } from "./src/windows";
+import type { DockAreaLayout } from "nsh/base";
+import { group, layoutWith, tabEntity as ent } from "./test-fixtures";
 
-const ent = (id: string, extra: Record<string, unknown> = {}): TabEntity => ({
-  id, url: `https://${id}.example`, title: id, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-}) as TabEntity;
-
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-}) as any;
-
-function centerKeys(current: any): string[] {
+function centerKeys(current: DockAreaLayout | null): string[] {
   return allGroupsInCenter(current).flatMap((g) => (g.panels ?? []) as string[]);
 }
 

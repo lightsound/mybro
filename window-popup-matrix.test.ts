@@ -1,16 +1,28 @@
-import { expect, open, test } from "nsh/test";
-import { mwShellLayout, mwStorageOf, mwTab, mwTwoLiveSeed } from "./multiwindow-test-fixtures";
+import { expect, open, test, type App } from "nsh/test";
+import { mwShellLayout, mwStorageOf, mwTwoLiveSeed } from "./multiwindow-test-fixtures";
+import { tabAt } from "./test-fixtures";
 
 const POPUP_MATRIX_STATUS_KEY = "mybro-multiwindow-popup-matrix";
 const POPUP_MATRIX_MODE_KEY = "mybro-popup-matrix-mode";
 const PORT = 18081;
+// what a focus handoff event is logged with
+const HANDOFF_FIELDS = ["id", "ownerTabId", "restoreOpener", "openerVisible", "openerKey", "appActive"];
 
-function status(app: any): any {
+// what the harness publishes to storage (window-popup-matrix.harness.tsx)
+type MatrixStatus = {
+  phase: string;
+  error: string | null;
+  events: Record<string, unknown>[];
+  checks: { name: string; ok: boolean }[];
+  focusLog: unknown[];
+};
+
+function status(app: App): MatrixStatus | null {
   const raw = app.storage()[POPUP_MATRIX_STATUS_KEY];
   return raw ? JSON.parse(raw) : null;
 }
 
-async function waitPhase(app: any, phase: string, timeout = 15000) {
+async function waitPhase(app: App, phase: string, timeout = 15000) {
   try {
     await app.waitUntil(() => status(app)?.phase === phase, { timeout });
   } catch (error) {
@@ -33,7 +45,7 @@ async function openMatrix(mode: "focus" | "commands") {
     const panels = [`tab:${baseId}`];
     for (const suffix of suffixes) {
       const id = `${baseId}${suffix}`;
-      seed.tabs[id] = mwTab(id, `http://${host}.localhost:${PORT}/opener?page=${id}`, id, { order: Object.keys(seed.tabs).length + 1 });
+      seed.tabs[id] = tabAt(id, `http://${host}.localhost:${PORT}/opener?page=${id}`, id, { order: Object.keys(seed.tabs).length + 1 });
       seed.tabOwners[id] = owner;
       panels.push(`tab:${id}`);
     }
@@ -55,7 +67,7 @@ async function openMatrix(mode: "focus" | "commands") {
   });
 }
 
-async function skipUnlessRealTarget(app: any): Promise<boolean> {
+async function skipUnlessRealTarget(app: App): Promise<boolean> {
   let realTarget = false;
   try {
     const screenshot = await app.window("main").screenshot();
@@ -70,13 +82,13 @@ async function skipUnlessRealTarget(app: any): Promise<boolean> {
   return true;
 }
 
-async function waitFinal(app: any, timeout = 30000) {
-  await app.waitUntil(() => ["pass", "fail"].includes(status(app)?.phase), { timeout });
-  const final = status(app);
+async function waitFinal(app: App, timeout = 30000) {
+  await app.waitUntil(() => ["pass", "fail"].includes(status(app)?.phase as string), { timeout });
+  const final = status(app)!;
   if (final.phase !== "pass") {
     throw new Error(`popup matrix ${final.phase}: ${final.error ?? "no error"}; checks=${JSON.stringify(final.checks)}; focus=${JSON.stringify(final.focusLog)}; events=${JSON.stringify(final.events)}`);
   }
-  expect(final.checks.filter((check: any) => !check.ok)).toEqual([]);
+  expect(final.checks.filter((check) => !check.ok)).toEqual([]);
   return final;
 }
 
@@ -86,22 +98,15 @@ test("foreground native popup focus and close protection are correct in producti
   if (!await skipUnlessRealTarget(app)) return;
 
   const final = await waitFinal(app, 45000);
-  const openEvents = final.events.filter((event: any) => event.phase === "open");
-  expect(openEvents.some((event: any) => event.ownerTabId === "mainTab")).toBe(true);
-  expect(openEvents.some((event: any) => event.ownerTabId === "secondTab")).toBe(true);
-  expect(final.checks.some((check: any) => check.name === "main native popup takes key focus")).toBe(true);
-  expect(final.checks.some((check: any) => check.name === "win2 native popup takes key focus")).toBe(true);
-  expect(final.checks.some((check: any) => check.name === "popup outlives its opener browser window")).toBe(true);
+  const openEvents = final.events.filter((event) => event.phase === "open");
+  expect(openEvents.some((event) => event.ownerTabId === "mainTab")).toBe(true);
+  expect(openEvents.some((event) => event.ownerTabId === "secondTab")).toBe(true);
+  expect(final.checks.some((check) => check.name === "main native popup takes key focus")).toBe(true);
+  expect(final.checks.some((check) => check.name === "win2 native popup takes key focus")).toBe(true);
+  expect(final.checks.some((check) => check.name === "popup outlives its opener browser window")).toBe(true);
   const handoffs = final.events
-    .filter((event: any) => event.phase === "focusrestore")
-    .map((event: any) => ({
-      id: event.id,
-      ownerTabId: event.ownerTabId,
-      restoreOpener: event.restoreOpener,
-      openerVisible: event.openerVisible,
-      openerKey: event.openerKey,
-      appActive: event.appActive,
-    }));
+    .filter((event) => event.phase === "focusrestore")
+    .map((event) => Object.fromEntries(HANDOFF_FIELDS.map((field) => [field, event[field]])));
   console.log("window-popup-matrix foreground evidence checks", final.checks.length, "handoffs", JSON.stringify(handoffs), "focus", JSON.stringify(final.focusLog));
 }, 70000);
 
@@ -121,7 +126,7 @@ test("popup exposure does not corrupt subsequent browser-window command routing"
   await app.keyboard.press("mod+shift+t");
 
   const final = await waitFinal(app);
-  const names = final.checks.map((check: any) => check.name);
+  const names = final.checks.map((check) => check.name);
   expect(names).toContain("main close-tab command hit the opener window");
   expect(names).toContain("main reopen command restored ownership there");
   expect(names).toContain("win2 close-tab command hit the opener window");

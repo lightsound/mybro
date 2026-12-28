@@ -1,17 +1,17 @@
-import { test, open, expect } from "nsh/test";
+import { test, open, expect, type App, type ViewLayout } from "nsh/test";
 
 const toolStrip = (panel: string) => `id:win:main:tool-strip:${panel}`;
 const toolGrip = (panel: string) => `id:win:main:tool-grip:${panel}`;
 const browserGrip = "id:win:main:browser-grip";
 
-function expectInside(inner: any, outer: any) {
-  expect(inner.x).toBeGreaterThanOrEqual(outer.x);
-  expect(inner.y).toBeGreaterThanOrEqual(outer.y);
-  expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width);
-  expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height);
+function expectInside(inner: ViewLayout | null, outer: ViewLayout | null) {
+  expect(inner!.x).toBeGreaterThanOrEqual(outer!.x);
+  expect(inner!.y).toBeGreaterThanOrEqual(outer!.y);
+  expect(inner!.x + inner!.width).toBeLessThanOrEqual(outer!.x + outer!.width);
+  expect(inner!.y + inner!.height).toBeLessThanOrEqual(outer!.y + outer!.height);
 }
 
-function expectToolGrip(app: any, panel: string) {
+function expectToolGrip(app: App, panel: string) {
   const strip = app.layout(toolStrip(panel));
   const grip = app.layout(toolGrip(panel));
   expect(strip?.width).toBe(60);

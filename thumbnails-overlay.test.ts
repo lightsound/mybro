@@ -6,17 +6,18 @@
 // pixels inside the image are the real harness's evidence, not this suite's.
 import { test, open, expect } from "nsh/test";
 import { v5StorageOf } from "./test-persistence-seed";
+import type { TabEntity } from "./src/state";
+import { tabEntity } from "./test-fixtures";
 
-const tab = (id: string, url: string, extra: Record<string, unknown> = {}) => ({
-  id, url, title: id, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-});
+// the tabs these tests seed: one awake, one asleep outside the layout
+const awake = tabEntity("a1", { url: "https://a.example" });
+const asleep = tabEntity("s1", { url: "https://s.example", sleeping: true, order: 2 });
 
 // one awake tab in the center group plus a sleeping one outside the layout,
 // so the wake runs through the real row-press → activateTab → wakeTab path.
 // the left dock carries the vertical tab list the rows render in, as the tab
 // ops seeds do.
-function seed(tabs: any[]) {
+function seed(tabs: TabEntity[]) {
   const awakeKeys = tabs.filter((t) => !t.sleeping).map((t) => `tab:${t.id}`);
   return {
     tabs: Object.fromEntries(tabs.map((t) => [t.id, t])),
@@ -66,7 +67,7 @@ function memoryThumbnails(files: Record<string, string | null> = {}) {
 
 const JPEG_DATA_URL = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD";
 
-function openApp(seeded: any[], mem: ReturnType<typeof memoryThumbnails>) {
+function openApp(seeded: TabEntity[], mem: ReturnType<typeof memoryThumbnails>) {
   return open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: v5StorageOf(seed(seeded)),
@@ -80,7 +81,7 @@ function openApp(seeded: any[], mem: ReturnType<typeof memoryThumbnails>) {
 
 test("a real wake shows the stored capture and the first load completion retires it", async () => {
   const mem = memoryThumbnails({ s1: JPEG_DATA_URL });
-  const app = await openApp([tab("a1", "https://a.example"), tab("s1", "https://s.example", { sleeping: true, order: 2 })], mem);
+  const app = await openApp([awake, asleep], mem);
   await app.waitFor("id:win:main:tab-row:s1");
   // boot swept the store exactly once, before anything user-visible ran
   expect(mem.record.cleanups).toBe(1);
@@ -100,7 +101,7 @@ test("a real wake shows the stored capture and the first load completion retires
 
 test("a load error retires the placeholder just as completion does", async () => {
   const mem = memoryThumbnails({ s1: JPEG_DATA_URL });
-  const app = await openApp([tab("a1", "https://a.example"), tab("s1", "https://s.example", { sleeping: true, order: 2 })], mem);
+  const app = await openApp([awake, asleep], mem);
   await app.waitFor("id:win:main:tab-row:s1");
   await app.press("id:win:main:tab-row:s1");
   await app.waitUntil(() => app.count("id:wake-thumb-s1") === 1);
@@ -117,7 +118,7 @@ test("a load error retires the placeholder just as completion does", async () =>
 
 test("a missing capture means no overlay even on a real wake", async () => {
   const mem = memoryThumbnails();
-  const app = await openApp([tab("a1", "https://a.example"), tab("s1", "https://s.example", { sleeping: true, order: 2 })], mem);
+  const app = await openApp([awake, asleep], mem);
   await app.waitFor("id:win:main:tab-row:s1");
   await app.press("id:win:main:tab-row:s1");
   // the read happened — absence is a store answer, not a skipped read — and
@@ -129,7 +130,7 @@ test("a missing capture means no overlay even on a real wake", async () => {
 
 test("an ordinary awake mount never reads and never shows the overlay", async () => {
   const mem = memoryThumbnails({ a1: JPEG_DATA_URL });
-  const app = await openApp([tab("a1", "https://a.example")], mem);
+  const app = await openApp([awake], mem);
   await app.waitFor("id:webview-a1");
   await app.nativeEvent("id:webview-a1", "load", { url: "https://a.example", loading: false });
   await app.wait(400);
@@ -160,7 +161,7 @@ test("a read resolving after the wake reload finished never resurrects the overl
   };
   const app = await open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
-    storage: v5StorageOf(seed([tab("a1", "https://a.example"), tab("s1", "https://s.example", { sleeping: true, order: 2 })])),
+    storage: v5StorageOf(seed([awake, asleep])),
     clock: {},
     modules: { process: { dataDir: "/probe-data" }, "mybro-native": functions },
   });
@@ -183,7 +184,7 @@ test("a read resolving after the wake reload finished never resurrects the overl
 
 test("closing a tab removes its file through the real store path", async () => {
   const mem = memoryThumbnails({ a1: JPEG_DATA_URL });
-  const app = await openApp([tab("a1", "https://a.example"), tab("b1", "https://b.example", { order: 2 })], mem);
+  const app = await openApp([awake, tabEntity("b1", { url: "https://b.example", order: 2 })], mem);
   await app.waitFor("id:win:main:tab-row:a1");
   // close through the dock's own row close control path: middle-click is the
   // direct close protection entry the tab ops tests use

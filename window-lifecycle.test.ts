@@ -1,12 +1,10 @@
-import { test, open, expect } from "nsh/test";
+import { test, open, expect, type App } from "nsh/test";
 import { SAVE_KEY_V5 } from "./src/persist";
+import type { DockAreaLayout } from "nsh/base";
+import { tabAt as ent } from "./test-fixtures";
+import { mwSavedSession as savedSession, mwWaitForWindowCount as waitForWindowCount } from "./multiwindow-test-fixtures";
 
-const ent = (id: string, url: string, title: string, extra: Record<string, unknown> = {}): any => ({
-  id, url, title, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-});
-
-function shellLayout(panels: string[], base: number): any {
+function shellLayout(panels: string[], base: number): DockAreaLayout {
   return {
     center: {
       type: "split", id: base, axis: "horizontal",
@@ -33,7 +31,7 @@ function shellLayout(panels: string[], base: number): any {
   };
 }
 
-function storageOf(state: any) {
+function storageOf(state: unknown) {
   return { [SAVE_KEY_V5]: JSON.stringify(state) };
 }
 
@@ -66,7 +64,7 @@ function twoWindowLiveSeed() {
       { id: "main", activeSpaceId: "s1", layout: shellLayout(["tab:a"], 1), arrangementsBySpace: {} },
       { id: "win2", activeSpaceId: "s1", layout: shellLayout(["tab:b"], 21), arrangementsBySpace: {} },
     ],
-    tabOwners: { a: "main", b: "win2" },
+    tabOwners: { a: "main", b: "win2" } as Record<string, string>,
   };
 }
 
@@ -79,12 +77,15 @@ function openApp(storage?: Record<string, string>) {
   });
 }
 
-function savedSession(app: any): any {
-  return JSON.parse(app.storage()[SAVE_KEY_V5] ?? "{}");
-}
-
-async function waitForWindowCount(app: any, count: number) {
-  await app.waitUntil(() => app.windowIds().length === count);
+// opens the app on a seed that must leave exactly this one window, and lets
+// it settle
+async function openToOneWindow(seed: unknown, windowId: string, settleMs: number) {
+  const app = await openApp(storageOf(seed));
+  await waitForWindowCount(app, 1);
+  expect(app.windowIds()).toEqual([windowId]);
+  expect(app.window(windowId).state()).not.toBe(null);
+  await app.wait(settleMs);
+  return app;
 }
 
 test("fresh launch opens only the declarative main window", async () => {
@@ -105,13 +106,13 @@ test("New Window opens a focused unique window with its own fresh tab", async ()
   expect(app.window(ids[1]).state()?.focused).toBe(true);
   await app.wait(1000);
   const saved = savedSession(app);
-  const row = saved.windows.find((window: any) => window.id === ids[1]);
+  const row = saved.windows.find((window) => window.id === ids[1]);
   const owned = Object.entries(saved.tabOwners).filter(([, owner]) => owner === ids[1]);
   expect(saved.windows).toHaveLength(2);
   expect(row).toBeTruthy();
-  expect(JSON.stringify(row.layout.center).includes("tab:")).toBe(true);
+  expect(JSON.stringify(row!.layout!.center).includes("tab:")).toBe(true);
   expect(owned).toHaveLength(1);
-  expect((saved.tabs as any)[owned[0][0] as string]?.url).toBe("");
+  expect(saved.tabs[owned[0][0] as string]?.url).toBe("");
   expect(app.storage()["nsh.window:main"]).toBeTruthy();
   expect(app.storage()[`nsh.window:${ids[1]}`]).toBeTruthy();
 }, 30000);
@@ -126,7 +127,7 @@ test("repeated New Window commands allocate distinct stable window ids", async (
   expect(new Set(ids).size).toBe(3);
   expect(ids.slice(1).every((id) => id.startsWith("win:"))).toBe(true);
   await app.wait(800);
-  expect(savedSession(app).windows.map((window: any) => window.id)).toEqual(ids);
+  expect(savedSession(app).windows.map((window) => window.id)).toEqual(ids);
 }, 30000);
 
 test("two persisted windows open as real windows and survive a storage round trip", async () => {
@@ -137,9 +138,7 @@ test("two persisted windows open as real windows and survive a storage round tri
   expect(first.window("main").state()).not.toBe(null);
   expect(first.window("win2").state()).not.toBe(null);
   const saved = savedSession(first);
-  expect(saved.windows.map((window: any) => window.id)).toEqual(["main", "win2"]);
-  expect(saved.windows[0].activeSpaceId).toBe("s1");
-  expect(saved.windows[1].activeSpaceId).toBe("s2");
+  expect(saved.windows.map((window) => [window.id, window.activeSpaceId])).toEqual([["main", "s1"], ["win2", "s2"]]);
   expect(saved.windows[0].arrangementsBySpace).toEqual({ s1: [["tab:c"]] });
   expect(saved.windows[1].arrangementsBySpace).toEqual({ s2: [["tab:d"]] });
 
@@ -153,15 +152,11 @@ test("two persisted windows open as real windows and survive a storage round tri
 test("a v5 session without a main window restores only the persisted windows", async () => {
   const seed = twoWindowLiveSeed();
   seed.windows = seed.windows.filter((window) => window.id !== "main");
-  seed.tabOwners = { b: "win2" } as any;
-  const app = await openApp(storageOf(seed));
-  await waitForWindowCount(app, 1);
-  expect(app.windowIds()).toEqual(["win2"]);
-  expect(app.window("win2").state()).not.toBe(null);
-  await app.wait(1000);
+  seed.tabOwners = { b: "win2" };
+  const app = await openToOneWindow(seed, "win2", 1000);
   const saved = savedSession(app);
   expect(saved.tabOwners).toEqual({ b: "win2" });
-  expect(saved.windows.map((window: any) => window.id)).toEqual(["win2"]);
+  expect(saved.windows.map((window) => window.id)).toEqual(["win2"]);
   expect(saved.windows[0].activeSpaceId).toBe("s1");
   await app.reopen();
   await app.wait(300);
@@ -170,15 +165,11 @@ test("a v5 session without a main window restores only the persisted windows", a
 }, 30000);
 
 test("an empty v5 window list synthesizes a fresh main window on launch", async () => {
-  const seed = twoWindowEmptySeed() as any;
+  const seed = twoWindowEmptySeed();
   seed.windows = [];
   seed.tabOwners = {};
-  const app = await openApp(storageOf(seed));
-  await waitForWindowCount(app, 1);
-  expect(app.windowIds()).toEqual(["main"]);
-  expect(app.window("main").state()).not.toBe(null);
-  await app.wait(800);
-  expect(savedSession(app).windows.map((window: any) => window.id)).toEqual(["main"]);
+  const app = await openToOneWindow(seed, "main", 800);
+  expect(savedSession(app).windows.map((window) => window.id)).toEqual(["main"]);
 }, 30000);
 
 test("quitting after main closes restores only the surviving window on the next launch", async () => {
@@ -189,7 +180,7 @@ test("quitting after main closes restores only the surviving window on the next 
   await first.quitRequest();
   await first.waitUntil(() => first.quit());
   const saved = savedSession(first);
-  expect(saved.windows.map((window: any) => window.id)).toEqual(["win2"]);
+  expect(saved.windows.map((window) => window.id)).toEqual(["win2"]);
   const second = await openApp(first.storage());
   await waitForWindowCount(second, 1);
   expect(second.windowIds()).toEqual(["win2"]);
@@ -219,7 +210,7 @@ test("persisted window array order survives restoration", async () => {
   const app = await openApp(storageOf(seed));
   await waitForWindowCount(app, 2);
   await app.wait(1000);
-  expect(savedSession(app).windows.map((window: any) => window.id)).toEqual(["win2", "main"]);
+  expect(savedSession(app).windows.map((window) => window.id)).toEqual(["win2", "main"]);
 }, 30000);
 
 test("closing one window releases only its ownership and preserves the surviving window", async () => {
@@ -227,7 +218,7 @@ test("closing one window releases only its ownership and preserves the surviving
   await waitForWindowCount(app, 2);
   await app.wait(1000);
   const before = savedSession(app);
-  const mainLayoutBefore = before.windows.find((window: any) => window.id === "main")?.layout;
+  const mainLayoutBefore = before.windows.find((window) => window.id === "main")?.layout;
   await app.window("win2").pressClose();
   await waitForWindowCount(app, 1);
   await app.waitUntil(() => savedSession(app).windows?.length === 1);
@@ -286,7 +277,7 @@ test("an incognito tab dies with its window and never reappears in the survivor"
   expect(app.windowIds()).toEqual(["win2"]);
   await app.waitUntil(() => !app.texts().some((text) => text.includes("🕵️")));
   const saved = savedSession(app);
-  expect(saved.windows.map((window: any) => window.id)).toEqual(["win2"]);
+  expect(saved.windows.map((window) => window.id)).toEqual(["win2"]);
   expect(JSON.stringify(saved).includes("incognito")).toBe(false);
 }, 30000);
 
@@ -298,12 +289,12 @@ test("an approved quit preserves both open windows and their ownership for the n
   await app.quitRequest();
   await app.waitUntil(() => app.quit());
   const saved = savedSession(app);
-  expect(saved.windows.map((window: any) => window.id)).toEqual(before.windows.map((window: any) => window.id));
+  expect(saved.windows.map((window) => window.id)).toEqual(before.windows.map((window) => window.id));
   expect(saved.tabOwners).toEqual(before.tabOwners);
   expect(saved.tabOwners).toEqual({ a: "main", b: "win2" });
 }, 30000);
 
-async function openPrivateTabThroughUi(app: any) {
+async function openPrivateTabThroughUi(app: App) {
   await app.keyboard.press("mod+shift+n");
   await app.waitFor("text:New Private Tab");
   await app.press("New Private Tab");
@@ -365,7 +356,7 @@ test("approving the private quit warning lets the app quit and nothing private p
   // entities carry an explicit `incognito: false` key, so the privacy
   // invariant is about the value, never the key's presence)
   const saved = savedSession(app);
-  expect(Object.values(saved.tabs).every((entity: any) => entity.incognito !== true)).toBe(true);
+  expect(Object.values(saved.tabs).every((entity) => entity.incognito !== true)).toBe(true);
   expect(JSON.stringify(saved).includes('"incognito":true')).toBe(false);
 }, 30000);
 
@@ -387,6 +378,6 @@ test("closing the last window keeps the app alive and reopen creates a fresh mai
   await app.waitUntil(() => savedSession(app).windows?.length === 1);
   const saved = savedSession(app);
   expect(saved.windows[0].id).toBe("main");
-  expect(JSON.stringify(saved.windows[0].layout.center).includes("tab:")).toBe(true);
+  expect(JSON.stringify(saved.windows[0].layout!.center).includes("tab:")).toBe(true);
   expect(Object.keys(saved.tabOwners)).toHaveLength(1);
 }, 30000);

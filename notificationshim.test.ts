@@ -1,18 +1,42 @@
 import { expect, test } from "nsh/test";
 import { NOTIFICATION_SCRIPT, installNotificationBridge } from "./src/notificationshim";
 
-function installNotification(existing?: any, secure = true) {
-  const posted: any[] = [];
-  const timeouts: any[] = [];
-  const win: any = {
+// a notification and the window as these tests use them once the shim is
+// installed
+type ShimNotification = {
+  title: string;
+  body: string;
+  icon: string;
+  onshow: unknown;
+  onclose: unknown;
+  onerror: unknown;
+  addEventListener(type: string, listener: () => void): void;
+  close(): void;
+};
+type NotificationWindow = {
+  isSecureContext: boolean;
+  nsh: { postMessage(message: string): void };
+  setTimeout(callback: () => void, delay: number): number;
+  Notification: {
+    new (title: string, options?: Record<string, unknown>): ShimNotification;
+    permission: string;
+    requestPermission(callback?: (value: string) => void): Promise<string>;
+  };
+  __mybroNotifDispatch: (id: unknown, payload: unknown) => void;
+};
+
+function installNotification(existing?: unknown, secure = true) {
+  const posted: Array<{ type: string; id: number }> = [];
+  const timeouts: Array<{ fn: () => void; ms: number }> = [];
+  const win = {
     isSecureContext: secure,
     nsh: { postMessage(d: string) { posted.push(JSON.parse(d)); } },
-    setTimeout(fn: any, ms: number) {
+    setTimeout(fn: () => void, ms: number) {
       timeouts.push({ fn, ms });
       return timeouts.length;
     },
-  };
-  if (existing) win.Notification = existing;
+  } as NotificationWindow;
+  if (existing) win.Notification = existing as NotificationWindow["Notification"];
   installNotificationBridge(win);
   return { win, posted, timeouts };
 }
@@ -27,7 +51,7 @@ test("notification script embeds the self-contained installer", () => {
 
 test("notification shim replaces WebKit's nonfunctional native object", () => {
   function NativeNotification() {}
-  (NativeNotification as any).permission = "denied";
+  (NativeNotification as { permission?: string }).permission = "denied";
   const { win } = installNotification(NativeNotification);
   expect(win.Notification).not.toBe(NativeNotification);
   expect(win.Notification.permission).toBe("default");
@@ -138,7 +162,7 @@ test("host failure dispatches error and closes instance state", async () => {
   const events: string[] = [];
   const errors: string[] = [];
   const notification = new win.Notification("failed");
-  notification.onerror = (event: any) => {
+  notification.onerror = (event: { message: string }) => {
     events.push("error");
     errors.push(event.message);
   };

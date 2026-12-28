@@ -1,5 +1,6 @@
-import { expect, open, test } from "nsh/test";
-import { mwSavedSession, mwStorageOf, mwTwoLiveSeed } from "./multiwindow-test-fixtures";
+import { expect, open, test, type App } from "nsh/test";
+import { mwSavedSession, mwStorageOf, mwTwoLiveSeed, mwWaitForWindowCount as waitForWindowCount } from "./multiwindow-test-fixtures";
+import type { PersistedV5 } from "./src/persist";
 
 function openApp(storage?: Record<string, string>, clock = false) {
   return open("./App.tsx", {
@@ -12,11 +13,7 @@ function openApp(storage?: Record<string, string>, clock = false) {
   });
 }
 
-async function waitForWindowCount(app: any, count: number) {
-  await app.waitUntil(() => app.windowIds().length === count);
-}
-
-async function focusOwnedRow(app: any, windowId: string, tabId: string) {
+async function focusOwnedRow(app: App, windowId: string, tabId: string) {
   // Foreground-target injection is not a user mouse-down at the window-server
   // level: the first synthetic press can land while activation is still
   // settling. Retry the benign row activation and still fail if the owning
@@ -31,7 +28,7 @@ async function focusOwnedRow(app: any, windowId: string, tabId: string) {
 }
 
 test("two windows keep independent active spaces on the real window composition", async () => {
-  const seed = mwTwoLiveSeed() as any;
+  const seed = mwTwoLiveSeed();
   seed.tabs.b.spaceId = "s2";
   seed.windows[1].activeSpaceId = "s2";
   const app = await openApp(mwStorageOf(seed));
@@ -40,15 +37,15 @@ test("two windows keep independent active spaces on the real window composition"
 
   await focusOwnedRow(app, "main", "a");
   await app.keyboard.press("ctrl+2");
-  await app.waitUntil(() => mwSavedSession(app).windows?.find((window: any) => window.id === "main")?.activeSpaceId === "s2");
+  await app.waitUntil(() => mwSavedSession(app).windows?.find((window) => window.id === "main")?.activeSpaceId === "s2");
   let saved = mwSavedSession(app);
-  expect(saved.windows.find((window: any) => window.id === "win2")?.activeSpaceId).toBe("s2");
+  expect(saved.windows.find((window) => window.id === "win2")?.activeSpaceId).toBe("s2");
 
   await focusOwnedRow(app, "win2", "b");
   await app.keyboard.press("ctrl+1");
-  await app.waitUntil(() => mwSavedSession(app).windows?.find((window: any) => window.id === "win2")?.activeSpaceId === "s1");
+  await app.waitUntil(() => mwSavedSession(app).windows?.find((window) => window.id === "win2")?.activeSpaceId === "s1");
   saved = mwSavedSession(app);
-  expect(saved.windows.find((window: any) => window.id === "main")?.activeSpaceId).toBe("s2");
+  expect(saved.windows.find((window) => window.id === "main")?.activeSpaceId).toBe("s2");
 }, 30000);
 
 
@@ -72,13 +69,13 @@ test("activating a foreign-owned row in one real window focuses its owning windo
 }, 30000);
 
 
-function ownedTabIds(saved: any, windowId: string): string[] {
+function ownedTabIds(saved: PersistedV5, windowId: string): string[] {
   return Object.entries(saved.tabOwners ?? {})
     .filter(([, owner]) => owner === windowId)
     .map(([tabId]) => tabId as string);
 }
 
-async function createPaletteTab(app: any, windowId: string, focusTabId: string): Promise<string> {
+async function createPaletteTab(app: App, windowId: string, focusTabId: string): Promise<string> {
   await focusOwnedRow(app, windowId, focusTabId);
   const before = new Set(ownedTabIds(mwSavedSession(app), windowId));
   await app.keyboard.press("mod+t");
@@ -103,8 +100,8 @@ test("palette-created tabs are owned by the real window whose palette created th
   const saved = mwSavedSession(app);
   expect(saved.tabOwners[mainCreated]).toBe("main");
   expect(saved.tabOwners[secondCreated]).toBe("win2");
-  const mainLayout = JSON.stringify(saved.windows.find((window: any) => window.id === "main")?.layout.center);
-  const secondLayout = JSON.stringify(saved.windows.find((window: any) => window.id === "win2")?.layout.center);
+  const mainLayout = JSON.stringify(saved.windows.find((window) => window.id === "main")?.layout!.center);
+  const secondLayout = JSON.stringify(saved.windows.find((window) => window.id === "win2")?.layout!.center);
   expect(mainLayout.includes(`tab:${mainCreated}`)).toBe(true);
   expect(secondLayout.includes(`tab:${mainCreated}`)).toBe(false);
   expect(secondLayout.includes(`tab:${secondCreated}`)).toBe(true);

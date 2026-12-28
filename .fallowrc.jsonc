@@ -20,6 +20,7 @@
         "harness-kit.tsx",
         "property-test-utils.ts",
         "test-persistence-seed.ts",
+        "test-fixtures.ts",
         "*-property-fixtures.ts",
         "multiwindow-test-fixtures.ts",
         // Extension packages the real-macOS harnesses load: WebKit reads

@@ -1,46 +1,30 @@
 import { test, open, expect } from "nsh/test";
-import { tabs, spaces } from "./src/state";
+import { tabs, spaces, type TabEntity, type Space } from "./src/state";
 import { addFavorite, allGroupsInCenter, deleteSpace, removeFavorite, renameSpace, setSpaceIcon } from "./src/store";
 import { ensureMainBrowserWindow } from "./src/windows";
 import { v5StorageOf } from "./test-persistence-seed";
+import type { TabsTree } from "./src/tree";
+import { group, layoutWith, tabEntity } from "./test-fixtures";
 
 const space = (id: string, name: string, icon: string) => ({ id, name, icon });
 
-const tab = (id: string, spaceId: string, extra: Record<string, unknown> = {}) => ({
-  id,
-  url: `https://${id}.example`,
-  title: id,
-  kind: "normal",
-  spaceId,
-  sleeping: false,
-  scrollY: 0,
-  lastActiveAt: 1,
-  order: 1,
-  favicon: "",
-  ...extra,
-});
-
-const group = (id: number, panels: string[]) => ({ type: "tabs", id, panels, activeIndex: 0 });
-
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-});
+const tab = (id: string, spaceId: string, extra: Record<string, unknown> = {}) => tabEntity(id, { spaceId, ...extra });
 
 function mainWindow() {
   return ensureMainBrowserWindow();
 }
 
-function seedState(entries: any[], spaceRows: any[], active = "s1", groups: any[] | null = null) {
+function seedState(entries: TabEntity[], spaceRows: Space[], active = "s1", groups: TabsTree[] | null = null) {
   tabs.set(Object.fromEntries(entries.map((t) => [t.id, { ...t }])));
   spaces.set(spaceRows.map((s) => ({ ...s })));
   const main = mainWindow();
   main.activeSpaceId.set(active);
-  main.layout.set(groups ? (layoutWith(groups) as any) : null);
+  main.layout.set(groups ? layoutWith(groups) : null);
   main.focusedGroupId.set(null);
 }
 
-function seedLayout(entries: any[], spaceRows: any[], activeSpace = "s1") {
-  const key = (t: any) => `tab:${t.id}`;
+function seedLayout(entries: TabEntity[], spaceRows: Space[], activeSpace = "s1") {
+  const key = (t: { id: string }) => `tab:${t.id}`;
   const activeKeys = entries.filter((t) => !t.sleeping && (t.kind === "favorite" || t.spaceId === activeSpace)).map(key);
   const parkedKeys = entries.filter((t) => !t.sleeping && t.kind !== "favorite" && t.spaceId !== activeSpace).map(key);
   const groups = [
@@ -68,7 +52,7 @@ function seedLayout(entries: any[], spaceRows: any[], activeSpace = "s1") {
   };
 }
 
-const openSeeded = (entries: any[], spaceRows: any[] = [space("s1", "Main", "🏠")], activeSpace = "s1") =>
+const openSeeded = (entries: TabEntity[], spaceRows: Space[] = [space("s1", "Main", "🏠")], activeSpace = "s1") =>
   open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: v5StorageOf(seedLayout(entries, spaceRows, activeSpace)),

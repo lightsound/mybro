@@ -5,7 +5,6 @@
 import { test, expect } from "nsh/test";
 import { closedStack, tabs, CLOSED_TAB_CAP } from "./src/state";
 import { webRefs } from "./src/webrefs";
-import { ensureMainBrowserWindow, resetWindowRegistryForTests } from "./src/windows";
 import { closeTab, convertToFavorite, finalizeClosedTab, removeFavorite, reopenClosedTab, sleepTab } from "./src/store";
 import { clearHistory, history } from "./src/history";
 import { persistentClosedTabs } from "./src/persist";
@@ -15,28 +14,8 @@ import {
   setInteractionStateOpsForTests,
 } from "./src/interactionstates";
 import { resetThumbnailsForTests } from "./src/thumbnails";
-
-const tab = (id: string, extra: Record<string, unknown> = {}) => ({
-  id, url: "https://example.com/" + id, title: id, kind: "normal", spaceId: "s1",
-  sleeping: false, scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-});
-
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-});
-
-function installTabs(ids: string[], extras: Record<string, Record<string, unknown>> = {}) {
-  const main = ensureMainBrowserWindow();
-  const map: Record<string, any> = {};
-  for (const id of ids) map[id] = tab(id, extras[id]);
-  tabs.set(map);
-  main.activeSpaceId.set("s1");
-  main.layout.set(layoutWith([
-    group(2, ids.filter((id) => !map[id].sleeping).map((id) => "tab:" + id), 0),
-  ]) as any);
-}
+import type { MyBroWebViewRef } from "./src/panels/mybro-webview";
+import { installExampleTabs as installTabs, resetBrowserWorld } from "./test-fixtures";
 
 function fakeOps() {
   const record = { discarded: [] as string[][], clears: 0 };
@@ -53,15 +32,13 @@ function fakeCloseRef(tabId: string, calls: Array<{ tabId: string; options: unkn
   webRefs.set(tabId, {
     browserClose: (options?: unknown) => calls.push({ tabId, options }),
     captureThumbnail: () => {},
-  } as any);
+  } as unknown as MyBroWebViewRef);
 }
 
 function teardown() {
   resetInteractionStatesForTests();
   resetThumbnailsForTests();
-  resetWindowRegistryForTests();
-  webRefs.clear();
-  tabs.set({} as any);
+  resetBrowserWorld();
   closedStack.set([]);
   history.set([]);
 }

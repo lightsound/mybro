@@ -5,7 +5,7 @@
 // discards, records carry stable lowercase-uuid ids, update preserves the id).
 // Pure copy logic is tested directly in the test VM, where the same module
 // source is imported fresh.
-import { test, open, expect } from "nsh/test";
+import { test, open, expect, type App } from "nsh/test";
 import type { ExtensionRecord, InspectedExtension } from "mybro-native";
 import {
   apiPermissionCopy,
@@ -242,7 +242,7 @@ function baseStorage() {
   });
 }
 
-async function openExtensionsPanel(app: any) {
+async function openExtensionsPanel(app: App) {
   await app.keyboard.press("mod+t");
   await app.wait(400);
   await app.press("Show Extensions Panel");

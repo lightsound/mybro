@@ -13,12 +13,14 @@ import { setPopupWindowDiagnosticListener, webRefs } from "./src/webrefs";
 const POPUP_MATRIX_STATUS_KEY = "mybro-multiwindow-popup-matrix";
 const POPUP_MATRIX_MODE_KEY = "mybro-popup-matrix-mode";
 
-type MatrixEvent = Record<string, any>;
+// a popup diagnostic as the native side reports it: its popup id, and
+// fields that differ by phase
+type MatrixEvent = { id: number; [field: string]: unknown };
 type MatrixCheck = { name: string; ok: boolean; detail?: string };
 
 const events: MatrixEvent[] = [];
 const checks: MatrixCheck[] = [];
-const focusLog: Record<string, any>[] = [];
+const focusLog: Record<string, unknown>[] = [];
 let phase = "booting";
 let failure: string | null = null;
 
@@ -191,13 +193,13 @@ async function popupFocusRoundTripBackground(windowId: string, tabId: string) {
   observation(`${windowId} focus after popup close observed (background-target input model)`, await recordFocusAfterClose(`${windowId}-popup-closed`));
 }
 
-function restoredOpenerKey(restore: Record<string, any> | null | undefined): boolean {
+function restoredOpenerKey(restore: Record<string, unknown> | null | undefined): boolean {
   return restore?.restoreOpener === true && restore?.openerKey === true;
 }
 
 // A popup/focus event carries foreground-key evidence only when the popup was
 // key in an active application; anything else is environmental activation loss.
-function keyInActiveApp(event: Record<string, any> | null | undefined): boolean {
+function keyInActiveApp(event: Record<string, unknown> | null | undefined): boolean {
   return event?.key === true && event?.appActive === true;
 }
 
@@ -206,7 +208,7 @@ type FocusAttemptOutcome = {
   // attempts invalidated before the close phase never compute one; attempts
   // that reach the close always do, valid or not, because the final error
   // detail reads the last close observation.
-  afterClose: Record<string, any> | null;
+  afterClose: Record<string, unknown> | null;
 };
 
 // One foreground popup open/observe/close cycle. Foreground macOS activation
@@ -288,7 +290,7 @@ async function popupFocusRoundTrip(windowId: string, tabId: string, assertNative
   // The native handoff is asserted only for attempts whose close probe proves
   // the popup was key in an active app; attempts invalidated by external
   // activation loss are recorded and retried, not silently passed.
-  let lastAfterClose: Record<string, any> | null = null;
+  let lastAfterClose: Record<string, unknown> | null = null;
   for (let attempt = 1; attempt <= 4; attempt += 1) {
     const outcome = await attemptNativeFocusRoundTrip(windowId, tabId, attempt);
     if (outcome.afterClose) lastAfterClose = outcome.afterClose;

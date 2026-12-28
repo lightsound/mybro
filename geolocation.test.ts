@@ -1,17 +1,31 @@
 import { expect, test } from "nsh/test";
 import { GEOLOCATION_SCRIPT, installGeolocationBridge } from "./src/geolocation";
 
-function installGeo(existing?: any) {
-  const posted: any[] = [];
-  const timeouts: any[] = [];
-  const win: any = {
+type GeoError = { code: number; message: string };
+type Geolocation = {
+  getCurrentPosition(success: (position: unknown) => void, error?: (error: GeoError) => void, options?: unknown): void;
+  watchPosition(success: (position: unknown) => void, error?: (error: GeoError) => void, options?: unknown): number;
+  clearWatch(id: number): void;
+};
+// the window as these tests use it once the shim is installed
+type GeoWindow = {
+  navigator: { geolocation: Geolocation };
+  nsh: { postMessage(message: string): void };
+  setTimeout(callback: () => void, delay: number): number;
+  __mybroGeoDispatch: (id: number, payload: unknown) => void;
+};
+
+function installGeo(existing?: unknown) {
+  const posted: Array<{ type: string; id: number; options?: unknown }> = [];
+  const timeouts: Array<{ fn: () => void; ms: number }> = [];
+  const win = {
     navigator: existing ? { geolocation: existing } : {},
     nsh: { postMessage(d: string) { posted.push(JSON.parse(d)); } },
-    setTimeout(fn: any, ms: number) {
+    setTimeout(fn: () => void, ms: number) {
       timeouts.push({ fn, ms });
       return timeouts.length;
     },
-  };
+  } as GeoWindow;
   installGeolocationBridge(win);
   return { win, posted, timeouts };
 }
@@ -38,11 +52,11 @@ test("geolocation shim installs only when the platform API is absent", () => {
 test("getCurrentPosition posts sanitized options and dispatch answers once", () => {
   const { win, posted } = installGeo();
   const geo = win.navigator.geolocation;
-  const successes: any[] = [];
-  const errors: any[] = [];
+  const successes: unknown[] = [];
+  const errors: GeoError[] = [];
   geo.getCurrentPosition(
-    (position: any) => successes.push(position),
-    (error: any) => errors.push(error),
+    (position) => successes.push(position),
+    (error) => errors.push(error),
     { enableHighAccuracy: 1, timeout: 1500.5, maximumAge: Infinity, ignored: "x" },
   );
   expect(posted).toEqual([{
@@ -72,8 +86,8 @@ test("getCurrentPosition posts sanitized options and dispatch answers once", () 
 test("geolocation dispatch errors keep the specified error-code shape", () => {
   const { win } = installGeo();
   const geo = win.navigator.geolocation;
-  const errors: any[] = [];
-  geo.getCurrentPosition(() => {}, (error: any) => errors.push(error));
+  const errors: GeoError[] = [];
+  geo.getCurrentPosition(() => {}, (error) => errors.push(error));
   win.__mybroGeoDispatch(1, { error: { code: 1, message: "denied" }, fatal: true });
   expect(errors).toEqual([{ code: 1, message: "denied" }]);
 });
@@ -81,8 +95,8 @@ test("geolocation dispatch errors keep the specified error-code shape", () => {
 test("malformed dispatch payloads become POSITION_UNAVAILABLE errors", () => {
   const { win } = installGeo();
   const geo = win.navigator.geolocation;
-  const errors: any[] = [];
-  geo.getCurrentPosition(() => {}, (error: any) => errors.push(error));
+  const errors: GeoError[] = [];
+  geo.getCurrentPosition(() => {}, (error) => errors.push(error));
   win.__mybroGeoDispatch(1, { position: { coords: { latitude: "bad" }, timestamp: 1 } });
   expect(errors.length).toBe(1);
   expect(errors[0].code).toBe(2);
@@ -92,8 +106,8 @@ test("malformed dispatch payloads become POSITION_UNAVAILABLE errors", () => {
 test("watchPosition posts, receives repeated positions, and clearWatch cancels it", () => {
   const { win, posted } = installGeo();
   const geo = win.navigator.geolocation;
-  const successes: any[] = [];
-  const id = geo.watchPosition((position: any) => successes.push(position), () => {}, { maximumAge: 250 });
+  const successes: unknown[] = [];
+  const id = geo.watchPosition((position) => successes.push(position), () => {}, { maximumAge: 250 });
   expect(id).toBe(1);
   expect(posted).toEqual([{ type: "mybro:geolocation:watch", id: 1, options: { maximumAge: 250 } }]);
   const position = {
@@ -122,9 +136,9 @@ test("clearWatch does not cancel a getCurrentPosition request id", () => {
 test("nonfatal watch errors do not remove the watch", () => {
   const { win } = installGeo();
   const geo = win.navigator.geolocation;
-  const errors: any[] = [];
-  const successes: any[] = [];
-  const id = geo.watchPosition((position: any) => successes.push(position), (error: any) => errors.push(error));
+  const errors: GeoError[] = [];
+  const successes: unknown[] = [];
+  const id = geo.watchPosition((position) => successes.push(position), (error) => errors.push(error));
   win.__mybroGeoDispatch(id, { error: { code: 2, message: "unavailable" }, fatal: false });
   const position = {
     coords: { latitude: 1, longitude: 2, accuracy: 3, altitude: null, altitudeAccuracy: null, heading: null, speed: null },

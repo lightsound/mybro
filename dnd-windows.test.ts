@@ -1,7 +1,7 @@
 import { test, expect } from "nsh/test";
 import type { ViewRef } from "nsh";
 import {
-  spaces, tabs, type TabEntity,
+  spaces, tabs,
 } from "./src/state";
 import {
   cleanupWindowDragState, dragRegistryForWindow, hitTestSpaceReorder, hitTestTabDrag, measureSpaceDragGeometry, measureTabDragGeometry,
@@ -10,17 +10,7 @@ import {
 import {
   createBrowserWindowModel, registerBrowserWindow, resetWindowRegistryForTests,
 } from "./src/windows";
-
-const ent = (id: string, extra: Record<string, unknown> = {}): TabEntity => ({
-  id, url: `https://${id}.example`, title: id, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-}) as TabEntity;
-
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-}) as any;
+import { group, layoutWith, tabEntity as ent } from "./test-fixtures";
 
 function refAt(x: number, y: number): ViewRef {
   return {

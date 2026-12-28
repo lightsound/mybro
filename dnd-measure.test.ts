@@ -1,7 +1,7 @@
 import { test, expect } from "nsh/test";
 import type { ViewRef } from "nsh";
 import {
-  spaces, tabs, type TabEntity,
+  spaces, tabs,
 } from "./src/state";
 import {
   cleanupWindowDragState, dragRegistryForWindow, measureTabDragGeometry, tabDrag, windowDragRegistries,
@@ -9,6 +9,9 @@ import {
 import {
   createBrowserWindowModel, registerBrowserWindow, resetWindowRegistryForTests,
 } from "./src/windows";
+import type { TabsTree } from "./src/tree";
+import type { DockAreaLayout } from "nsh/base";
+import { group, layoutWith, tabEntity as ent } from "./test-fixtures";
 
 // behavior-pinning golden cases for the async measurement layer of src/dnd.ts:
 // group viewport measurement (active-panel resolution and clamping, ref lookup
@@ -16,17 +19,6 @@ import {
 // (section selection, pitch derivation, span padding) and the root/probe rect
 // technique behind the favorites panel. written against the unmodified
 // implementation, through the exported measureTabDragGeometry orchestrator.
-
-const ent = (id: string, extra: Record<string, unknown> = {}): TabEntity => ({
-  id, url: `https://${id}.example`, title: id, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-}) as TabEntity;
-
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-}) as any;
 
 function refAt(x: number, y: number): ViewRef {
   return {
@@ -58,7 +50,7 @@ function reset() {
   resetWindowRegistryForTests();
 }
 
-function seedWindow(layout: any, activeSpaceId = "s1") {
+function seedWindow(layout: DockAreaLayout, activeSpaceId = "s1") {
   const main = registerBrowserWindow(createBrowserWindowModel("main"));
   main.layout.set(layout);
   main.activeSpaceId.set(activeSpaceId);
@@ -129,7 +121,7 @@ test("viewport measurement clamps an out-of-range active index to the last panel
 test("viewport measurement uses the first panel when the active index is absent", async () => {
   reset();
   seedNormalRows();
-  const indexless: any = { type: "tabs", id: 10, panels: ["tab:a", "tab:b"] };
+  const indexless = { type: "tabs", id: 10, panels: ["tab:a", "tab:b"] } as TabsTree;
   const refs = seedWindow(layoutWith([indexless]));
   refs.viewportRootRefs.set("a", refAt(100, 100));
   refs.viewportProbeRefs.set("a", refAt(400, 300));

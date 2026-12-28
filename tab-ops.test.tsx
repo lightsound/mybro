@@ -1,16 +1,13 @@
 import { test, open, expect, type App } from "nsh/test";
 import { SAVE_KEY_V5 } from "./src/persist";
 import { v5StorageOf } from "./test-persistence-seed";
-
-const tab = (id: string, url: string, title: string, extra: Record<string, unknown> = {}) => ({
-  id, url, title, kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-});
+import type { Space, TabEntity } from "./src/state";
+import { tabAt as tab } from "./test-fixtures";
 
 // a persisted state with the given tabs: awake tabs of the active space sit in
 // the first center group, awake tabs of other spaces in a parking group after it
-function seed(tabs: any[], spaces: any[] = [{ id: "s1", name: "Main", icon: "🏠" }], activeSpaceId = "s1") {
-  const key = (t: any) => `tab:${t.id}`;
+function seed(tabs: TabEntity[], spaces: Space[] = [{ id: "s1", name: "Main", icon: "🏠" }], activeSpaceId = "s1") {
+  const key = (t: { id: string }) => `tab:${t.id}`;
   const activeKeys = tabs.filter((t) => !t.sleeping && (t.kind === "favorite" || t.spaceId === activeSpaceId)).map(key);
   const parkedKeys = tabs.filter((t) => !t.sleeping && t.kind !== "favorite" && t.spaceId !== activeSpaceId).map(key);
   const groups = [
@@ -43,14 +40,14 @@ function seed(tabs: any[], spaces: any[] = [{ id: "s1", name: "Main", icon: "�
   };
 }
 
-const openSeeded = (tabs: any[], spaces?: any[], activeSpaceId?: string, manualClock = false) =>
+const openSeeded = (tabs: TabEntity[], spaces?: Space[], activeSpaceId?: string, manualClock = false) =>
   open("./App.tsx", {
     width: 1200, height: 800, platform: "macos",
     storage: v5StorageOf(seed(tabs, spaces, activeSpaceId)),
     ...(manualClock ? { clock: {} } : {}),
   });
 
-const openSeededManualClock = (tabs: any[]) => openSeeded(tabs, undefined, undefined, true);
+const openSeededManualClock = (tabs: TabEntity[]) => openSeeded(tabs, undefined, undefined, true);
 
 interface SavedSessionTab {
   kind?: string;

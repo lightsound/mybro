@@ -2,10 +2,10 @@
 // webview is replaced by a fake ref recording probe commands; the store is
 // the real one with plain fixture tabs, exactly as the auto-sleep tests do.
 import { test, expect } from "nsh/test";
-import { tabs } from "./src/state";
+import { tabs, type TabEntity } from "./src/state";
 import { webRefs } from "./src/webrefs";
 import {
-  createBrowserWindowModel, ensureMainBrowserWindow, registerBrowserWindow, resetWindowRegistryForTests, tabOwners,
+  createBrowserWindowModel, ensureMainBrowserWindow, registerBrowserWindow, tabOwners,
 } from "./src/windows";
 import {
   requestCloseTab,
@@ -20,17 +20,11 @@ import {
   closeFlowPendingCount,
 } from "./src/closeflow";
 import { incognitoQuitCount, privateQuitCopy } from "./src/privatequit";
+import type { MyBroWebViewRef } from "./src/panels/mybro-webview";
+import { flushMicrotasks, group, layoutWith, resetCloseFlowWorld, tabEntity } from "./test-fixtures";
 
-const tab = (id: string, spaceId: string, extra: Record<string, unknown> = {}) => ({
-  id, url: "https://example.com/" + id, title: id, kind: "normal", spaceId,
-  sleeping: false, scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-});
-
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-});
+const tab = (id: string, spaceId: string, extra: Record<string, unknown> = {}) =>
+  tabEntity(id, { url: "https://example.com/" + id, spaceId, ...extra });
 
 type FakeRef = {
   began: number[];
@@ -42,17 +36,17 @@ function fakeRef(tabId: string): FakeRef {
   webRefs.set(tabId, {
     beginCloseProbe: (token: number) => record.began.push(token),
     endCloseProbe: (token: number) => record.ended.push(token),
-  } as any);
+  } as unknown as MyBroWebViewRef);
   return record;
 }
 
 function installTabs(ids: string[], spaceId = "s1") {
   const main = ensureMainBrowserWindow();
-  const map: Record<string, unknown> = {};
+  const map: Record<string, TabEntity> = {};
   for (const id of ids) map[id] = tab(id, spaceId);
-  tabs.set(map as any);
+  tabs.set(map);
   main.activeSpaceId.set(spaceId);
-  main.layout.set(layoutWith([group(2, ids.map((id) => "tab:" + id), 0)]) as any);
+  main.layout.set(layoutWith([group(2, ids.map((id) => "tab:" + id), 0)]));
 }
 
 function mainLayout() {
@@ -71,16 +65,8 @@ async function sleep(ms: number) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function flush(times = 6) {
-  for (let index = 0; index < times; index += 1) await Promise.resolve();
-}
-
-function teardown() {
-  resetCloseFlowStateForTests();
-  resetWindowRegistryForTests();
-  webRefs.clear();
-  tabs.set({} as any);
-}
+const flush = (times = 6) => flushMicrotasks(times);
+const teardown = resetCloseFlowWorld;
 
 test("no live ref commits immediately without any probe", () => {
   teardown();
@@ -272,9 +258,9 @@ test("navigation, error and unmount invalidation fail toward close", () => {
 test("a sleeping tab is never probed: close commits immediately", () => {
   teardown();
   installTabs(["a"]);
-  const t = tabs()["a"] as any;
-  tabs.set({ ...tabs(), a: { ...t, sleeping: true } } as any);
-  ensureMainBrowserWindow().layout.set(layoutWith([group(2, [], 0)]) as any);
+  const t = tabs()["a"];
+  tabs.set({ ...tabs(), a: { ...t, sleeping: true } });
+  ensureMainBrowserWindow().layout.set(layoutWith([group(2, [], 0)]));
   // even if a stale ref existed, the close path for a sleeping tab has no live
   // webview by construction; drop it as the viewport would have
   webRefs.delete("a");
@@ -287,7 +273,7 @@ test("a sleeping tab is never probed: close commits immediately", () => {
 test("incognito tabs get the same in-memory protection and nothing persists", async () => {
   teardown();
   installTabs(["a"]);
-  tabs.set({ ...tabs(), a: { ...(tabs()["a"] as any), incognito: true } } as any);
+  tabs.set({ ...tabs(), a: { ...tabs()["a"], incognito: true } });
   const ref = fakeRef("a");
   let confirmed = -1;
   setCloseFlowHooksForTests({ confirm: async (count) => { confirmed = count; return false; } });
@@ -297,7 +283,7 @@ test("incognito tabs get the same in-memory protection and nothing persists", as
   expect(confirmed).toBe(1);
   expect(tabs()["a"]).toBeTruthy(); // Stay works identically for incognito
   // the flow keeps no records: no storage keys, no entity mutation, no stack entry
-  expect((tabs()["a"] as any).incognito).toBe(true);
+  expect(tabs()["a"].incognito).toBe(true);
   expect(closeFlowPendingCount()).toBe(0);
   teardown();
 });
@@ -309,8 +295,8 @@ test("window close probes every awake live document hosted by that window", asyn
     ...tabs(),
     pin: tab("pin", "s1", { kind: "pinned" }),
     asleep: tab("asleep", "s1", { sleeping: true }),
-  } as any);
-  ensureMainBrowserWindow().layout.set(layoutWith([group(2, ["tab:a", "tab:b", "tab:pin"], 0)]) as any);
+  });
+  ensureMainBrowserWindow().layout.set(layoutWith([group(2, ["tab:a", "tab:b", "tab:pin"], 0)]));
   const refA = fakeRef("a");
   const refB = fakeRef("b");
   const refPin = fakeRef("pin");
@@ -336,10 +322,10 @@ test("window close probes every awake live document hosted by that window", asyn
 test("window close does not probe documents hosted by another window", async () => {
   teardown();
   installTabs(["a"]);
-  tabs.set({ ...tabs(), b: tab("b", "s1") } as any);
+  tabs.set({ ...tabs(), b: tab("b", "s1") });
   const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
   win2.activeSpaceId.set("s1");
-  win2.layout.set(layoutWith([group(9, ["tab:b"], 0)]) as any);
+  win2.layout.set(layoutWith([group(9, ["tab:b"], 0)]));
   tabOwners.set({ a: "main", b: "win2" });
   const refA = fakeRef("a");
   const refB = fakeRef("b");
@@ -358,9 +344,9 @@ test("window close does not probe documents hosted by another window", async () 
 test("independent window closes probe in parallel without merging", async () => {
   teardown();
   installTabs(["a"]);
-  tabs.set({ ...tabs(), b: tab("b", "s1") } as any);
+  tabs.set({ ...tabs(), b: tab("b", "s1") });
   const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
-  win2.layout.set(layoutWith([group(9, ["tab:b"], 0)]) as any);
+  win2.layout.set(layoutWith([group(9, ["tab:b"], 0)]));
   tabOwners.set({ a: "main", b: "win2" });
   const refA = fakeRef("a");
   const refB = fakeRef("b");
@@ -383,7 +369,7 @@ test("overlapping window closes re-probe one shared survivor one at a time", asy
   installTabs(["a"]);
   tabOwners.set({ a: "main" });
   const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
-  win2.layout.set(layoutWith([group(9, ["tab:a"], 0)]) as any);
+  win2.layout.set(layoutWith([group(9, ["tab:a"], 0)]));
   const ref = fakeRef("a");
   const decisions: ((leave: boolean) => void)[] = [];
   setCloseFlowHooksForTests({
@@ -417,9 +403,9 @@ test("overlapping window closes re-probe one shared survivor one at a time", asy
 test("quit requested during a window close starts after that close settles", async () => {
   teardown();
   installTabs(["a"]);
-  tabs.set({ ...tabs(), b: tab("b", "s1") } as any);
+  tabs.set({ ...tabs(), b: tab("b", "s1") });
   const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
-  win2.layout.set(layoutWith([group(9, ["tab:b"], 0)]) as any);
+  win2.layout.set(layoutWith([group(9, ["tab:b"], 0)]));
   tabOwners.set({ a: "main", b: "win2" });
   const refA = fakeRef("a");
   const refB = fakeRef("b");
@@ -446,9 +432,9 @@ test("quit requested during a window close starts after that close settles", asy
 test("quit still probes awake documents across every window", async () => {
   teardown();
   installTabs(["a"]);
-  tabs.set({ ...tabs(), b: tab("b", "s1") } as any);
+  tabs.set({ ...tabs(), b: tab("b", "s1") });
   const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
-  win2.layout.set(layoutWith([group(9, ["tab:b"], 0)]) as any);
+  win2.layout.set(layoutWith([group(9, ["tab:b"], 0)]));
   tabOwners.set({ a: "main", b: "win2" });
   const refA = fakeRef("a");
   const refB = fakeRef("b");
@@ -578,7 +564,7 @@ test("repeated window close requests coalesce while a decision is pending", asyn
 test("window close with no live documents closes immediately", () => {
   teardown();
   installTabs([]);
-  tabs.set({ asleep: tab("asleep", "s1", { sleeping: true }) } as any);
+  tabs.set({ asleep: tab("asleep", "s1", { sleeping: true }) });
   let closes = 0;
   requestWindowClose("main", () => { closes += 1; });
   expect(closes).toBe(1);
@@ -615,7 +601,7 @@ test("pinned and favorite tabs are never closed by the single-close path", () =>
   tabs.set({
     pin: tab("pin", "s1", { kind: "pinned" }),
     fav: tab("fav", "s1", { kind: "favorite" }),
-  } as any);
+  });
   fakeRef("pin");
   fakeRef("fav");
   requestCloseTab("pin", "tab-button");
@@ -634,7 +620,7 @@ test("pinned and favorite tabs are never closed by the single-close path", () =>
 // window-lifecycle.test.ts.
 
 function makeIncognito(id: string) {
-  tabs.set({ ...tabs(), [id]: { ...(tabs()[id] as any), incognito: true } } as any);
+  tabs.set({ ...tabs(), [id]: { ...tabs()[id], incognito: true } });
 }
 
 function pendingPrivateConfirmations(store: ((value: boolean) => void)[], counts: number[]) {
@@ -648,19 +634,19 @@ function pendingPrivateConfirmations(store: ((value: boolean) => void)[], counts
 
 test("incognitoQuitCount counts every live incognito entity exactly once", () => {
   expect(incognitoQuitCount({})).toBe(0);
-  expect(incognitoQuitCount({ a: { id: "a" }, b: { id: "b", incognito: false } } as any)).toBe(0);
+  expect(incognitoQuitCount({ a: { id: "a" }, b: { id: "b", incognito: false } })).toBe(0);
   // awake, sleeping and non-normal kinds all count alike: the function is
   // state-independent because every live entity is equally unrecoverable
   expect(incognitoQuitCount({
     p: { id: "p", incognito: true },
     q: { id: "q", incognito: true },
     n: { id: "n" },
-  } as any)).toBe(2);
+  })).toBe(2);
   // a pathological double-keyed entity is one tab, not two
   expect(incognitoQuitCount({
     p: { id: "p", incognito: true },
     alias: { id: "p", incognito: true },
-  } as any)).toBe(1);
+  })).toBe(1);
 });
 
 test("privateQuitCopy interpolates the count and nothing else", () => {
@@ -797,9 +783,9 @@ test("repeated quit requests coalesce while the private warning is open", async 
 test("quit requested during a window close warns only after that close settles", async () => {
   teardown();
   installTabs(["a"]);
-  tabs.set({ ...tabs(), p: tab("p", "s1", { incognito: true }) } as any);
+  tabs.set({ ...tabs(), p: tab("p", "s1", { incognito: true }) });
   const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
-  win2.layout.set(layoutWith([group(9, ["tab:p"], 0)]) as any);
+  win2.layout.set(layoutWith([group(9, ["tab:p"], 0)]));
   tabOwners.set({ a: "main", p: "win2" });
   const refA = fakeRef("a");
   const refP = fakeRef("p");
@@ -875,9 +861,9 @@ test("a deferred quit whose private tabs disappeared skips the second warning", 
   teardown();
   installTabs(["p"]);
   makeIncognito("p");
-  tabs.set({ ...tabs(), n: tab("n", "s1") } as any);
+  tabs.set({ ...tabs(), n: tab("n", "s1") });
   const win2 = registerBrowserWindow(createBrowserWindowModel("win2"));
-  win2.layout.set(layoutWith([group(9, ["tab:n"], 0)]) as any);
+  win2.layout.set(layoutWith([group(9, ["tab:n"], 0)]));
   tabOwners.set({ p: "main", n: "win2" });
   const refP = fakeRef("p");
   const refN = fakeRef("n");
@@ -896,9 +882,9 @@ test("a deferred quit whose private tabs disappeared skips the second warning", 
   expect(quits).toBe(0); // deferred behind the window close
   // the window close destroys the incognito entity, as releaseTabsOfWindow
   // does in production: by the time the close settles nothing private remains
-  const entities = { ...tabs() } as any;
+  const entities = { ...tabs() };
   delete entities.p;
-  tabs.set(entities as any);
+  tabs.set(entities);
   answerProbe("p", refP, false);
   await flush();
   expect(closes).toBe(1);
@@ -946,7 +932,7 @@ test("sleeping and unmounted incognito entities count toward the warning", async
     p: tab("p", "s1", { incognito: true, sleeping: true }),
     q: tab("q", "s1", { incognito: true }), // awake but unmounted: no live ref either
     n: tab("n", "s1"), // normal and ref-less: never counts
-  } as any);
+  });
   let quits = 0;
   let cancels = 0;
   const counts: number[] = [];

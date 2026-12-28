@@ -1,20 +1,14 @@
 import { test, expect } from "nsh/test";
-import { tabs, spaces, closedStack, tabMru, type TabEntity } from "./src/state";
+import { tabs, spaces, closedStack, tabMru } from "./src/state";
 import { history, recordVisit, updateVisitTitle } from "./src/history";
 import { sessionSnapshot } from "./src/persist";
 import { closeTab, createTab, createTabsBelow, duplicateTab, openUrlInNewTab, reopenClosedTab, splitViewportWithNewTab } from "./src/store";
 import { autoSleepDueIds } from "./src/autosleep";
 import { ensureMainBrowserWindow } from "./src/windows";
+import type { ReadLayout, ReadNode } from "./test-persistence-seed";
+import { group, layoutWith, tabEntity, showGroups } from "./test-fixtures";
 
-const ent = (id: string, url: string, extra: Record<string, unknown> = {}): TabEntity => ({
-  id, url, title: id.toUpperCase(), kind: "normal", spaceId: "s1", sleeping: false,
-  scrollY: 0, lastActiveAt: 1, order: 1, favicon: "", ...extra,
-}) as TabEntity;
-
-const group = (id: number, panels: string[], activeIndex = 0) => ({ type: "tabs", id, panels, activeIndex });
-const layoutWith = (groups: any[]) => ({
-  center: { type: "split", id: 1, axis: "horizontal", children: groups, sizes: groups.map(() => null) },
-});
+const ent = (id: string, url: string, extra: Record<string, unknown> = {}) => tabEntity(id, { url, title: id.toUpperCase(), ...extra });
 
 function mainWindow() {
   return ensureMainBrowserWindow();
@@ -39,7 +33,7 @@ test("sessionSnapshot omits private tabs and every layout or arrangement referen
       group(3, ["tab:p1"], 0),
     ]),
     left: { layout: group(9, ["tab:p1", "favorites"], 0), size: 100, open: true },
-  } as any;
+  };
   const arrangement = [["tab:n1", "tab:p1"], ["tab:p1"]];
   const space = { id: "s1", name: "Main", icon: "🏠" };
 
@@ -60,15 +54,15 @@ test("sessionSnapshot omits private tabs and every layout or arrangement referen
   expect("arrangement" in snapshot.spaces[0]).toBe(false);
   expect(snapshot.windows[0].arrangementsBySpace).toEqual({ s1: [["tab:n1"]] });
   expect(snapshot.tabOwners).toEqual({ n1: "main" });
-  expect((snapshot.windows[0].layout as any).center.children[0].panels).toEqual(["tab:n1"]);
-  expect((snapshot.windows[0].layout as any).center.children[1].panels).toEqual([]);
-  expect((snapshot.windows[0].layout as any).left.layout.panels).toEqual(["favorites"]);
+  expect((snapshot.windows[0].layout as ReadLayout).center.children[0].panels).toEqual(["tab:n1"]);
+  expect((snapshot.windows[0].layout as ReadLayout).center.children[1].panels).toEqual([]);
+  expect((snapshot.windows[0].layout as ReadLayout).left.layout.panels).toEqual(["favorites"]);
   const serialized = JSON.stringify(snapshot);
   expect(serialized.includes("private.example")).toBe(false);
   expect(serialized.includes("tab:p1")).toBe(false);
   expect(serialized.includes("p1")).toBe(false);
   // the live session is only copied for serialization; private browsing itself remains alive
-  expect((liveLayout as any).center.children[0].panels).toEqual(["tab:n1", "tab:p1"]);
+  expect((liveLayout.center as ReadNode).children[0].panels).toEqual(["tab:n1", "tab:p1"]);
   expect(privateTab.zoom).toBe(1.4);
 });
 
@@ -94,7 +88,7 @@ test("closing a private tab removes it without a reopenable closed-stack entry",
     n1: ent("n1", "https://normal.example", { order: 1 }),
     p1: ent("p1", "https://private.example", { order: 2, incognito: true }),
   });
-  mainWindow().layout.set(layoutWith([group(2, ["tab:n1", "tab:p1"], 1)]) as any);
+  showGroups(group(2, ["tab:n1", "tab:p1"], 1));
 
   closeTab("p1");
 
@@ -107,7 +101,7 @@ test("closing a private tab removes it without a reopenable closed-stack entry",
 test("private browsing propagates at birth to child, duplicate, split and pasted-below tabs", () => {
   reset();
   tabs.set({ p1: ent("p1", "https://private.example", { incognito: true }) });
-  mainWindow().layout.set(layoutWith([group(2, ["tab:p1"], 0)]) as any);
+  showGroups(group(2, ["tab:p1"], 0));
 
   const child = openUrlInNewTab("https://child.example", "p1");
   const duplicate = duplicateTab("p1");
