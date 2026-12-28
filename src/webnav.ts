@@ -188,17 +188,15 @@ function publishExternalOpenPrompts() {
   externalOpenPrompts.set([...pendingExternalOpens.values()]);
 }
 
-// pure sliding-window admission. the first `limit` requests are admitted;
+const BURST_WINDOW_MS = 10_000;
+const BURST_LIMIT = 3;
+
+// pure sliding-window admission. the first BURST_LIMIT requests are admitted;
 // further requests are dropped without extending the window, so the limiter
 // clears as the admitted requests age out.
-export function burstWindowAdmission(
-  recent: readonly number[],
-  now: number,
-  windowMs = 10_000,
-  limit = 3,
-): { admitted: boolean; recent: number[] } {
-  const kept = recent.filter((at) => now - at < windowMs);
-  if (kept.length >= limit) return { admitted: false, recent: kept };
+export function burstWindowAdmission(recent: readonly number[], now: number): { admitted: boolean; recent: number[] } {
+  const kept = recent.filter((at) => now - at < BURST_WINDOW_MS);
+  if (kept.length >= BURST_LIMIT) return { admitted: false, recent: kept };
   return { admitted: true, recent: [...kept, now] };
 }
 

@@ -274,8 +274,7 @@ export function handleSitePermissionEvent(event: unknown, incognito: boolean): b
 // Forgetting a site removes both its zoom override and all stored permission
 // decisions. The caller separately clears live native session memory; already
 // active media streams or location watches are not revoked retroactively.
-export function forgetSiteSettings(urlOrOrigin: unknown, incognito = false): boolean {
-  if (incognito) return false;
+export function forgetSiteSettings(urlOrOrigin: unknown): boolean {
   const key = canonicalSiteKey(urlOrOrigin);
   if (!key || !siteSettings().sites[key]) return false;
   const sites = { ...siteSettings().sites };

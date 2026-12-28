@@ -29,26 +29,20 @@ export interface BrowserWindowModel {
   closing?: boolean;
 }
 
-export type BrowserWindowModelSignals = Partial<Omit<BrowserWindowModel, "id" | "ref" | "closing">>;
-
-function modelSignal<T>(existing: Signal<T> | undefined, initial: T): Signal<T> {
-  return existing ?? signal(initial);
-}
-
-export function createBrowserWindowModel(id: WindowId, signals: BrowserWindowModelSignals = {}): BrowserWindowModel {
+export function createBrowserWindowModel(id: WindowId): BrowserWindowModel {
   return {
     id,
     ref: null,
-    layout: modelSignal(signals.layout, null),
-    activeSpaceId: modelSignal(signals.activeSpaceId, ""),
-    arrangementsBySpace: modelSignal(signals.arrangementsBySpace, {}),
-    focusedGroupId: modelSignal(signals.focusedGroupId, null),
-    selectedTabIds: modelSignal(signals.selectedTabIds, new Set<string>()),
-    selectionAnchor: modelSignal(signals.selectionAnchor, null),
-    commandPaletteOpen: modelSignal(signals.commandPaletteOpen, false),
-    commandPaletteQuery: modelSignal(signals.commandPaletteQuery, ""),
-    commandPalettePrivate: modelSignal(signals.commandPalettePrivate, false),
-    commandPaletteHighlight: modelSignal(signals.commandPaletteHighlight, null),
+    layout: signal(null),
+    activeSpaceId: signal(""),
+    arrangementsBySpace: signal({}),
+    focusedGroupId: signal(null),
+    selectedTabIds: signal(new Set<string>()),
+    selectionAnchor: signal(null),
+    commandPaletteOpen: signal(false),
+    commandPaletteQuery: signal(""),
+    commandPalettePrivate: signal(false),
+    commandPaletteHighlight: signal(null),
   };
 }
 
@@ -104,10 +98,10 @@ export function setBrowserWindowRef(windowId: WindowId, ref: WindowRef | null) {
 
 // implicit main creation is mostly a test convenience: arrangements start empty;
 // callers seed the window model's canonical arrangementsBySpace signal directly.
-export function ensureMainBrowserWindow(signals: BrowserWindowModelSignals = {}): BrowserWindowModel {
+export function ensureMainBrowserWindow(): BrowserWindowModel {
   const existing = windowModels().main;
   if (existing) return existing;
-  return registerBrowserWindow(createBrowserWindowModel("main", signals));
+  return registerBrowserWindow(createBrowserWindowModel("main"));
 }
 
 export function noteBrowserWindowFocused(windowId: WindowId) {

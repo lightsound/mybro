@@ -202,7 +202,7 @@ test("close others closes unprotected independently and confirms protected in ag
   const refZ = fakeRef("z");
   const counts: number[] = [];
   setCloseFlowHooksForTests({ confirm: async (count) => { counts.push(count); return true; } });
-  closeOthers(new Set(["keep"]), "close-others", "s1");
+  closeOthers(new Set(["keep"]), "s1");
   // x unprotected, y and z protected
   answerProbe("x", refX, false);
   expect(tabs()["x"]).toBe(undefined); // closed before any confirmation
@@ -222,7 +222,7 @@ test("close others with Stay keeps protected tabs and never resurrects closed on
   const refX = fakeRef("x");
   const refY = fakeRef("y");
   setCloseFlowHooksForTests({ confirm: async () => false });
-  closeOthers(new Set(["keep"]), "close-others", "s1");
+  closeOthers(new Set(["keep"]), "s1");
   answerProbe("x", refX, false);
   expect(tabs()["x"]).toBe(undefined);
   answerProbe("y", refY, true);

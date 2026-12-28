@@ -84,8 +84,8 @@ export function clearHistory() {
   scheduleHistorySave();
 }
 
-function stringOr(value: unknown, fallback: string): string {
-  return typeof value === "string" ? value : fallback;
+function stringOrEmpty(value: unknown): string {
+  return typeof value === "string" ? value : "";
 }
 
 function numberOr(value: unknown, fallback: number): number {
@@ -98,10 +98,10 @@ function sanitizeEntry(item: unknown): HistoryEntry | null {
   return {
     id: typeof e.id === "string" && e.id ? e.id : newId(),
     url: e.url,
-    title: stringOr(e.title, ""),
+    title: stringOrEmpty(e.title),
     visitedAt: numberOr(e.visitedAt, 0),
-    spaceId: stringOr(e.spaceId, ""),
-    tabId: stringOr(e.tabId, ""),
+    spaceId: stringOrEmpty(e.spaceId),
+    tabId: stringOrEmpty(e.tabId),
   };
 }
 
