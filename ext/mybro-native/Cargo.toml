@@ -210,19 +210,19 @@ format_push_string = "warn"
 infinite_loop = "warn"
 print_stderr = "warn"
 print_stdout = "warn"
+undocumented_unsafe_blocks = "warn"
+unnecessary_safety_comment = "warn"
 
 # Not clean yet: the count is the number of places still to fix. Fix them,
 # then delete the line (pedantic, nursery) or set it to "warn" (restriction).
 # Never add a line here.
 multiple_unsafe_ops_per_block = "allow" # 62
 expect_used = "allow" # 38
-undocumented_unsafe_blocks = "allow" # 31
 needless_pass_by_value = "allow" # 29
 cast_possible_truncation = "allow" # 26
 indexing_slicing = "allow" # 24
 string_slice = "allow" # 20
 too_many_lines = "allow" # 12
-unnecessary_safety_comment = "allow" # 8
 cast_precision_loss = "allow" # 3
 case_sensitive_file_extension_comparisons = "allow" # 1
 cast_possible_wrap = "allow" # 2

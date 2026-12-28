@@ -241,9 +241,10 @@ pub(super) fn load_background_content(extension_id: &str) -> bool {
             // refusal shape — including the frozen-but-undead window the
             // idle-close protocol creates. The completion flag doubles as
             // the boot-progress signal the kill verification consults.
-            // SAFETY: an error of the call or nil; localizedDescription is
-            // NSError's documented property.
+            // SAFETY: an error of the call or nil, live for the callback.
             let description = unsafe { error.as_ref() }.map(|error| {
+                // SAFETY: localizedDescription is NSError's documented
+                // property.
                 let text: Retained<NSString> = unsafe { msg_send![error, localizedDescription] };
                 text.to_string()
             });
@@ -760,11 +761,11 @@ fn perform_action_on_main(id: &str, x: f64, y: f64, width: f64, height: f64) -> 
                 height,
             },
         );
+        let context: &AnyObject = loaded.context.as_ref();
         // SAFETY: the context is a live loaded WKWebExtensionContext and
         // performActionForTab: with a nil tab is the documented default-action
         // trigger. If the action presents a popup, the delegate method fires
         // asynchronously once the popover is ready.
-        let context: &AnyObject = loaded.context.as_ref();
         let _: () =
             unsafe { msg_send![context, performActionForTab: std::ptr::null::<AnyObject>()] };
         Ok(())

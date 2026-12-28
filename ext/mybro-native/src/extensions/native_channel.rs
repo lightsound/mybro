@@ -317,10 +317,10 @@ fn send_on_port(
         let text = description.map_or_default(|d| d.to_string());
         trace(&format!("send_on_port: completion error key={key}: {text}"));
     });
+    trace("send_on_port: sending reply");
     // SAFETY: `port` is a live WKWebExtensionMessagePort and `object` a
     // JSON-serializable object graph, per the documented sendMessage
     // contract; the block matches the documented (NSError *) completion.
-    trace("send_on_port: sending reply");
     unsafe {
         let _: () = msg_send![port, sendMessage: &*object, completionHandler: &*completion];
     }

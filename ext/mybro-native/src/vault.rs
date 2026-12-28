@@ -490,6 +490,8 @@ pub(crate) fn keychain_write_password(
     ));
     add_pairs.push((SecConstant::ValueData.cf_string(), data_value(password)));
     let add = dictionary(&add_pairs);
+    // SAFETY: `add` is a live CFDictionary for the call, and a null result
+    // pointer asks SecItemAdd to return nothing.
     let status = unsafe { SecItemAdd(add.as_concrete_TypeRef(), std::ptr::null_mut()) };
     if status != errSecDuplicateItem {
         return check(status);
@@ -497,6 +499,7 @@ pub(crate) fn keychain_write_password(
     let query = dictionary(&query_pairs);
     let update_pairs = vec![(SecConstant::ValueData.cf_string(), data_value(password))];
     let update = dictionary(&update_pairs);
+    // SAFETY: both dictionaries are live for the call.
     check(unsafe { SecItemUpdate(query.as_concrete_TypeRef(), update.as_concrete_TypeRef()) })
 }
 
@@ -507,6 +510,7 @@ pub(crate) fn keychain_delete_password(
     username: &str,
 ) -> KeychainResult<bool> {
     let query = dictionary(&base_query(origin, username));
+    // SAFETY: `query` is a live CFDictionary for the call.
     let status = unsafe { SecItemDelete(query.as_concrete_TypeRef()) };
     if status == errSecItemNotFound {
         return Ok(false);
@@ -538,17 +542,25 @@ impl VaultItemMetadata {
 }
 
 fn cf_string_at(raw: CFTypeRef) -> Option<String> {
+    // SAFETY: `raw` is not null on this side of the `||`, and callers pass a CF
+    // object that the collection or result it came from keeps alive.
     if raw.is_null() || unsafe { CFGetTypeID(raw) } != CFString::type_id() {
         return None;
     }
+    // SAFETY: `raw` was just checked to be a CFString, and the get rule fits:
+    // the collection keeps its reference and the wrapper retains its own.
     let value = unsafe { CFString::wrap_under_get_rule(raw as CFStringRef) };
     Some(value.to_string())
 }
 
 fn cf_number_at(raw: CFTypeRef) -> Option<i32> {
+    // SAFETY: `raw` is not null on this side of the `||`, and callers pass a CF
+    // object that the collection or result it came from keeps alive.
     if raw.is_null() || unsafe { CFGetTypeID(raw) } != CFNumber::type_id() {
         return None;
     }
+    // SAFETY: `raw` was just checked to be a CFNumber, and the get rule fits:
+    // the collection keeps its reference and the wrapper retains its own.
     let value =
         unsafe { CFNumber::wrap_under_get_rule(raw as core_foundation_sys::number::CFNumberRef) };
     value.to_i32()
@@ -556,11 +568,15 @@ fn cf_number_at(raw: CFTypeRef) -> Option<i32> {
 
 fn parse_attribute_dict(raw: CFTypeRef) -> Option<VaultItemMetadata> {
     if raw.is_null()
+        // SAFETY: `raw` is not null on this side of the `||`, and callers pass
+        // a CF object that the collection or result it came from keeps alive.
         || unsafe { CFGetTypeID(raw) }
             != CFDictionary::<*const core::ffi::c_void, *const core::ffi::c_void>::type_id()
     {
         return None;
     }
+    // SAFETY: `raw` was just checked to be a CFDictionary, and the get rule
+    // fits: the caller keeps its reference and the wrapper retains its own.
     let dict: CFDictionary = unsafe { CFDictionary::wrap_under_get_rule(raw as CFDictionaryRef) };
     let (keys, values) = dict.get_keys_and_values();
     let mut server = None;
