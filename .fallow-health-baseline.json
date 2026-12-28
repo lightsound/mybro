@@ -1,530 +1,1906 @@
 {
-  "kind": "health",
-  "finding_counts": {
-    "contentblocking-update.test.ts": {
-      "crap_moderate": {
-        "count": 2
+  "version": 4,
+  "health": {
+    "settings": {
+      "mode": "identity",
+      "production": false,
+      "type_aware": false,
+      "thresholds": {
+        "max_cyclomatic": 10,
+        "max_cognitive": 8,
+        "max_crap": 20.0,
+        "max_file_lines": 500,
+        "max_unit_size": 40,
+        "cyclomatic_policy": "standard",
+        "threshold_overrides": [],
+        "ignore": [],
+        "crap_coverage": "estimate",
+        "inline_threshold_overrides": true
       }
     },
-    "contentblocking.test.ts": {
-      "complexity_critical": {
-        "count": 1
+    "identity_finding_counts": {
+      "closeflow-property-fixtures.ts\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
       },
-      "crap_critical": {
-        "count": 1
-      }
-    },
-    "dnd-hittest.test.ts": {
-      "complexity_critical": {
-        "count": 2
+      "closeflow.test.ts\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
       },
-      "crap_critical": {
-        "count": 2
+      "contentblocking.test.ts\u0000test(\"bundled content rules are valid conserva...\")": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 2
-      }
-    },
-    "dock-grips.test.tsx": {
-      "crap_high": {
-        "count": 1
+      "dnd-hittest.test.ts\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 2
-      }
-    },
-    "errorpage.test.ts": {
-      "crap_high": {
-        "count": 1
+      "dnd-hittest.test.ts\u0000test(\"drag session keeps state object identity...\")": {
+        "complexity_high": {
+          "count": 1
+        },
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_high": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 2
-      }
-    },
-    "extensions.test.tsx": {
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "favorites-grid.test.tsx": {
-      "complexity_critical": {
-        "count": 1
+      "dnd-measure.test.ts\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
       },
-      "crap_critical": {
-        "count": 1
-      }
-    },
-    "harness-kit.tsx": {
-      "crap_moderate": {
-        "count": 2
-      }
-    },
-    "history.test.tsx": {
-      "crap_moderate": {
-        "count": 2
-      }
-    },
-    "multiwindow-real-unfocused.test.ts": {
-      "crap_high": {
-        "count": 2
-      }
-    },
-    "multiwindow-real.test.ts": {
-      "crap_high": {
-        "count": 1
+      "errorpage.test.ts\u0000test(\"tab load errors are session-only runtime...\")": {
+        "crap_moderate": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "mybro-webext-bitwarden.harness.tsx": {
-      "crap_high": {
-        "count": 3
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000<anonymous>": {
+        "complexity_critical": {
+          "count": 3
+        },
+        "crap_critical": {
+          "count": 3
+        },
+        "crap_high": {
+          "count": 4
+        },
+        "crap_moderate": {
+          "count": 10
+        }
       },
-      "crap_moderate": {
-        "count": 9
-      }
-    },
-    "mybro-webext-bitwarden.test.tsx": {
-      "crap_moderate": {
-        "count": 2
-      }
-    },
-    "mybro-webext-chrome.harness.tsx": {
-      "crap_high": {
-        "count": 10
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 29
-      }
-    },
-    "mybro-webext-chrome.test.tsx": {
-      "crap_moderate": {
-        "count": 2
-      }
-    },
-    "mybro-webextension.harness.tsx": {
-      "complexity_critical": {
-        "count": 2
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000acceptSequenced": {
+        "crap_moderate": {
+          "count": 1
+        }
       },
-      "crap_critical": {
-        "count": 2
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000addListener": {
+        "crap_moderate": {
+          "count": 2
+        }
       },
-      "crap_high": {
-        "count": 5
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000buildView": {
+        "complexity_high": {
+          "count": 1
+        },
+        "crap_high": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 27
-      }
-    },
-    "mybro-webextension.test.tsx": {
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "mybro-webview.harness.tsx": {
-      "complexity_critical": {
-        "count": 1
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000capturePristineNatives": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
       },
-      "crap_critical": {
-        "count": 1
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000checkIdle": {
+        "complexity_high": {
+          "count": 1
+        },
+        "crap_high": {
+          "count": 1
+        }
       },
-      "crap_high": {
-        "count": 4
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000completeHello": {
+        "crap_moderate": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 32
-      }
-    },
-    "mybro-webview.test.tsx": {
-      "complexity_high": {
-        "count": 1
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000connect": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
       },
-      "crap_high": {
-        "count": 2
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000copyJsonish": {
+        "crap_high": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 2
-      }
-    },
-    "persist.test.ts": {
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "smoke.test.tsx": {
-      "crap_moderate": {
-        "count": 2
-      }
-    },
-    "space-favorites.test.tsx": {
-      "crap_high": {
-        "count": 1
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000copySenderShape": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 3
-      }
-    },
-    "spaces-reorder.test.tsx": {
-      "crap_high": {
-        "count": 1
-      }
-    },
-    "split-beside.test.ts": {
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "src/autosleep.ts": {
-      "complexity_moderate": {
-        "count": 1
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000createContentBridgePort": {
+        "crap_high": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "src/browser-window.tsx": {
-      "complexity_high": {
-        "count": 2
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000createDocument": {
+        "crap_moderate": {
+          "count": 1
+        }
       },
-      "complexity_moderate": {
-        "count": 1
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000createPort": {
+        "crap_moderate": {
+          "count": 1
+        }
       },
-      "crap_high": {
-        "count": 2
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000dispatchEvent": {
+        "crap_moderate": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 18
-      }
-    },
-    "src/closeflow.ts": {
-      "complexity_high": {
-        "count": 2
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000documentUrl": {
+        "crap_moderate": {
+          "count": 1
+        }
       },
-      "crap_high": {
-        "count": 4
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000fireOnConnect": {
+        "crap_moderate": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 15
-      }
-    },
-    "src/contentblocking-update.ts": {
-      "crap_high": {
-        "count": 3
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000get": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 6
-      }
-    },
-    "src/dnd.ts": {
-      "crap_high": {
-        "count": 1
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000handleMessage": {
+        "complexity_high": {
+          "count": 1
+        },
+        "crap_high": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 34
-      }
-    },
-    "src/downloads.ts": {
-      "crap_high": {
-        "count": 2
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000has": {
+        "crap_high": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 8
-      }
-    },
-    "src/errorpage.ts": {
-      "crap_high": {
-        "count": 2
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000implementation": {
+        "crap_moderate": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 4
-      }
-    },
-    "src/extensions.ts": {
-      "complexity_high": {
-        "count": 1
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000installGetContexts": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
       },
-      "crap_high": {
-        "count": 2
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000installLocalPorts": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 7
-      }
-    },
-    "src/favicon.ts": {
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "src/history.ts": {
-      "crap_high": {
-        "count": 1
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000installWorkerContentBridge": {
+        "crap_high": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 3
-      }
-    },
-    "src/linkclean.ts": {
-      "crap_moderate": {
-        "count": 5
-      }
-    },
-    "src/media.ts": {
-      "crap_high": {
-        "count": 1
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000interposeNativeEvent": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "src/panels/downloads.tsx": {
-      "crap_moderate": {
-        "count": 4
-      }
-    },
-    "src/panels/extensions.tsx": {
-      "crap_moderate": {
-        "count": 2
-      }
-    },
-    "src/panels/favorites.tsx": {
-      "crap_moderate": {
-        "count": 2
-      }
-    },
-    "src/panels/mybro-webview.tsx": {
-      "crap_high": {
-        "count": 1
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000matchesFilter": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 6
-      }
-    },
-    "src/panels/rowformat.ts": {
-      "crap_high": {
-        "count": 1
-      }
-    },
-    "src/panels/tabs.tsx": {
-      "crap_high": {
-        "count": 3
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000maybeFinishNone": {
+        "crap_moderate": {
+          "count": 1
+        }
       },
-      "crap_moderate": {
-        "count": 10
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000nullishFrameError": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000postRuntimeMessageResult": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000realRuntime": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000removeListener": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000reportListeners": {
+        "crap_high": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000scriptingViewOf": {
+        "crap_high": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000sendHello": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000sendMessageImplementation": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000webNavTransformCommitted": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000webNavigationViewOf": {
+        "crap_high": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/shim/mybro-shim-worker.js\u0000globalThis.addEventListener(\"error\")": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/shim/mybro-shim-worker.js\u0000reportWorkerError": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-cs.js\u0000<anonymous>": {
+        "crap_moderate": {
+          "count": 2
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-cs.js\u0000mybroProbeFacts": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-page.js\u0000<anonymous>": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-page.js\u0000mybroProbeContexts": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-page.js\u0000mybroProbeFacts": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-popup.js\u0000<anonymous>": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-popup.js\u0000mybroProbeContextsRound": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-popup.js\u0000mybroProbeFacts": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000<anonymous>": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 2
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000mybroProbeFacts": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000mybroProbeIdle": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000mybroProbeListeners": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000mybroProbeNotifications": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000mybroProbeWorkerContextsRound": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000senderFacts": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/bg.js\u0000<arrow>": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/bg.js\u0000describeValue": {
+        "complexity_high": {
+          "count": 1
+        },
+        "crap_high": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/bg.js\u0000measureMutationSurface": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/bg.js\u0000queryMutationBrowserState": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/bg.js\u0000settleOutcome": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/content.js\u0000<arrow>": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/bg.js\u0000<arrow>": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/bg.js\u0000describeValue": {
+        "complexity_high": {
+          "count": 1
+        },
+        "crap_high": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/bg.js\u0000measureMutationSurface": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/bg.js\u0000queryMutationBrowserState": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/bg.js\u0000settleOutcome": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/content.js\u0000<arrow>": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3/bg.js\u0000<arrow>": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-content.js\u0000<arrow>": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-content.js\u0000onMessage": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js\u0000<arrow>": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js\u0000getContextsTest": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js\u0000permissionsTest": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js\u0000platformInfoTest": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js\u0000syncFacts": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js\u0000wasmTest": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "favorites-grid.test.tsx\u0000test(\"favorite tiles share one width and fill...\")": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "multiwindow-real-unfocused.test.ts\u0000<arrow>": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "multiwindow-real-unfocused.test.ts\u0000test(\"off-screen restoreBounds are fitted onto...\")": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webext-bitwarden.harness.tsx\u0000measurePopup": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webext-bitwarden.harness.tsx\u0000measurePopupRecovery": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webext-chrome.harness.tsx\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webext-chrome.harness.tsx\u0000contentPortReplyProblems": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webext-chrome.harness.tsx\u0000contextsProblems": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webext-chrome.harness.tsx\u0000idleProblems": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webext-chrome.harness.tsx\u0000offscreenProblems": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webext-chrome.harness.tsx\u0000pageProblems": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webext-chrome.harness.tsx\u0000popupProblems": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webext-chrome.harness.tsx\u0000printLifetimeSummary": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webextension.harness.tsx\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webextension.harness.tsx\u0000assertMutationBrowserStateInert": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webextension.harness.tsx\u0000commandSecondEvent": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webextension.harness.tsx\u0000probeMutationAftermath": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webextension.harness.tsx\u0000restartEvidence": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webextension.harness.tsx\u0000run": {
+        "complexity_critical": {
+          "count": 1
+        },
+        "crap_critical": {
+          "count": 1
+        }
+      },
+      "mybro-webextension.harness.tsx\u0000runLifecyclePhase": {
+        "complexity_high": {
+          "count": 1
+        },
+        "crap_high": {
+          "count": 1
+        }
+      },
+      "mybro-webextension.harness.tsx\u0000validateNativeStatus": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webview.harness.tsx\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webview.harness.tsx\u0000Harness": {
+        "complexity_high": {
+          "count": 1
+        },
+        "crap_high": {
+          "count": 1
+        }
+      },
+      "mybro-webview.harness.tsx\u0000externalNavigationProbes": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webview.harness.tsx\u0000targetBlankAndBridgeProbes": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webview.harness.tsx\u0000verifyPastedPdf": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webview.harness.tsx\u0000zoomPersistenceProbes": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webview.test.tsx\u0000drivePdfMenuItemOnce": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "mybro-webview.test.tsx\u0000serviceBlankStageScreenshots": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "spaces-reorder.test.tsx\u0000test(\"space tiles reorder by drag within the s...\")": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/autosleep.ts\u0000autoSleepDueIds": {
+        "complexity_moderate": {
+          "count": 1
+        }
+      },
+      "src/browser-window.tsx\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "src/browser-window.tsx\u0000apply": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/browser-window.tsx\u0000focusedTabKey": {
+        "complexity_moderate": {
+          "count": 1
+        }
+      },
+      "src/browser-window.tsx\u0000renderBrowserDropIndicator": {
+        "complexity_moderate": {
+          "count": 1
+        }
+      },
+      "src/closeflow.ts\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "src/closeflow.ts\u0000finishBatch": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/closeflow.ts\u0000probeTargets": {
+        "complexity_moderate": {
+          "count": 1
+        }
+      },
+      "src/closeflow.ts\u0000resolveDeferredCloseTarget": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/dnd.ts\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "src/dnd.ts\u0000selectionDragMovers": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/extensions.ts\u0000hostListCopy": {
+        "complexity_moderate": {
+          "count": 1
+        }
+      },
+      "src/panels/mybro-webview.tsx\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "src/panels/mybro-webview.tsx\u0000evaluationOutcomeOf": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/panels/tabs.tsx\u0000TabRow": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/panels/tabs.tsx\u0000pressRowTitle": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/panels/viewport.tsx\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "src/panels/viewport.tsx\u0000handlePageMessage": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/panels/viewport.tsx\u0000recoverTerminatedWebView": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/persist.ts\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "src/state.ts\u0000mruFocusCandidate": {
+        "complexity_moderate": {
+          "count": 1
+        }
+      },
+      "src/store.ts\u0000<arrow>": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/store.ts\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "src/store.ts\u0000openTabInGroup": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/store.ts\u0000pruneTree": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/store.ts\u0000tabMovePlacement": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/store.ts\u0000targetGroupId": {
+        "complexity_moderate": {
+          "count": 1
+        }
+      },
+      "src/tree.ts\u0000strip": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/vaultcapture.ts\u0000canonicalPageOrigin": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/vaultcapture.ts\u0000capturePair": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/vaultcapture.ts\u0000fillPasswordInput": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/vaultcapture.ts\u0000fillRejection": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/vaultcapture.ts\u0000onKeyDown": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/vaultcapture.ts\u0000passwordInputs": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/vaultcapture.ts\u0000submitButton": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/vaultcapture.ts\u0000submitCapture": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/vaultcapture.ts\u0000usernameBucketsOf": {
+        "complexity_moderate": {
+          "count": 1
+        }
+      },
+      "src/vaultcapture.ts\u0000usernameInputs": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/webnav.ts\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "src/webnav.ts\u0000routeContextMenuMessage": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/webnav.ts\u0000routeHoverMessage": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "src/windows.ts\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "src/windows.ts\u0000normalizeHostOwnership": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "tab-ops.test.tsx\u0000test(\"middle-clicking a pinned tab row sleeps...\")": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "webnav.test.ts\u0000<file>": {
+        "file_lines_moderate": {
+          "count": 1
+        }
+      },
+      "webnav.test.ts\u0000declareFunctionNames": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "webnav.test.ts\u0000declareVarStatement": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "webnav.test.ts\u0000isFreeCandidate": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "webnav.test.ts\u0000scanRegexLiteral": {
+        "complexity_moderate": {
+          "count": 1
+        },
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "window-popup-matrix.harness.tsx\u0000attemptNativeFocusRoundTrip": {
+        "crap_moderate": {
+          "count": 1
+        }
+      },
+      "window-popup-matrix.harness.tsx\u0000waitForFixture": {
+        "complexity_moderate": {
+          "count": 1
+        }
       }
     },
-    "src/panels/viewport.tsx": {
-      "complexity_high": {
-        "count": 1
+    "anchors": {
+      "closeflow-property-fixtures.ts\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 517
       },
-      "crap_high": {
-        "count": 4
+      "closeflow.test.ts\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 993
       },
-      "crap_moderate": {
-        "count": 21
+      "contentblocking.test.ts\u0000test(\"bundled content rules are valid conserva...\")": {
+        "cyclomatic": 10,
+        "cognitive": 12,
+        "lines": 58
+      },
+      "dnd-hittest.test.ts\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 514
+      },
+      "dnd-hittest.test.ts\u0000test(\"drag session keeps state object identity...\")": {
+        "cyclomatic": 18,
+        "cognitive": 0,
+        "lines": 39
+      },
+      "dnd-measure.test.ts\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 515
+      },
+      "errorpage.test.ts\u0000test(\"tab load errors are session-only runtime...\")": {
+        "cyclomatic": 8,
+        "cognitive": 1,
+        "lines": 15
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000<anonymous>": {
+        "cyclomatic": 32,
+        "cognitive": 47,
+        "lines": 1914
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 1923
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000acceptSequenced": {
+        "cyclomatic": 6,
+        "cognitive": 5,
+        "lines": 16
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000addListener": {
+        "cyclomatic": 5,
+        "cognitive": 5,
+        "lines": 15
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000buildView": {
+        "cyclomatic": 8,
+        "cognitive": 15,
+        "lines": 25
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000capturePristineNatives": {
+        "cyclomatic": 22,
+        "cognitive": 19,
+        "lines": 27
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000checkIdle": {
+        "cyclomatic": 8,
+        "cognitive": 10,
+        "lines": 21
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000completeHello": {
+        "cyclomatic": 4,
+        "cognitive": 4,
+        "lines": 46
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000connect": {
+        "cyclomatic": 10,
+        "cognitive": 11,
+        "lines": 23
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000copyJsonish": {
+        "cyclomatic": 9,
+        "cognitive": 5,
+        "lines": 11
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000copySenderShape": {
+        "cyclomatic": 13,
+        "cognitive": 13,
+        "lines": 39
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000createContentBridgePort": {
+        "cyclomatic": 7,
+        "cognitive": 6,
+        "lines": 100
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000createDocument": {
+        "cyclomatic": 4,
+        "cognitive": 3,
+        "lines": 7
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000createPort": {
+        "cyclomatic": 5,
+        "cognitive": 4,
+        "lines": 34
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000dispatchEvent": {
+        "cyclomatic": 6,
+        "cognitive": 4,
+        "lines": 11
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000documentUrl": {
+        "cyclomatic": 4,
+        "cognitive": 3,
+        "lines": 6
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000fireOnConnect": {
+        "cyclomatic": 5,
+        "cognitive": 8,
+        "lines": 10
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000get": {
+        "cyclomatic": 17,
+        "cognitive": 13,
+        "lines": 23
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000handleMessage": {
+        "cyclomatic": 7,
+        "cognitive": 10,
+        "lines": 16
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000has": {
+        "cyclomatic": 7,
+        "cognitive": 6,
+        "lines": 7
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000implementation": {
+        "cyclomatic": 5,
+        "cognitive": 4,
+        "lines": 8
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000installGetContexts": {
+        "cyclomatic": 11,
+        "cognitive": 13,
+        "lines": 42
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000installLocalPorts": {
+        "cyclomatic": 31,
+        "cognitive": 30,
+        "lines": 730
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000installWorkerContentBridge": {
+        "cyclomatic": 8,
+        "cognitive": 6,
+        "lines": 100
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000interposeNativeEvent": {
+        "cyclomatic": 11,
+        "cognitive": 13,
+        "lines": 55
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000matchesFilter": {
+        "cyclomatic": 12,
+        "cognitive": 11,
+        "lines": 17
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000maybeFinishNone": {
+        "cyclomatic": 5,
+        "cognitive": 2,
+        "lines": 3
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000nullishFrameError": {
+        "cyclomatic": 4,
+        "cognitive": 2,
+        "lines": 4
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000postRuntimeMessageResult": {
+        "cyclomatic": 4,
+        "cognitive": 3,
+        "lines": 8
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000realRuntime": {
+        "cyclomatic": 6,
+        "cognitive": 5,
+        "lines": 7
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000removeListener": {
+        "cyclomatic": 4,
+        "cognitive": 4,
+        "lines": 7
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000reportListeners": {
+        "cyclomatic": 8,
+        "cognitive": 6,
+        "lines": 18
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000scriptingViewOf": {
+        "cyclomatic": 7,
+        "cognitive": 6,
+        "lines": 16
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000sendHello": {
+        "cyclomatic": 5,
+        "cognitive": 6,
+        "lines": 14
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000sendMessageImplementation": {
+        "cyclomatic": 16,
+        "cognitive": 14,
+        "lines": 30
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000webNavTransformCommitted": {
+        "cyclomatic": 6,
+        "cognitive": 5,
+        "lines": 7
+      },
+      "ext/mybro-native/shim/mybro-shim-core.js\u0000webNavigationViewOf": {
+        "cyclomatic": 7,
+        "cognitive": 6,
+        "lines": 23
+      },
+      "ext/mybro-native/shim/mybro-shim-worker.js\u0000globalThis.addEventListener(\"error\")": {
+        "cyclomatic": 5,
+        "cognitive": 4,
+        "lines": 7
+      },
+      "ext/mybro-native/shim/mybro-shim-worker.js\u0000reportWorkerError": {
+        "cyclomatic": 5,
+        "cognitive": 4,
+        "lines": 8
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-cs.js\u0000<anonymous>": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 14
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-cs.js\u0000mybroProbeFacts": {
+        "cyclomatic": 31,
+        "cognitive": 30,
+        "lines": 40
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-page.js\u0000<anonymous>": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 9
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-page.js\u0000mybroProbeContexts": {
+        "cyclomatic": 10,
+        "cognitive": 9,
+        "lines": 49
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-page.js\u0000mybroProbeFacts": {
+        "cyclomatic": 36,
+        "cognitive": 35,
+        "lines": 43
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-popup.js\u0000<anonymous>": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 9
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-popup.js\u0000mybroProbeContextsRound": {
+        "cyclomatic": 10,
+        "cognitive": 9,
+        "lines": 49
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-popup.js\u0000mybroProbeFacts": {
+        "cyclomatic": 36,
+        "cognitive": 35,
+        "lines": 43
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000<anonymous>": {
+        "cyclomatic": 45,
+        "cognitive": 89,
+        "lines": 170
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 834
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000mybroProbeFacts": {
+        "cyclomatic": 42,
+        "cognitive": 41,
+        "lines": 53
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000mybroProbeIdle": {
+        "cyclomatic": 12,
+        "cognitive": 11,
+        "lines": 38
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000mybroProbeListeners": {
+        "cyclomatic": 24,
+        "cognitive": 25,
+        "lines": 100
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000mybroProbeNotifications": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 69
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000mybroProbeWorkerContextsRound": {
+        "cyclomatic": 10,
+        "cognitive": 10,
+        "lines": 42
+      },
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js\u0000senderFacts": {
+        "cyclomatic": 11,
+        "cognitive": 10,
+        "lines": 12
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/bg.js\u0000<arrow>": {
+        "cyclomatic": 29,
+        "cognitive": 20,
+        "lines": 28
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/bg.js\u0000describeValue": {
+        "cyclomatic": 16,
+        "cognitive": 22,
+        "lines": 24
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/bg.js\u0000measureMutationSurface": {
+        "cyclomatic": 12,
+        "cognitive": 9,
+        "lines": 45
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/bg.js\u0000queryMutationBrowserState": {
+        "cyclomatic": 9,
+        "cognitive": 8,
+        "lines": 22
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/bg.js\u0000settleOutcome": {
+        "cyclomatic": 10,
+        "cognitive": 10,
+        "lines": 55
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/content.js\u0000<arrow>": {
+        "cyclomatic": 13,
+        "cognitive": 12,
+        "lines": 73
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/bg.js\u0000<arrow>": {
+        "cyclomatic": 29,
+        "cognitive": 20,
+        "lines": 28
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/bg.js\u0000describeValue": {
+        "cyclomatic": 16,
+        "cognitive": 22,
+        "lines": 24
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/bg.js\u0000measureMutationSurface": {
+        "cyclomatic": 12,
+        "cognitive": 9,
+        "lines": 45
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/bg.js\u0000queryMutationBrowserState": {
+        "cyclomatic": 9,
+        "cognitive": 8,
+        "lines": 22
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/bg.js\u0000settleOutcome": {
+        "cyclomatic": 10,
+        "cognitive": 10,
+        "lines": 55
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/content.js\u0000<arrow>": {
+        "cyclomatic": 13,
+        "cognitive": 12,
+        "lines": 73
+      },
+      "ext/mybro-native/test-fixtures/webextension-mv3/bg.js\u0000<arrow>": {
+        "cyclomatic": 11,
+        "cognitive": 7,
+        "lines": 44
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-content.js\u0000<arrow>": {
+        "cyclomatic": 26,
+        "cognitive": 34,
+        "lines": 221
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-content.js\u0000onMessage": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 14
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js\u0000<arrow>": {
+        "cyclomatic": 12,
+        "cognitive": 12,
+        "lines": 21
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js\u0000getContextsTest": {
+        "cyclomatic": 8,
+        "cognitive": 9,
+        "lines": 13
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js\u0000permissionsTest": {
+        "cyclomatic": 13,
+        "cognitive": 19,
+        "lines": 27
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js\u0000platformInfoTest": {
+        "cyclomatic": 8,
+        "cognitive": 9,
+        "lines": 12
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js\u0000syncFacts": {
+        "cyclomatic": 45,
+        "cognitive": 49,
+        "lines": 94
+      },
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js\u0000wasmTest": {
+        "cyclomatic": 9,
+        "cognitive": 10,
+        "lines": 25
+      },
+      "favorites-grid.test.tsx\u0000test(\"favorite tiles share one width and fill...\")": {
+        "cyclomatic": 11,
+        "cognitive": 9,
+        "lines": 29
+      },
+      "multiwindow-real-unfocused.test.ts\u0000<arrow>": {
+        "cyclomatic": 12,
+        "cognitive": 1,
+        "lines": 7
+      },
+      "multiwindow-real-unfocused.test.ts\u0000test(\"off-screen restoreBounds are fitted onto...\")": {
+        "cyclomatic": 12,
+        "cognitive": 0,
+        "lines": 20
+      },
+      "mybro-webext-bitwarden.harness.tsx\u0000measurePopup": {
+        "cyclomatic": 9,
+        "cognitive": 7,
+        "lines": 46
+      },
+      "mybro-webext-bitwarden.harness.tsx\u0000measurePopupRecovery": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 32
+      },
+      "mybro-webext-chrome.harness.tsx\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 1680
+      },
+      "mybro-webext-chrome.harness.tsx\u0000contentPortReplyProblems": {
+        "cyclomatic": 9,
+        "cognitive": 4,
+        "lines": 9
+      },
+      "mybro-webext-chrome.harness.tsx\u0000contextsProblems": {
+        "cyclomatic": 9,
+        "cognitive": 8,
+        "lines": 29
+      },
+      "mybro-webext-chrome.harness.tsx\u0000idleProblems": {
+        "cyclomatic": 8,
+        "cognitive": 8,
+        "lines": 17
+      },
+      "mybro-webext-chrome.harness.tsx\u0000offscreenProblems": {
+        "cyclomatic": 9,
+        "cognitive": 8,
+        "lines": 14
+      },
+      "mybro-webext-chrome.harness.tsx\u0000pageProblems": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 24
+      },
+      "mybro-webext-chrome.harness.tsx\u0000popupProblems": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 27
+      },
+      "mybro-webext-chrome.harness.tsx\u0000printLifetimeSummary": {
+        "cyclomatic": 9,
+        "cognitive": 8,
+        "lines": 13
+      },
+      "mybro-webextension.harness.tsx\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 1805
+      },
+      "mybro-webextension.harness.tsx\u0000assertMutationBrowserStateInert": {
+        "cyclomatic": 9,
+        "cognitive": 8,
+        "lines": 31
+      },
+      "mybro-webextension.harness.tsx\u0000commandSecondEvent": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 42
+      },
+      "mybro-webextension.harness.tsx\u0000probeMutationAftermath": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 25
+      },
+      "mybro-webextension.harness.tsx\u0000restartEvidence": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 24
+      },
+      "mybro-webextension.harness.tsx\u0000run": {
+        "cyclomatic": 22,
+        "cognitive": 16,
+        "lines": 286
+      },
+      "mybro-webextension.harness.tsx\u0000runLifecyclePhase": {
+        "cyclomatic": 16,
+        "cognitive": 10,
+        "lines": 232
+      },
+      "mybro-webextension.harness.tsx\u0000validateNativeStatus": {
+        "cyclomatic": 8,
+        "cognitive": 4,
+        "lines": 30
+      },
+      "mybro-webview.harness.tsx\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 3915
+      },
+      "mybro-webview.harness.tsx\u0000Harness": {
+        "cyclomatic": 16,
+        "cognitive": 13,
+        "lines": 109
+      },
+      "mybro-webview.harness.tsx\u0000externalNavigationProbes": {
+        "cyclomatic": 9,
+        "cognitive": 5,
+        "lines": 106
+      },
+      "mybro-webview.harness.tsx\u0000targetBlankAndBridgeProbes": {
+        "cyclomatic": 11,
+        "cognitive": 1,
+        "lines": 41
+      },
+      "mybro-webview.harness.tsx\u0000verifyPastedPdf": {
+        "cyclomatic": 9,
+        "cognitive": 8,
+        "lines": 16
+      },
+      "mybro-webview.harness.tsx\u0000zoomPersistenceProbes": {
+        "cyclomatic": 9,
+        "cognitive": 2,
+        "lines": 44
+      },
+      "mybro-webview.test.tsx\u0000drivePdfMenuItemOnce": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 12
+      },
+      "mybro-webview.test.tsx\u0000serviceBlankStageScreenshots": {
+        "cyclomatic": 8,
+        "cognitive": 9,
+        "lines": 20
+      },
+      "spaces-reorder.test.tsx\u0000test(\"space tiles reorder by drag within the s...\")": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 37
+      },
+      "src/autosleep.ts\u0000autoSleepDueIds": {
+        "cyclomatic": 6,
+        "cognitive": 9,
+        "lines": 18
+      },
+      "src/browser-window.tsx\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 664
+      },
+      "src/browser-window.tsx\u0000apply": {
+        "cyclomatic": 9,
+        "cognitive": 10,
+        "lines": 8
+      },
+      "src/browser-window.tsx\u0000focusedTabKey": {
+        "cyclomatic": 10,
+        "cognitive": 11,
+        "lines": 12
+      },
+      "src/browser-window.tsx\u0000renderBrowserDropIndicator": {
+        "cyclomatic": 5,
+        "cognitive": 10,
+        "lines": 14
+      },
+      "src/closeflow.ts\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 557
+      },
+      "src/closeflow.ts\u0000finishBatch": {
+        "cyclomatic": 8,
+        "cognitive": 6,
+        "lines": 10
+      },
+      "src/closeflow.ts\u0000probeTargets": {
+        "cyclomatic": 7,
+        "cognitive": 12,
+        "lines": 18
+      },
+      "src/closeflow.ts\u0000resolveDeferredCloseTarget": {
+        "cyclomatic": 9,
+        "cognitive": 12,
+        "lines": 12
+      },
+      "src/dnd.ts\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 918
+      },
+      "src/dnd.ts\u0000selectionDragMovers": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 9
+      },
+      "src/extensions.ts\u0000hostListCopy": {
+        "cyclomatic": 7,
+        "cognitive": 9,
+        "lines": 13
+      },
+      "src/panels/mybro-webview.tsx\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 507
+      },
+      "src/panels/mybro-webview.tsx\u0000evaluationOutcomeOf": {
+        "cyclomatic": 9,
+        "cognitive": 5,
+        "lines": 9
+      },
+      "src/panels/tabs.tsx\u0000TabRow": {
+        "cyclomatic": 8,
+        "cognitive": 4,
+        "lines": 58
+      },
+      "src/panels/tabs.tsx\u0000pressRowTitle": {
+        "cyclomatic": 10,
+        "cognitive": 4,
+        "lines": 14
+      },
+      "src/panels/viewport.tsx\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 1231
+      },
+      "src/panels/viewport.tsx\u0000handlePageMessage": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 21
+      },
+      "src/panels/viewport.tsx\u0000recoverTerminatedWebView": {
+        "cyclomatic": 8,
+        "cognitive": 9,
+        "lines": 16
+      },
+      "src/persist.ts\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 513
+      },
+      "src/state.ts\u0000mruFocusCandidate": {
+        "cyclomatic": 8,
+        "cognitive": 11,
+        "lines": 11
+      },
+      "src/store.ts\u0000<arrow>": {
+        "cyclomatic": 8,
+        "cognitive": 6,
+        "lines": 14
+      },
+      "src/store.ts\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 1403
+      },
+      "src/store.ts\u0000openTabInGroup": {
+        "cyclomatic": 8,
+        "cognitive": 8,
+        "lines": 25
+      },
+      "src/store.ts\u0000pruneTree": {
+        "cyclomatic": 9,
+        "cognitive": 11,
+        "lines": 13
+      },
+      "src/store.ts\u0000tabMovePlacement": {
+        "cyclomatic": 8,
+        "cognitive": 9,
+        "lines": 15
+      },
+      "src/store.ts\u0000targetGroupId": {
+        "cyclomatic": 9,
+        "cognitive": 9,
+        "lines": 16
+      },
+      "src/tree.ts\u0000strip": {
+        "cyclomatic": 10,
+        "cognitive": 13,
+        "lines": 11
+      },
+      "src/vaultcapture.ts\u0000canonicalPageOrigin": {
+        "cyclomatic": 9,
+        "cognitive": 8,
+        "lines": 11
+      },
+      "src/vaultcapture.ts\u0000capturePair": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 14
+      },
+      "src/vaultcapture.ts\u0000fillPasswordInput": {
+        "cyclomatic": 8,
+        "cognitive": 10,
+        "lines": 14
+      },
+      "src/vaultcapture.ts\u0000fillRejection": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 7
+      },
+      "src/vaultcapture.ts\u0000onKeyDown": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 9
+      },
+      "src/vaultcapture.ts\u0000passwordInputs": {
+        "cyclomatic": 8,
+        "cognitive": 9,
+        "lines": 16
+      },
+      "src/vaultcapture.ts\u0000submitButton": {
+        "cyclomatic": 10,
+        "cognitive": 12,
+        "lines": 13
+      },
+      "src/vaultcapture.ts\u0000submitCapture": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 14
+      },
+      "src/vaultcapture.ts\u0000usernameBucketsOf": {
+        "cyclomatic": 7,
+        "cognitive": 10,
+        "lines": 12
+      },
+      "src/vaultcapture.ts\u0000usernameInputs": {
+        "cyclomatic": 9,
+        "cognitive": 7,
+        "lines": 12
+      },
+      "src/webnav.ts\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 535
+      },
+      "src/webnav.ts\u0000routeContextMenuMessage": {
+        "cyclomatic": 10,
+        "cognitive": 2,
+        "lines": 13
+      },
+      "src/webnav.ts\u0000routeHoverMessage": {
+        "cyclomatic": 8,
+        "cognitive": 5,
+        "lines": 7
+      },
+      "src/windows.ts\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 542
+      },
+      "src/windows.ts\u0000normalizeHostOwnership": {
+        "cyclomatic": 8,
+        "cognitive": 7,
+        "lines": 15
+      },
+      "tab-ops.test.tsx\u0000test(\"middle-clicking a pinned tab row sleeps...\")": {
+        "cyclomatic": 9,
+        "cognitive": 1,
+        "lines": 15
+      },
+      "webnav.test.ts\u0000<file>": {
+        "cyclomatic": 0,
+        "cognitive": 0,
+        "lines": 870
+      },
+      "webnav.test.ts\u0000declareFunctionNames": {
+        "cyclomatic": 10,
+        "cognitive": 13,
+        "lines": 14
+      },
+      "webnav.test.ts\u0000declareVarStatement": {
+        "cyclomatic": 11,
+        "cognitive": 14,
+        "lines": 18
+      },
+      "webnav.test.ts\u0000isFreeCandidate": {
+        "cyclomatic": 13,
+        "cognitive": 8,
+        "lines": 9
+      },
+      "webnav.test.ts\u0000scanRegexLiteral": {
+        "cyclomatic": 11,
+        "cognitive": 14,
+        "lines": 20
+      },
+      "window-popup-matrix.harness.tsx\u0000attemptNativeFocusRoundTrip": {
+        "cyclomatic": 9,
+        "cognitive": 8,
+        "lines": 66
+      },
+      "window-popup-matrix.harness.tsx\u0000waitForFixture": {
+        "cyclomatic": 6,
+        "cognitive": 11,
+        "lines": 15
       }
     },
-    "src/persist.ts": {
-      "crap_moderate": {
-        "count": 17
-      }
-    },
-    "src/privatequit.ts": {
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "src/recovery.ts": {
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "src/searchengine.ts": {
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "src/sitesettings.ts": {
-      "crap_high": {
-        "count": 3
-      },
-      "crap_moderate": {
-        "count": 13
-      }
-    },
-    "src/state.ts": {
-      "complexity_high": {
-        "count": 1
-      },
-      "crap_high": {
-        "count": 1
-      },
-      "crap_moderate": {
-        "count": 6
-      }
-    },
-    "src/store.ts": {
-      "complexity_high": {
-        "count": 3
-      },
-      "crap_high": {
-        "count": 8
-      },
-      "crap_moderate": {
-        "count": 46
-      }
-    },
-    "src/tree.ts": {
-      "complexity_critical": {
-        "count": 1
-      },
-      "crap_critical": {
-        "count": 1
-      },
-      "crap_moderate": {
-        "count": 5
-      }
-    },
-    "src/ui.tsx": {
-      "crap_moderate": {
-        "count": 6
-      }
-    },
-    "src/uistate.ts": {
-      "crap_moderate": {
-        "count": 2
-      }
-    },
-    "src/vaultcapture.ts": {
-      "complexity_critical": {
-        "count": 1
-      },
-      "complexity_high": {
-        "count": 3
-      },
-      "crap_critical": {
-        "count": 1
-      },
-      "crap_high": {
-        "count": 10
-      },
-      "crap_moderate": {
-        "count": 13
-      }
-    },
-    "src/webnav.ts": {
-      "crap_high": {
-        "count": 5
-      },
-      "crap_moderate": {
-        "count": 17
-      }
-    },
-    "src/window-lifecycle.tsx": {
-      "crap_moderate": {
-        "count": 7
-      }
-    },
-    "src/windows.ts": {
-      "crap_high": {
-        "count": 2
-      },
-      "crap_moderate": {
-        "count": 17
-      }
-    },
-    "tab-ops.test.tsx": {
-      "crap_high": {
-        "count": 1
-      },
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "test-persistence-seed.ts": {
-      "crap_high": {
-        "count": 1
-      },
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "traffic-lights.test.tsx": {
-      "crap_moderate": {
-        "count": 3
-      }
-    },
-    "webnav.test.ts": {
-      "complexity_critical": {
-        "count": 4
-      },
-      "crap_critical": {
-        "count": 4
-      },
-      "crap_high": {
-        "count": 3
-      },
-      "crap_moderate": {
-        "count": 3
-      }
-    },
-    "webnotifications.test.ts": {
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "webview-native.test.ts": {
-      "crap_high": {
-        "count": 1
-      },
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "window-lifecycle.test.ts": {
-      "crap_moderate": {
-        "count": 1
-      }
-    },
-    "window-popup-matrix.harness.tsx": {
-      "complexity_moderate": {
-        "count": 1
-      },
-      "crap_high": {
-        "count": 1
-      },
-      "crap_moderate": {
-        "count": 9
-      }
-    }
-  },
-  "runtime_coverage_findings": [],
-  "target_keys": [
-    "src/store.ts:high impact",
-    "src/tree.ts:high impact",
-    "src/history.ts:high impact",
-    "src/panels/tabs.tsx:untested risk",
-    "src/persist.ts:high impact",
-    "src/downloads.ts:high impact",
-    "src/sitesettings.ts:high impact",
-    "src/window-lifecycle.tsx:high impact",
-    "src/dnd.ts:high impact",
-    "src/geolocation.ts:high impact",
-    "src/windows.ts:high impact",
-    "src/panels/downloads.tsx:untested risk",
-    "src/notificationshim.ts:high impact",
-    "src/state.ts:high impact",
-    "src/panels/favorites.tsx:hidden coupling",
-    "test-persistence-seed.ts:high impact",
-    "src/browser-window.tsx:untested risk",
-    "src/vaultcapture.ts:high impact",
-    "src/uistate.ts:untested risk",
-    "src/webnav.ts:high impact",
-    "multiwindow-real.test.ts:untested risk",
-    "history.test.tsx:hidden coupling",
-    "sitesettings.test.ts:hidden coupling",
-    "dock-grips.test.tsx:untested risk",
-    "mybro-webview.test.tsx:untested risk"
-  ],
-  "file_lines_categories": true
+    "runtime_coverage_findings": [],
+    "target_keys": [
+      "src/history.ts:high impact",
+      "src/panels/tabs.tsx:untested risk",
+      "src/tree.ts:high impact",
+      "src/store.ts:high impact",
+      "src/persist.ts:high impact",
+      "src/window-lifecycle.tsx:high impact",
+      "src/sitesettings.ts:high impact",
+      "src/downloads.ts:high impact",
+      "src/dnd.ts:high impact",
+      "src/geolocation.ts:high impact",
+      "src/windows.ts:high impact",
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-sw.js:complexity",
+      "src/vaultcapture.ts:high impact",
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-popup.js:complexity",
+      "test-persistence-seed.ts:high impact",
+      "src/notificationshim.ts:high impact",
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-cs.js:complexity",
+      "src/webnav.ts:high impact",
+      "src/state.ts:high impact",
+      "ext/mybro-native/shim/mybro-shim-core.js:complexity",
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-worker.js:complexity",
+      "ext/mybro-native/test-fixtures/webextension-chrome-probe/probe-page.js:complexity",
+      "ext/mybro-native/shim/mybro-shim-worker.js:untested risk",
+      "ext/mybro-native/test-fixtures/webextension-probe/probe-content.js:complexity",
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v1/bg.js:untested risk",
+      "ext/mybro-native/test-fixtures/webextension-mv3-second-v2/bg.js:untested risk",
+      "mybro-webview.test.tsx:untested risk"
+    ]
+  }
 }

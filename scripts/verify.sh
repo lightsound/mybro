@@ -21,7 +21,9 @@ commands:
   rust-test           cargo test for the native module
   test                headless NSH suite with JUnit evidence
   coverage            headless NSH suite with coverage evidence
-  fallow              fallow audit (FALLOW_BASE overrides the base ref, default HEAD)
+  fallow              fallow over the whole project (dead code, duplication, health), then
+                      fallow audit and fallow security over the diff (FALLOW_BASE
+                      overrides the base ref, default HEAD)
   quick               guard + rust-fmt + rust-shear + rust-dupes + check + fallow
   checks              guard + rust gates (fmt, shear, dupes, clippy, test) + check + build + fallow
   ci                  checks + test + coverage; CI runs the three side by side
@@ -197,8 +199,19 @@ coverage_test() {
   fi
 }
 
+fallow_project() {
+  # The whole project against the committed baselines. A baseline entry that
+  # no longer matches a finding fails too, so the baselines can only shrink.
+  run_step fallow-dead-code bunx fallow dead-code --fail-on-stale-baseline --format compact --quiet
+  run_step fallow-duplication bunx fallow duplication --fail-on-stale-baseline --format compact --quiet
+  run_step fallow-health bunx fallow health --complexity --coverage-gaps --fail-on-stale-baseline --format compact --quiet
+}
+
 fallow_audit() {
+  fallow_project
   run_step fallow-audit bunx fallow audit --base "${FALLOW_BASE:-HEAD}" --format compact --quiet
+  # fallow security keeps no baseline, so it gates the lines a change touches.
+  run_step fallow-security bunx fallow security --gate new --changed-since "${FALLOW_BASE:-HEAD}" --quiet
 }
 
 quick() {
